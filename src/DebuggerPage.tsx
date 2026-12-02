@@ -1,0 +1,1658 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react'
+import type { OnMount } from '@monaco-editor/react'
+import MonacoEditor from './editor/MonacoEditor'
+import type { editor } from 'monaco-editor'
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  Check,
+  CircleCheck,
+  CircleHelp,
+  Clipboard,
+  ClipboardCheck,
+  Code2,
+  FileCode2,
+  FileText,
+  Info,
+  LoaderCircle,
+  MessageCircle,
+  Paperclip,
+  Plus,
+  Play,
+  RotateCcw,
+  ShieldAlert,
+  Square,
+  TriangleAlert,
+  X,
+} from 'lucide-react'
+import SolverChatPanel from './components/SolverChatPanel'
+import {
+  api,
+  type DebuggerAnalysis,
+  type DebuggerConfidence,
+  type DebuggerIssue,
+  type DebuggerSample,
+  type DebuggerTestCase,
+} from './lib/api'
+import {
+  acceptedProblemAttachmentTypes,
+  getProblemAttachmentKind,
+  type ProblemAttachment,
+  type ProblemAttachmentInput,
+} from './lib/problemAttachment'
+import {
+  acceptedCodeFileTypes,
+  readCodeFile,
+  type CodeLanguage,
+} from './lib/codeFile'
+import {
+  testGeneratorMonacoLightTheme,
+  testGeneratorMonacoTheme,
+} from './editor/monacoTheme'
+import './DebuggerPage.css'
+
+type Theme = 'dark' | 'light'
+type MobileTab = 'code' | 'results'
+type InputSection = 'statement' | 'tests' | 'code'
+type RunStatus = 'idle' | 'loading' | 'stopped' | 'error'
+type RunInput = {
+  code: string
+  language: CodeLanguage
+  statement: string
+  failedTests: DebuggerTestCase[]
+}
+type FailedTestDraft = DebuggerTestCase & { id: number }
+type SplitSettings = { ratio: number; warning: string | null }
+
+const EMPTY_ISSUES: DebuggerIssue[] = []
+const splitStorageKey = 'test-generator.debugger-split-ratio'
+const minSplitRatio = 32
+const maxSplitRatio = 68
+
+const confidenceLabels: Record<DebuggerConfidence, string> = {
+  high: 'Cao',
+  medium: 'Trung bình',
+  low: 'Thấp',
+}
+
+const confidenceIcons = {
+  high: CircleCheck,
+  medium: TriangleAlert,
+  low: CircleHelp,
+} satisfies Record<DebuggerConfidence, typeof CircleCheck>
+
+const editorOptions = {
+  automaticLayout: true,
+  fontFamily: '"IBM Plex Mono", monospace',
+  fontSize: 14,
+  lineHeight: 22,
+  glyphMargin: true,
+  minimap: { enabled: true, renderCharacters: false, scale: 1 },
+  overviewRulerLanes: 3,
+  padding: { top: 14, bottom: 14 },
+  scrollBeyondLastLine: false,
+  tabSize: 4,
+  wordWrap: 'on' as const,
+  renderLineHighlight: 'line' as const,
+  smoothScrolling: true,
+}
+
+function readSplitSettings(): SplitSettings {
+  if (typeof window === 'undefined') return { ratio: 52, warning: null }
+  try {
+    const savedRatio = window.localStorage.getItem(splitStorageKey)
+    if (savedRatio === null) return { ratio: 52, warning: null }
+    const ratio = Number(savedRatio)
+    if (
+      Number.isFinite(ratio) &&
+      ratio >= minSplitRatio &&
+      ratio <= maxSplitRatio
+    ) {
+      return { ratio, warning: null }
+    }
+    return {
+      ratio: 52,
+      warning: 'Độ rộng cột đã lưu không hợp lệ; đang dùng tỉ lệ mặc định.',
+    }
+  } catch {
+    return {
+      ratio: 52,
+      warning: 'Không thể khôi phục độ rộng cột đã lưu trên thiết bị này.',
+    }
+  }
+}
+
+function getErrorMessage(error: unknown) {
+  if (error instanceof Error && error.message.trim()) return error.message
+  return 'Đã có lỗi khi phân tích code. Code của bạn vẫn được giữ nguyên.'
+}
+
+function replaceUnique(
+  source: string,
+  search: string,
+  replacement: string,
+): string | null {
+  const firstMatch = source.indexOf(search)
+  if (firstMatch < 0 || source.indexOf(search, firstMatch + search.length) >= 0) {
+    return null
+  }
+  return `${source.slice(0, firstMatch)}${replacement}${source.slice(firstMatch + search.length)}`
+}
+
+function sameInput(left: RunInput, right: RunInput) {
+  return (
+    left.code === right.code &&
+    left.language === right.language &&
+    left.statement === right.statement &&
+    left.failedTests.length === right.failedTests.length &&
+    left.failedTests.every((test, index) => {
+      const compared = right.failedTests[index]
+      return (
+        test.input === compared.input &&
+        test.expected === compared.expected &&
+        test.actual === compared.actual
+      )
+    })
+  )
+}
+
+function snapshotInput(input: RunInput): RunInput {
+  return {
+    ...input,
+    failedTests: input.failedTests.map((test) => ({ ...test })),
+  }
+}
+
+function DiffBlock({ issue }: { issue: DebuggerIssue }) {
+  return (
+    <div className="debugger-diff" aria-label="Đoạn code cần thay">
+      <div className="debugger-diff-side debugger-diff-side--removed">
+        <span className="debugger-diff-label">Xóa</span>
+        <pre>
+          {issue.fix.before.split('\n').map((line, index) => (
+            <span className="debugger-diff-line" key={`${index}-${line}`}>
+              <span aria-hidden="true">-</span>
+              <code>{line || ' '}</code>
+            </span>
+          ))}
+        </pre>
+      </div>
+      <div className="debugger-diff-side debugger-diff-side--added">
+        <span className="debugger-diff-label">Thêm</span>
+        <pre>
+          {issue.fix.after.split('\n').map((line, index) => (
+            <span className="debugger-diff-line" key={`${index}-${line}`}>
+              <span aria-hidden="true">+</span>
+              <code>{line || ' '}</code>
+            </span>
+          ))}
+        </pre>
+      </div>
+    </div>
+  )
+}
+
+function ResultSkeleton() {
+  return (
+    <div className="debugger-result-skeleton" aria-label="Đang cập nhật kết quả">
+      <span className="debugger-skeleton-summary" />
+      <span />
+      <span />
+      <span />
+    </div>
+  )
+}
+
+function DebuggerPage({ theme }: { theme: Theme }) {
+  const [initialSplitSettings] = useState(readSplitSettings)
+  const [splitRatio, setSplitRatio] = useState(initialSplitSettings.ratio)
+  const [splitStorageWarning, setSplitStorageWarning] = useState(
+    initialSplitSettings.warning,
+  )
+  const [code, setCode] = useState('')
+  const [language, setLanguage] = useState<CodeLanguage>('cpp')
+  const [codeUploadError, setCodeUploadError] = useState('')
+  const [uploadedCodeName, setUploadedCodeName] = useState('')
+  const [statement, setStatement] = useState('')
+  const [problemAttachment, setProblemAttachment] =
+    useState<ProblemAttachment | null>(null)
+  const [statementAttachmentError, setStatementAttachmentError] = useState('')
+  const [activeInputSection, setActiveInputSection] =
+    useState<InputSection>('code')
+  const [failedTests, setFailedTests] = useState<FailedTestDraft[]>([
+    { id: 0, input: '', expected: '', actual: '' },
+  ])
+  const [sampleLoading, setSampleLoading] = useState(false)
+  const [runStatus, setRunStatus] = useState<RunStatus>('idle')
+  const [runError, setRunError] = useState<string | null>(null)
+  const [analysis, setAnalysis] = useState<DebuggerAnalysis | null>(null)
+  const [analyzedInput, setAnalyzedInput] = useState<RunInput | null>(null)
+  const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null)
+  const [activeMobileTab, setActiveMobileTab] = useState<MobileTab>('code')
+  const [editorReady, setEditorReady] = useState(false)
+  const [appliedFixes, setAppliedFixes] = useState<Record<string, boolean>>({})
+  const [fixErrors, setFixErrors] = useState<Record<string, string>>({})
+  const [copyFeedback, setCopyFeedback] = useState<Record<string, string>>({})
+  const [chatOpen, setChatOpen] = useState(false)
+  const [chatExpanded, setChatExpanded] = useState(false)
+  const [chatWidth, setChatWidth] = useState(() => {
+    const savedWidth = window.localStorage.getItem('debugger-chat-width')
+    const storedWidth = savedWidth ? Number(savedWidth) : Number.NaN
+    return Number.isFinite(storedWidth)
+      ? Math.min(640, Math.max(340, storedWidth))
+      : 420
+  })
+  const [mobileChatTab, setMobileChatTab] = useState<'debugger' | 'chat'>('debugger')
+  const nextFailedTestIdRef = useRef(1)
+  const statementPreviewUrlRef = useRef<string | null>(null)
+  const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null)
+  const monacoRef = useRef<Parameters<OnMount>[1] | null>(null)
+  const runControllerRef = useRef<AbortController | null>(null)
+  const decorationIdsRef = useRef<string[]>([])
+  const resolvedIssuesRef = useRef<DebuggerIssue[]>([])
+  const issueCardRefs = useRef(new Map<string, HTMLElement>())
+  const splitContainerRef = useRef<HTMLDivElement>(null)
+  const chatButtonRef = useRef<HTMLButtonElement>(null)
+  const debuggerTabButtonRef = useRef<HTMLButtonElement>(null)
+  const splitDragRef = useRef<{
+    startX: number
+    startRatio: number
+    containerWidth: number
+  } | null>(null)
+
+  const currentInput = useMemo<RunInput>(
+    () => ({
+      code,
+      language,
+      statement,
+      failedTests: failedTests.map(({ input, expected, actual }) => ({
+        input,
+        expected,
+        actual,
+      })),
+    }),
+    [code, language, statement, failedTests],
+  )
+  const analysisIssues =
+    analysis?.kind === 'findings' ? analysis.issues : EMPTY_ISSUES
+  const lineContent = useMemo(() => code.split(/\r?\n/), [code])
+  const locatedIssues = useMemo(
+    () =>
+      analysisIssues.map((issue) => {
+        const positions = lineContent.reduce<number[]>((matches, line, index) => {
+          if (line.trim() === issue.anchor.trim()) matches.push(index + 1)
+          return matches
+        }, [])
+        return positions.length === 1
+          ? { ...issue, line: positions[0] }
+          : null
+      }),
+    [analysisIssues, lineContent],
+  )
+  const hasUnresolvedAnchors =
+    analysisIssues.length > 0 && locatedIssues.some((issue) => issue === null)
+  const resolvedIssues = useMemo(
+    () =>
+      hasUnresolvedAnchors
+        ? []
+        : locatedIssues.filter(
+            (issue): issue is DebuggerIssue => issue !== null,
+          ),
+    [hasUnresolvedAnchors, locatedIssues],
+  )
+  const analysisIsOutdated = Boolean(
+    analysis &&
+      (!analyzedInput || !sameInput(analyzedInput, currentInput)),
+  )
+  const analysisIsStale = analysisIsOutdated || hasUnresolvedAnchors
+  const hasCurrentAnalysis = Boolean(
+    analysis && !analysisIsStale && runStatus !== 'loading',
+  )
+
+  const closeChat = useCallback(() => {
+    setChatOpen(false)
+    setChatExpanded(false)
+    setMobileChatTab('debugger')
+    window.setTimeout(() => {
+      if (window.matchMedia('(max-width: 1023px)').matches) {
+        debuggerTabButtonRef.current?.focus()
+      } else {
+        chatButtonRef.current?.focus()
+      }
+    }, 0)
+  }, [])
+
+  const runAnalysis = useCallback(
+    async (inputOverride?: RunInput) => {
+      const input = snapshotInput(inputOverride ?? currentInput)
+      if (!input.code.trim()) {
+        setRunError('Hãy nhập code trước khi tìm lỗi.')
+        setRunStatus('error')
+        return
+      }
+
+      runControllerRef.current?.abort()
+      const controller = new AbortController()
+      runControllerRef.current = controller
+      setRunError(null)
+      setRunStatus('loading')
+
+      try {
+        const result = await api.analyzeDebuggerCode(input, controller.signal)
+        if (controller.signal.aborted) return
+        setAnalysis(result)
+        setAnalyzedInput(input)
+        setSelectedIssueId(
+          result.kind === 'findings' ? result.issues[0]?.id ?? null : null,
+        )
+        setAppliedFixes({})
+        setRunStatus('idle')
+      } catch (error: unknown) {
+        if (runControllerRef.current !== controller) return
+        if (error instanceof Error && error.name === 'AbortError') {
+          setRunStatus('stopped')
+          return
+        }
+        setRunError(getErrorMessage(error))
+        setRunStatus('error')
+      } finally {
+        if (runControllerRef.current === controller) {
+          runControllerRef.current = null
+        }
+      }
+    },
+    [currentInput],
+  )
+
+  const handleTryExample = useCallback(async () => {
+    setSampleLoading(true)
+    setRunError(null)
+    try {
+      const sample: DebuggerSample = await api.getDebuggerSample()
+      const sampleInput: RunInput = {
+        code: sample.code,
+        language: sample.language,
+        statement: sample.statement,
+        failedTests: sample.failedTests.map((test) => ({ ...test })),
+      }
+      setCode(sample.code)
+      setLanguage(sample.language)
+      setStatement(sample.statement)
+      setFailedTests(
+        sample.failedTests.map((test) => ({
+          ...test,
+          id: nextFailedTestIdRef.current++,
+        })),
+      )
+      setAnalysis(null)
+      setAnalyzedInput(null)
+      setSelectedIssueId(null)
+      setAppliedFixes({})
+      setRunStatus('idle')
+      setActiveMobileTab('code')
+      await runAnalysis(sampleInput)
+    } catch (error: unknown) {
+      setRunError(getErrorMessage(error))
+      setRunStatus('error')
+    } finally {
+      setSampleLoading(false)
+    }
+  }, [runAnalysis])
+
+  const navigateToIssue = useCallback(
+    (issueId: string, destination: MobileTab = 'code') => {
+      const issue = resolvedIssuesRef.current.find(
+        (candidate) => candidate.id === issueId,
+      )
+      if (!issue) return
+
+      setSelectedIssueId(issue.id)
+      setActiveMobileTab(destination)
+      const activeEditor = editorRef.current
+      if (activeEditor) {
+        activeEditor.revealLineInCenter(issue.line)
+        activeEditor.setPosition({ lineNumber: issue.line, column: 1 })
+        if (destination === 'code') activeEditor.focus()
+      }
+      window.requestAnimationFrame(() => {
+        issueCardRefs.current.get(issueId)?.scrollIntoView({
+          block: 'nearest',
+          behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+            ? 'auto'
+            : 'smooth',
+        })
+      })
+    },
+    [],
+  )
+
+  const handleEditorMount: OnMount = (mountedEditor, monaco) => {
+    editorRef.current = mountedEditor
+    monacoRef.current = monaco
+    setEditorReady(true)
+    mountedEditor.onMouseDown((event) => {
+      if (
+        event.target.type !==
+        monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN
+      ) {
+        return
+      }
+      const line = event.target.position?.lineNumber
+      const issue = resolvedIssuesRef.current.find(
+        (candidate) => candidate.line === line,
+      )
+      if (issue) navigateToIssue(issue.id, 'results')
+    })
+  }
+
+  useEffect(() => {
+    resolvedIssuesRef.current = resolvedIssues
+    const activeEditor = editorRef.current
+    const monaco = monacoRef.current
+    if (!editorReady || !activeEditor || !monaco) return
+
+    const currentTheme =
+      theme === 'light'
+        ? testGeneratorMonacoLightTheme
+        : testGeneratorMonacoTheme
+    const markerColors: Record<DebuggerConfidence, string> = {
+      high: currentTheme.colors['editorError.foreground'],
+      medium: currentTheme.colors['editorWarning.foreground'],
+      low: currentTheme.colors['editorInfo.foreground'],
+    }
+    decorationIdsRef.current = activeEditor.deltaDecorations(
+      decorationIdsRef.current,
+      resolvedIssues.map((issue) => ({
+        range: new monaco.Range(issue.line, 1, issue.line, 1),
+        options: {
+          isWholeLine: true,
+          className:
+            issue.id === selectedIssueId
+              ? `debugger-line--${issue.confidence} debugger-line--selected`
+              : undefined,
+          glyphMarginClassName: `debugger-glyph debugger-glyph--${issue.confidence}`,
+          minimap: {
+            color: markerColors[issue.confidence],
+            position: monaco.editor.MinimapPosition.Inline,
+          },
+          overviewRuler: {
+            color: markerColors[issue.confidence],
+            position: monaco.editor.OverviewRulerLane.Right,
+          },
+          zIndex: issue.id === selectedIssueId ? 20 : 10,
+        },
+      })),
+    )
+  }, [editorReady, resolvedIssues, selectedIssueId, theme])
+
+  useEffect(() => {
+    if (!editorReady || !selectedIssueId) return
+    const issue = resolvedIssues.find(
+      (candidate) => candidate.id === selectedIssueId,
+    )
+    if (!issue || !editorRef.current) return
+    editorRef.current.revealLineInCenter(issue.line)
+    editorRef.current.setPosition({ lineNumber: issue.line, column: 1 })
+  }, [editorReady, resolvedIssues, selectedIssueId])
+
+  useEffect(() => {
+    const handleShortcuts = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+        event.preventDefault()
+        void runAnalysis()
+        return
+      }
+      if (event.altKey && event.shiftKey && event.key.toLowerCase() === 'a') {
+        event.preventDefault()
+        if (chatOpen) {
+          closeChat()
+        } else {
+          setChatOpen(true)
+          setMobileChatTab('chat')
+        }
+        return
+      }
+      if (event.key === 'Escape' && chatOpen) {
+        event.preventDefault()
+        closeChat()
+        return
+      }
+      if (!(event.ctrlKey || event.metaKey) || !event.shiftKey) return
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+      event.preventDefault()
+      const issues = resolvedIssuesRef.current
+      if (issues.length === 0) return
+      const currentIndex = issues.findIndex(
+        (issue) => issue.id === selectedIssueId,
+      )
+      const direction = event.key === 'ArrowUp' ? -1 : 1
+      const nextIndex =
+        (currentIndex + direction + issues.length) % issues.length
+      navigateToIssue(issues[nextIndex].id)
+    }
+
+    window.addEventListener('keydown', handleShortcuts, true)
+    return () => window.removeEventListener('keydown', handleShortcuts, true)
+  }, [chatOpen, closeChat, navigateToIssue, runAnalysis, selectedIssueId])
+
+  useEffect(() => {
+    window.localStorage.setItem('debugger-chat-width', String(chatWidth))
+  }, [chatWidth])
+
+  useEffect(
+    () => () => {
+      runControllerRef.current?.abort()
+      if (statementPreviewUrlRef.current) {
+        URL.revokeObjectURL(statementPreviewUrlRef.current)
+      }
+    },
+    [],
+  )
+
+  const moveSelection = (direction: -1 | 1) => {
+    if (resolvedIssues.length === 0) return
+    const currentIndex = resolvedIssues.findIndex(
+      (issue) => issue.id === selectedIssueId,
+    )
+    const nextIndex =
+      (currentIndex + direction + resolvedIssues.length) %
+      resolvedIssues.length
+    navigateToIssue(resolvedIssues[nextIndex].id)
+  }
+
+  const stopAnalysis = () => {
+    runControllerRef.current?.abort()
+    setRunStatus('stopped')
+  }
+
+  const addFailedTest = () => {
+    const id = nextFailedTestIdRef.current++
+    setFailedTests((current) => [
+      ...current,
+      { id, input: '', expected: '', actual: '' },
+    ])
+  }
+
+  const updateFailedTest = (
+    id: number,
+    field: keyof DebuggerTestCase,
+    value: string,
+  ) => {
+    setFailedTests((current) =>
+      current.map((test) =>
+        test.id === id ? { ...test, [field]: value } : test,
+      ),
+    )
+  }
+
+  const removeFailedTest = (id: number) => {
+    setFailedTests((current) => current.filter((test) => test.id !== id))
+  }
+
+  const changeProblemAttachment = (
+    attachment: ProblemAttachmentInput | null,
+  ) => {
+    if (statementPreviewUrlRef.current) {
+      URL.revokeObjectURL(statementPreviewUrlRef.current)
+    }
+    const previewUrl =
+      attachment?.kind === 'image'
+        ? URL.createObjectURL(attachment.file)
+        : null
+    statementPreviewUrlRef.current = previewUrl
+    setProblemAttachment(attachment ? { ...attachment, previewUrl } : null)
+  }
+
+  const handleProblemAttachmentFile = (file: File | null) => {
+    if (!file) return
+    const kind = getProblemAttachmentKind(file)
+    if (!kind) {
+      setStatementAttachmentError(
+        'Chỉ nhận ảnh PNG/JPG/WEBP/GIF, PDF hoặc Word (DOC/DOCX).',
+      )
+      return
+    }
+
+    setStatementAttachmentError('')
+    changeProblemAttachment({ file, kind })
+  }
+
+  const handleCodeFile = async (file: File | null) => {
+    if (!file) return
+    try {
+      const loaded = await readCodeFile(file)
+      setCode(loaded.code)
+      setLanguage(loaded.language)
+      setUploadedCodeName(file.name)
+      setCodeUploadError('')
+      setAnalysis(null)
+      setAnalyzedInput(null)
+      setSelectedIssueId(null)
+      setAppliedFixes({})
+      setRunStatus('idle')
+      setRunError(null)
+    } catch (error: unknown) {
+      setCodeUploadError(
+        error instanceof Error ? error.message : 'Không thể đọc tệp code.',
+      )
+    }
+  }
+
+  const handleCopy = async (issue: DebuggerIssue) => {
+    try {
+      await navigator.clipboard.writeText(issue.reproduction)
+      setCopyFeedback((current) => ({ ...current, [issue.id]: 'Đã sao chép' }))
+    } catch {
+      setCopyFeedback((current) => ({
+        ...current,
+        [issue.id]: 'Không thể sao chép. Hãy chọn và sao chép thủ công.',
+      }))
+    }
+  }
+
+  const handleFix = (issue: DebuggerIssue) => {
+    const isApplied = appliedFixes[issue.id]
+    const nextCode = isApplied
+      ? replaceUnique(code, issue.fix.after, issue.fix.before)
+      : replaceUnique(code, issue.fix.before, issue.fix.after)
+    if (nextCode === null) {
+      setFixErrors((current) => ({
+        ...current,
+        [issue.id]: isApplied
+          ? 'Không thể hoàn tác an toàn vì đoạn code đã thay đổi.'
+          : 'Không tìm thấy duy nhất đoạn code cần sửa; code không bị thay đổi.',
+      }))
+      return
+    }
+
+    setCode(nextCode)
+    setFixErrors((current) => {
+      const next = { ...current }
+      delete next[issue.id]
+      return next
+    })
+    setAppliedFixes((current) => {
+      const next = { ...current }
+      if (isApplied) delete next[issue.id]
+      else next[issue.id] = true
+      return next
+    })
+  }
+
+  const setSplit = (ratio: number) => {
+    setSplitStorageWarning(null)
+    setSplitRatio(
+      Math.min(maxSplitRatio, Math.max(minSplitRatio, ratio)),
+    )
+  }
+
+  const persistSplit = (ratio: number) => {
+    try {
+      window.localStorage.setItem(splitStorageKey, String(ratio))
+    } catch {
+      setSplitStorageWarning(
+        'Không thể lưu độ rộng cột trên thiết bị này; lựa chọn chỉ giữ trong phiên hiện tại.',
+      )
+    }
+  }
+
+  const handleSplitterKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault()
+      const delta = event.shiftKey ? 5 : 2
+      const nextRatio = Math.min(
+        maxSplitRatio,
+        Math.max(
+          minSplitRatio,
+          splitRatio + (event.key === 'ArrowLeft' ? -delta : delta),
+        ),
+      )
+      setSplit(nextRatio)
+      persistSplit(nextRatio)
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      setSplit(minSplitRatio)
+      persistSplit(minSplitRatio)
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      setSplit(maxSplitRatio)
+      persistSplit(maxSplitRatio)
+    }
+  }
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const bounds = splitContainerRef.current?.getBoundingClientRect()
+    if (!bounds) return
+    splitDragRef.current = {
+      startX: event.clientX,
+      startRatio: splitRatio,
+      containerWidth: bounds.width,
+    }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+
+  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = splitDragRef.current
+    if (!drag) return
+    setSplit(
+      drag.startRatio +
+        ((event.clientX - drag.startX) / drag.containerWidth) * 100,
+    )
+  }
+
+  const handlePointerEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = splitDragRef.current
+    if (drag) {
+      const finalRatio = Math.min(
+        maxSplitRatio,
+        Math.max(
+          minSplitRatio,
+          drag.startRatio +
+            ((event.clientX - drag.startX) / drag.containerWidth) * 100,
+        ),
+      )
+      setSplit(finalRatio)
+      persistSplit(finalRatio)
+    }
+    splitDragRef.current = null
+  }
+
+  const isAnalyzing = runStatus === 'loading'
+  const isEmpty = !code.trim()
+  const providedTestCount = failedTests.filter(
+    (test) => test.input.trim() || test.expected.trim() || test.actual.trim(),
+  ).length
+  const resultIssues =
+    analysis?.kind === 'findings' ? analysis.issues : EMPTY_ISSUES
+
+  return (
+    <div
+      className={`debugger-chat-layout ${chatOpen ? 'is-chat-open' : ''} ${chatExpanded ? 'is-chat-expanded' : ''}`}
+      data-mobile-tab={mobileChatTab}
+      style={{
+        gridTemplateColumns: chatOpen
+          ? chatExpanded
+            ? 'minmax(0, 1fr)'
+            : `minmax(0, 1fr) 8px ${chatWidth}px`
+          : 'minmax(0, 1fr)',
+      }}
+    >
+      <div
+        className="solver-chat-mobile-tabs debugger-chat-mobile-tabs"
+        role="tablist"
+        aria-label="Nội dung trang tìm lỗi"
+      >
+        <button
+          ref={debuggerTabButtonRef}
+          type="button"
+          role="tab"
+          aria-selected={mobileChatTab === 'debugger'}
+          onClick={() => setMobileChatTab('debugger')}
+        >
+          Tìm lỗi
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileChatTab === 'chat'}
+          aria-controls="solver-chat-panel"
+          onClick={() => {
+            setMobileChatTab('chat')
+            setChatOpen(true)
+          }}
+        >
+          <MessageCircle size={16} aria-hidden="true" />
+          Hỏi AI
+        </button>
+      </div>
+      <section className="debugger-page" aria-labelledby="debugger-title">
+      <header className="debugger-heading">
+        <div>
+          <h1 id="debugger-title">Tìm lỗi</h1>
+          <p>Dán đề, code và test lỗi để xem nguyên nhân ngay trên dòng code.</p>
+        </div>
+        <span className="debugger-demo-label">
+          <span aria-hidden="true" />
+          Bản mô phỏng · chưa kết nối AI thật
+        </span>
+      </header>
+
+      <div className="debugger-mobile-tabs" role="tablist" aria-label="Khu vực làm việc">
+        <button
+          type="button"
+          role="tab"
+          id="debugger-tab-code"
+          aria-selected={activeMobileTab === 'code'}
+          aria-controls="debugger-code-panel"
+          onClick={() => setActiveMobileTab('code')}
+        >
+          Code
+          {resultIssues.length > 0 && (
+            <span>{resultIssues.length}</span>
+          )}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="debugger-tab-results"
+          aria-selected={activeMobileTab === 'results'}
+          aria-controls="debugger-results-panel"
+          onClick={() => setActiveMobileTab('results')}
+        >
+          Kết quả
+          {resultIssues.length > 0 && (
+            <span>{resultIssues.length}</span>
+          )}
+        </button>
+      </div>
+
+      <div
+        className="debugger-workspace"
+        ref={splitContainerRef}
+        data-mobile-tab={activeMobileTab}
+        style={{
+          gridTemplateColumns: `minmax(0, ${splitRatio}fr) 12px minmax(0, ${100 - splitRatio}fr)`,
+        }}
+      >
+        <section
+          className="debugger-pane debugger-code-pane"
+          id="debugger-code-panel"
+          role="tabpanel"
+          aria-labelledby="debugger-tab-code"
+        >
+          <header className="debugger-pane-heading">
+            <div className="debugger-pane-title">
+              <FileCode2 size={17} aria-hidden="true" />
+              <h2>Code của bạn</h2>
+            </div>
+            <label className="debugger-language-control">
+              <span>Ngôn ngữ</span>
+              <select
+                aria-label="Ngôn ngữ code"
+                value={language}
+                onChange={(event) => setLanguage(event.target.value as CodeLanguage)}
+              >
+                <option value="cpp">C++</option>
+                <option value="python">Python</option>
+                <option value="pascal">Pascal</option>
+              </select>
+            </label>
+            <label className="button button--secondary button--compact statement-attachment-upload">
+              <FileCode2 size={15} aria-hidden="true" />
+              Tải code
+              <input
+                className="statement-file-input"
+                type="file"
+                accept={acceptedCodeFileTypes.join(',')}
+                aria-label="Tải tệp code cần tìm lỗi"
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0] ?? null
+                  event.currentTarget.value = ''
+                  void handleCodeFile(file)
+                }}
+              />
+            </label>
+          </header>
+
+          <div className="debugger-input-tabs" role="tablist" aria-label="Nội dung cần tìm lỗi">
+            <button
+              type="button"
+              role="tab"
+              id="debugger-input-tab-statement"
+              aria-controls="debugger-input-panel-statement"
+              aria-selected={activeInputSection === 'statement'}
+              onClick={() => setActiveInputSection('statement')}
+            >
+              Đề bài
+              <span>{statement.trim() || problemAttachment ? 'Đã nhập' : 'Tuỳ chọn'}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="debugger-input-tab-tests"
+              aria-controls="debugger-input-panel-tests"
+              aria-selected={activeInputSection === 'tests'}
+              onClick={() => setActiveInputSection('tests')}
+            >
+              Test thất bại
+              <span>{providedTestCount}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="debugger-input-tab-code"
+              aria-controls="debugger-input-panel-code"
+              aria-selected={activeInputSection === 'code'}
+              onClick={() => setActiveInputSection('code')}
+            >
+              Code
+              <span>{uploadedCodeName ? 'Đã tải' : 'Editor'}</span>
+            </button>
+          </div>
+
+          {activeInputSection === 'statement' && (
+            <div
+              className="debugger-input-panel"
+              id="debugger-input-panel-statement"
+              role="tabpanel"
+              aria-labelledby="debugger-input-tab-statement"
+            >
+              <div className="debugger-statement-form">
+                <p className="debugger-statement-intro">
+                  Nhập hoặc dán nội dung đề bài bằng văn bản thuần.
+                </p>
+                <div className="statement-attachment-row">
+                  <label
+                    className="button button--secondary statement-attachment-upload"
+                    htmlFor="debugger-problem-attachment-input"
+                  >
+                    <Paperclip size={16} aria-hidden="true" />
+                    {problemAttachment
+                      ? 'Đổi tệp đề bài'
+                      : 'Đính kèm tệp đề bài'}
+                    <input
+                      id="debugger-problem-attachment-input"
+                      className="statement-file-input"
+                      type="file"
+                      accept={acceptedProblemAttachmentTypes.join(',')}
+                      aria-label="Chọn tệp đề bài"
+                      onChange={(event) => {
+                        handleProblemAttachmentFile(
+                          event.currentTarget.files?.[0] ?? null,
+                        )
+                        event.currentTarget.value = ''
+                      }}
+                    />
+                  </label>
+                  <p className="statement-attachment-hint">
+                    Ảnh PNG/JPG/WEBP/GIF · PDF · Word (DOC/DOCX). Có thể dán
+                    ảnh chụp vào ô văn bản.
+                  </p>
+                </div>
+                {problemAttachment && (
+                  <div className="statement-attachment-preview">
+                    <div className="statement-attachment-info">
+                      {problemAttachment.kind === 'image' &&
+                      problemAttachment.previewUrl ? (
+                        <img
+                          src={problemAttachment.previewUrl}
+                          alt={`Ảnh đề bài: ${problemAttachment.file.name}`}
+                        />
+                      ) : (
+                        <div
+                          className="statement-attachment-icon"
+                          aria-hidden="true"
+                        >
+                          <FileText size={20} />
+                          <span>
+                            {problemAttachment.kind === 'pdf' ? 'PDF' : 'Word'}
+                          </span>
+                        </div>
+                      )}
+                      <div className="statement-attachment-meta">
+                        <span className="statement-attachment-name">
+                          {problemAttachment.file.name}
+                        </span>
+                        <span className="statement-attachment-status">
+                          Đã đính kèm · bản mô phỏng chưa xử lý tệp
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="button button--secondary statement-attachment-remove"
+                      aria-label={`Xóa tệp ${problemAttachment.file.name}`}
+                      onClick={() => {
+                        changeProblemAttachment(null)
+                        setStatementAttachmentError('')
+                      }}
+                    >
+                      <X size={15} aria-hidden="true" />
+                      Xóa tệp
+                    </button>
+                  </div>
+                )}
+                {statementAttachmentError && (
+                  <p className="statement-attachment-error" role="alert">
+                    {statementAttachmentError}
+                  </p>
+                )}
+                <textarea
+                  className="statement-input"
+                  aria-label="Nội dung đề bài"
+                  value={statement}
+                  onChange={(event) => setStatement(event.target.value)}
+                  placeholder="Nhập hoặc dán nội dung đề bài…"
+                  onPaste={(event) => {
+                    const imageItem = Array.from(
+                      event.clipboardData.items,
+                    ).find((item) => item.type.startsWith('image/'))
+                    const imageFile = imageItem?.getAsFile()
+                    if (imageFile) {
+                      event.preventDefault()
+                      handleProblemAttachmentFile(imageFile)
+                    }
+                  }}
+                />
+                <div className="field-footer">
+                  <span>
+                    <FileText size={14} aria-hidden="true" />
+                    Nhập hoặc dán văn bản thuần
+                  </span>
+                  <span>{statement.length.toLocaleString('vi-VN')} ký tự</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeInputSection === 'tests' && (
+            <div
+              className="debugger-input-panel"
+              id="debugger-input-panel-tests"
+              role="tabpanel"
+              aria-labelledby="debugger-input-tab-tests"
+            >
+              <div className="debugger-test-case-list">
+                {failedTests.map((test, index) => (
+                  <div
+                    className="debugger-test-case"
+                    key={test.id}
+                    role="group"
+                    aria-labelledby={`debugger-test-title-${test.id}`}
+                  >
+                    <div className="debugger-test-case-heading">
+                      <h3 id={`debugger-test-title-${test.id}`}>
+                        Test {index + 1}
+                      </h3>
+                      <button
+                        type="button"
+                        className="debugger-remove-test"
+                        aria-label={`Xóa test ${index + 1}`}
+                        onClick={() => removeFailedTest(test.id)}
+                      >
+                        <X size={14} aria-hidden="true" />
+                        Xóa
+                      </button>
+                    </div>
+                    <div className="debugger-test-fields">
+                      <label className="debugger-field">
+                        <span>Input</span>
+                        <textarea
+                          value={test.input}
+                          onChange={(event) =>
+                            updateFailedTest(
+                              test.id,
+                              'input',
+                              event.target.value,
+                            )
+                          }
+                          placeholder="Dữ liệu đầu vào"
+                          rows={3}
+                        />
+                      </label>
+                      <label className="debugger-field">
+                        <span>Kết quả mong đợi</span>
+                        <textarea
+                          value={test.expected}
+                          onChange={(event) =>
+                            updateFailedTest(
+                              test.id,
+                              'expected',
+                              event.target.value,
+                            )
+                          }
+                          placeholder="Output đúng"
+                          rows={3}
+                        />
+                      </label>
+                      <label className="debugger-field">
+                        <span>Kết quả thực tế</span>
+                        <textarea
+                          value={test.actual}
+                          onChange={(event) =>
+                            updateFailedTest(
+                              test.id,
+                              'actual',
+                              event.target.value,
+                            )
+                          }
+                          placeholder="Output chương trình của bạn"
+                          rows={3}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="debugger-test-actions">
+                <button
+                  type="button"
+                  className="debugger-add-test"
+                  onClick={addFailedTest}
+                >
+                  <Plus size={15} aria-hidden="true" />
+                  Thêm test
+                </button>
+                <p className="debugger-test-hint">
+                  Test thất bại giúp khoanh vùng chính xác hơn là chỉ đọc code.
+                </p>
+              </div>
+            </div>
+          )}
+
+          <div className="debugger-editor-toolbar">
+            <div className="debugger-editor-navigation">
+              <button
+                type="button"
+                className="debugger-step-button"
+                onClick={() => moveSelection(-1)}
+                disabled={resolvedIssues.length === 0}
+                aria-label="Lỗi trước"
+                title="Lỗi trước · Ctrl+Shift+↑"
+              >
+                <ArrowUp size={15} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="debugger-step-button"
+                onClick={() => moveSelection(1)}
+                disabled={resolvedIssues.length === 0}
+                aria-label="Lỗi sau"
+                title="Lỗi sau · Ctrl+Shift+↓"
+              >
+                <ArrowDown size={15} aria-hidden="true" />
+              </button>
+              <span>Ctrl+Enter</span>
+            </div>
+            <div className="debugger-run-actions">
+              {isAnalyzing ? (
+                <button
+                  type="button"
+                  className="debugger-button debugger-button--stop"
+                  onClick={stopAnalysis}
+                >
+                  <Square size={14} fill="currentColor" aria-hidden="true" />
+                  Dừng
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="debugger-button debugger-button--primary"
+                  onClick={() => void runAnalysis()}
+                  disabled={isEmpty || sampleLoading}
+                >
+                  {sampleLoading ? (
+                    <LoaderCircle
+                      size={16}
+                      className="debugger-spinner"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Play size={15} fill="currentColor" aria-hidden="true" />
+                  )}
+                  Tìm lỗi
+                </button>
+              )}
+            </div>
+          </div>
+
+          {activeInputSection === 'code' && (codeUploadError || uploadedCodeName) && (
+            <p
+              className={codeUploadError ? 'code-upload-message is-error' : 'code-upload-message'}
+              role={codeUploadError ? 'alert' : 'status'}
+            >
+              {codeUploadError || `Đã tải ${uploadedCodeName}`}
+            </p>
+          )}
+
+          {activeInputSection === 'code' && analysisIsStale && (
+            <div className="debugger-stale-notice" role="status">
+              <AlertTriangle size={16} aria-hidden="true" />
+              <span>
+                {hasUnresolvedAnchors
+                  ? 'Code đã đổi; không thể giữ chính xác mọi vị trí lỗi.'
+                  : 'Code hoặc dữ liệu đầu vào đã đổi; kết quả có thể đã cũ.'}
+              </span>
+              <button
+                type="button"
+                onClick={() => void runAnalysis()}
+                disabled={isAnalyzing || isEmpty}
+              >
+                Chạy lại
+              </button>
+            </div>
+          )}
+
+          {activeInputSection === 'code' && isEmpty && (
+            <div className="debugger-empty-code" role="note">
+              <Code2 size={15} aria-hidden="true" />
+              Dán code vào editor hoặc thử ví dụ có sẵn.
+            </div>
+          )}
+
+          {activeInputSection === 'code' && (
+            <div
+              className="debugger-editor-wrap"
+              id="debugger-input-panel-code"
+              role="tabpanel"
+              aria-labelledby="debugger-input-tab-code"
+            >
+              <MonacoEditor
+              height="100%"
+              language={language}
+              theme={
+                theme === 'light'
+                  ? 'test-generator-light'
+                  : 'test-generator'
+              }
+              value={code}
+              onChange={(value) => {
+                setCode(value ?? '')
+                setUploadedCodeName('')
+                setCodeUploadError('')
+              }}
+              onMount={handleEditorMount}
+              options={editorOptions}
+              loading={
+                <div className="debugger-editor-loading">
+                  Đang mở trình soạn thảo…
+                </div>
+              }
+              />
+            </div>
+          )}
+
+          {activeInputSection === 'code' && (
+            <footer className="debugger-editor-footer">
+              <span>
+                {analysisIssues.length > 0 && !hasUnresolvedAnchors
+                  ? `${resolvedIssues.length} dấu lỗi · bấm dấu ở lề để xem thẻ`
+                  : 'Sẵn sàng nhập code'}
+              </span>
+              <span>Ctrl+Shift+↑ / ↓ để duyệt</span>
+            </footer>
+          )}
+        </section>
+
+        <div
+          className="debugger-splitter"
+          role="separator"
+          aria-label="Điều chỉnh độ rộng cột code và kết quả"
+          aria-orientation="vertical"
+          aria-controls="debugger-code-panel debugger-results-panel"
+          aria-valuemin={minSplitRatio}
+          aria-valuemax={maxSplitRatio}
+          aria-valuenow={Math.round(splitRatio)}
+          aria-valuetext={`Code ${Math.round(splitRatio)}%, Kết quả ${Math.round(100 - splitRatio)}%`}
+          tabIndex={0}
+          onKeyDown={handleSplitterKeyDown}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerEnd}
+          onPointerCancel={handlePointerEnd}
+          onLostPointerCapture={handlePointerEnd}
+        >
+          <span aria-hidden="true" />
+        </div>
+
+        <section
+          className="debugger-pane debugger-results-pane"
+          id="debugger-results-panel"
+          role="tabpanel"
+          aria-labelledby="debugger-tab-results"
+          aria-busy={isAnalyzing}
+        >
+          <header className="debugger-results-heading">
+            <div>
+              <h2>Kết quả</h2>
+              <span>Bằng chứng gắn với từng dòng code</span>
+            </div>
+            {analysis?.kind === 'findings' && (
+              <span className="debugger-issue-count">
+                {String(analysis.issues.length).padStart(2, '0')}
+              </span>
+            )}
+          </header>
+
+          {runStatus === 'loading' ? (
+            <div className="debugger-results-scroll">
+              <div className="debugger-updating" role="status">
+                <LoaderCircle
+                  size={16}
+                  className="debugger-spinner"
+                  aria-hidden="true"
+                />
+                Kết quả đang cập nhật
+              </div>
+              <ResultSkeleton />
+            </div>
+          ) : (
+            <div className="debugger-results-scroll">
+              {runStatus === 'error' && (
+                <div className="debugger-system-error" role="alert">
+                  <AlertCircle size={19} aria-hidden="true" />
+                  <div>
+                    <strong>Không thể phân tích code</strong>
+                    <p>{runError}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void runAnalysis()}
+                    disabled={isEmpty}
+                  >
+                    Thử lại
+                  </button>
+                </div>
+              )}
+
+              {runStatus === 'stopped' && (
+                <div className="debugger-stopped-note" role="status">
+                  <Info size={17} aria-hidden="true" />
+                  Đã dừng phân tích. Code của bạn vẫn được giữ nguyên.
+                </div>
+              )}
+
+              {runStatus !== 'error' && analysis?.kind === 'unavailable' && (
+                <div className="debugger-unavailable" role="status">
+                  <Info size={20} aria-hidden="true" />
+                  <div>
+                    <h3>Chưa có phân tích cho code này</h3>
+                    <p>{analysis.message}</p>
+                  </div>
+                </div>
+              )}
+
+              {runStatus !== 'error' &&
+                runStatus !== 'stopped' &&
+                !analysis &&
+                isEmpty && (
+                  <div className="debugger-empty-results">
+                    <span className="debugger-empty-mark" aria-hidden="true">
+                      <Code2 size={19} />
+                    </span>
+                    <h3>Chưa có code để phân tích</h3>
+                    <p>
+                      Dán lời giải vào editor hoặc tải ví dụ có đủ ba lỗi và
+                      test minh họa.
+                    </p>
+                    <button
+                      type="button"
+                      className="debugger-button debugger-button--primary"
+                      onClick={() => void handleTryExample()}
+                      disabled={sampleLoading}
+                    >
+                      {sampleLoading ? (
+                        <LoaderCircle
+                          size={16}
+                          className="debugger-spinner"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Play
+                          size={15}
+                          fill="currentColor"
+                          aria-hidden="true"
+                        />
+                      )}
+                      Thử với ví dụ
+                    </button>
+                  </div>
+                )}
+
+              {runStatus !== 'error' &&
+                analysis?.kind === 'no-clear-findings' && (
+                  <section className="debugger-no-findings" role="status">
+                    <div className="debugger-no-findings-title">
+                      <CircleCheck size={19} aria-hidden="true" />
+                      <h3>Không tìm thấy lỗi rõ ràng</h3>
+                    </div>
+                    <p>{analysis.conclusion}</p>
+                    <p className="debugger-honesty-note">
+                      Điều này không chứng minh code đúng.
+                    </p>
+                    <ul>
+                      <li>Cung cấp một test thất bại cụ thể.</li>
+                      <li>Thử stress test với dữ liệu ngẫu nhiên nhỏ.</li>
+                    </ul>
+                    {analysis.notes.map((note) => (
+                      <p className="debugger-note" key={note}>
+                        {note}
+                      </p>
+                    ))}
+                  </section>
+                )}
+
+              {runStatus !== 'error' &&
+                runStatus !== 'stopped' &&
+                analysis?.kind === 'findings' && (
+                  <>
+                    <section className="debugger-conclusion">
+                      <div className="debugger-conclusion-topline">
+                        <div>
+                          <span>Kết luận</span>
+                          <h3>{analysis.issues.length} lỗi cần xem</h3>
+                        </div>
+                        <span className="debugger-conclusion-mark">
+                          <ShieldAlert size={18} aria-hidden="true" />
+                        </span>
+                      </div>
+                      <p>{analysis.conclusion}</p>
+                      <span className="debugger-evidence-label">
+                        {analysis.basis === 'provided-test-and-code'
+                          ? 'Có test được cung cấp · kết quả vẫn là dữ liệu mô phỏng, chưa chạy thật'
+                          : 'Chỉ đọc code · dữ liệu mô phỏng, chưa chạy thật'}
+                      </span>
+                    </section>
+
+                    {analysisIsStale && (
+                      <div className="debugger-result-stale">
+                        Kết quả dựa trên phiên bản code trước đó.
+                      </div>
+                    )}
+
+                    {hasUnresolvedAnchors && (
+                      <div className="debugger-stale-detail" role="status">
+                        Có vị trí không còn khớp với code hiện tại; các dấu
+                        editor đã được ẩn để tránh điều hướng sai.
+                      </div>
+                    )}
+
+                    <div className="debugger-issue-list" aria-label="Danh sách lỗi">
+                      {analysis.issues.map((issue) => {
+                        const isSelected = issue.id === selectedIssueId
+                        const currentIssue = resolvedIssues.find(
+                          (candidate) => candidate.id === issue.id,
+                        )
+                        const line = currentIssue?.line ?? issue.line
+                        const isApplied = Boolean(appliedFixes[issue.id])
+                        const canApply = isApplied
+                          ? replaceUnique(code, issue.fix.after, issue.fix.before) !==
+                            null
+                          : replaceUnique(code, issue.fix.before, issue.fix.after) !==
+                            null
+                        const ConfidenceIcon =
+                          confidenceIcons[issue.confidence]
+                        return (
+                          <article
+                            className={`debugger-issue${isSelected ? ' debugger-issue--selected' : ''}${hasUnresolvedAnchors ? ' debugger-issue--stale' : ''}`}
+                            key={issue.id}
+                            ref={(node) => {
+                              if (node) issueCardRefs.current.set(issue.id, node)
+                              else issueCardRefs.current.delete(issue.id)
+                            }}
+                          >
+                            <div className="debugger-issue-topline">
+                              <span className="debugger-issue-kind">
+                                {issue.kind}
+                              </span>
+                              <span
+                                className={`debugger-confidence debugger-confidence--${issue.confidence}`}
+                              >
+                                <ConfidenceIcon
+                                  size={15}
+                                  strokeWidth={2}
+                                  aria-hidden="true"
+                                />
+                                {confidenceLabels[issue.confidence]}
+                              </span>
+                              <button
+                                type="button"
+                                className="debugger-line-chip"
+                                onClick={() => navigateToIssue(issue.id)}
+                                disabled={hasUnresolvedAnchors}
+                                aria-label={
+                                  hasUnresolvedAnchors
+                                    ? `Vị trí cũ, dòng ${line}`
+                                    : `Đi tới dòng ${line}`
+                                }
+                              >
+                                Dòng {line}
+                                {hasUnresolvedAnchors && ' · cũ'}
+                              </button>
+                            </div>
+
+                            <button
+                              type="button"
+                              className="debugger-issue-explanation"
+                              aria-label={`${issue.kind}, dòng ${line}, độ chắc chắn ${confidenceLabels[issue.confidence]}`}
+                              aria-pressed={isSelected}
+                              onClick={() => navigateToIssue(issue.id)}
+                              disabled={hasUnresolvedAnchors}
+                            >
+                              {issue.explanation}
+                            </button>
+
+                            <div className="debugger-reproduction">
+                              <div className="debugger-subsection-heading">
+                                <span>Test tái hiện nhỏ nhất</span>
+                                <button
+                                  type="button"
+                                  className="debugger-copy-button"
+                                  onClick={() => void handleCopy(issue)}
+                                >
+                                  {copyFeedback[issue.id] === 'Đã sao chép' ? (
+                                    <ClipboardCheck
+                                      size={14}
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <Clipboard size={14} aria-hidden="true" />
+                                  )}
+                                  {copyFeedback[issue.id] ?? 'Sao chép'}
+                                </button>
+                              </div>
+                              <pre>
+                                <code>{issue.reproduction}</code>
+                              </pre>
+                            </div>
+
+                            <div className="debugger-fix">
+                              <div className="debugger-subsection-heading">
+                                <span>Cách sửa</span>
+                                <span>Diff</span>
+                              </div>
+                              <DiffBlock issue={issue} />
+                              <button
+                                type="button"
+                                className={`debugger-fix-button${isApplied ? ' debugger-fix-button--undo' : ''}`}
+                                onClick={() => handleFix(issue)}
+                                disabled={!canApply}
+                              >
+                                {isApplied ? (
+                                  <RotateCcw size={14} aria-hidden="true" />
+                                ) : (
+                                  <Check size={15} aria-hidden="true" />
+                                )}
+                                {isApplied ? 'Hoàn tác sửa' : 'Áp dụng sửa'}
+                              </button>
+                              {fixErrors[issue.id] && (
+                                <p className="debugger-inline-error" role="alert">
+                                  {fixErrors[issue.id]}
+                                </p>
+                              )}
+                              {copyFeedback[issue.id] &&
+                                copyFeedback[issue.id] !== 'Đã sao chép' && (
+                                  <p
+                                    className="debugger-inline-error"
+                                    role="alert"
+                                  >
+                                    {copyFeedback[issue.id]}
+                                  </p>
+                                )}
+                            </div>
+                          </article>
+                        )
+                      })}
+                    </div>
+
+                    {analysis.notes.length > 0 && (
+                      <section className="debugger-notes">
+                        <h3>Ghi chú thêm</h3>
+                        {analysis.notes.map((note) => (
+                          <p key={note}>{note}</p>
+                        ))}
+                      </section>
+                    )}
+                  </>
+                )}
+
+              {runError && runStatus !== 'error' && (
+                <div className="debugger-system-error" role="alert">
+                  <AlertCircle size={17} aria-hidden="true" />
+                  {runError}
+                </div>
+              )}
+            </div>
+          )}
+
+          {splitStorageWarning && (
+            <p className="debugger-storage-warning" role="status">
+              {splitStorageWarning}
+            </p>
+          )}
+        </section>
+      </div>
+      </section>
+      <SolverChatPanel
+        open={chatOpen}
+        hasSolution={hasCurrentAnalysis}
+        problemTitle={statement.trim() || 'Code hiện tại'}
+        variant="debugger"
+        width={chatWidth}
+        expanded={chatExpanded}
+        onClose={closeChat}
+        onExpandedChange={setChatExpanded}
+        onWidthChange={setChatWidth}
+      />
+      {!chatOpen && (
+        <button
+          ref={chatButtonRef}
+          type="button"
+          className="solver-chat-launcher"
+          aria-controls="solver-chat-panel"
+          aria-expanded={chatOpen}
+          onClick={() => {
+            setChatOpen(true)
+            setMobileChatTab('chat')
+          }}
+        >
+          <MessageCircle size={19} aria-hidden="true" />
+          Hỏi AI
+          <kbd>Alt+Shift+A</kbd>
+        </button>
+      )}
+    </div>
+  )
+}
+
+export default DebuggerPage

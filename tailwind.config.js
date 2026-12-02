@@ -1,0 +1,51 @@
+export default {
+  theme: {
+    extend: {
+      fontFamily: {
+        sans: ['"Be Vietnam Pro"', '"Segoe UI"', 'sans-serif'],
+        mono: ['"IBM Plex Mono"', 'monospace'],
+      },
+      fontSize: {
+        caption: ['0.8125rem', { lineHeight: '1.5', fontWeight: '400' }],
+        secondary: ['0.875rem', { lineHeight: '1.5', fontWeight: '400' }],
+        body: ['1rem', { lineHeight: '1.55', fontWeight: '400' }],
+        navigation: ['0.9375rem', { lineHeight: '1.4', fontWeight: '500' }],
+        heading: ['1.125rem', { lineHeight: '1.3', fontWeight: '600' }],
+        title: ['1.375rem', { lineHeight: '1.3', fontWeight: '600' }],
+        display: ['clamp(1.75rem, 2.2vw, 2.25rem)', { lineHeight: '1.3', fontWeight: '600' }],
+        data: ['1.375rem', { lineHeight: '1.55', fontWeight: '500' }],
+        metric: ['1.375rem', { lineHeight: '1.3', fontWeight: '500' }],
+        code: ['0.875rem', { lineHeight: '1.55', fontWeight: '400' }],
+      },
+      lineHeight: {
+        body: '1.55',
+        heading: '1.3',
+        compact: '1.4',
+        code: '1.55',
+      },
+      fontWeight: {
+        regular: '400',
+        medium: '500',
+        semibold: '600',
+      },
+      colors: {
+        canvas: 'var(--app-canvas)',
+        sidebar: 'var(--app-sidebar)',
+        surface: 'var(--app-surface)',
+        'surface-raised': 'var(--app-surface-raised)',
+        'surface-border': 'var(--app-border)',
+        primary: 'var(--app-text-primary)',
+        secondary: 'var(--app-text-secondary)',
+        action: 'var(--app-action)',
+        'action-hover': 'var(--app-action-hover)',
+        link: 'var(--app-link)',
+        success: 'var(--app-success)',
+        'badge-purple': 'var(--app-badge-purple)',
+        purple: 'var(--app-purple)',
+        'chart-green': 'var(--app-chart-green)',
+        warning: 'var(--app-warning)',
+        error: 'var(--app-error)',
+      },
+    },
+  },
+}

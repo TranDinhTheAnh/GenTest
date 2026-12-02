@@ -1,0 +1,184 @@
+.constraint-input {
+  min-width: 300px;
+  color: var(--text-primary);
+}
+
+.constraint-input-view {
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: inherit;
+  background: transparent;
+  cursor: text;
+  font: inherit;
+  line-height: var(--type-leading-body);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.constraint-input-view:hover {
+  border: 1px dashed var(--app-link);
+  background: var(--app-surface-raised);
+}
+
+.constraint-input-view:focus-visible,
+.constraint-input-textarea:focus-visible,
+.constraint-input-tools button:focus-visible,
+.constraint-input-samples button:focus-visible {
+  outline: 2px solid var(--app-link);
+  outline-offset: 2px;
+}
+
+.constraint-input-view:disabled {
+  cursor: not-allowed;
+  opacity: 0.72;
+}
+
+.constraint-view-content,
+.constraint-view-placeholder {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.constraint-view-placeholder {
+  color: var(--text-muted);
+}
+
+.constraint-math {
+  white-space: normal;
+}
+
+.constraint-input-editor {
+  display: grid;
+  min-width: 300px;
+  gap: 7px;
+}
+
+.constraint-input-textarea {
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  max-height: 180px;
+  resize: none;
+  overflow-y: auto;
+  padding: 7px 8px;
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  background: var(--app-surface-raised);
+  font-family: var(--font-mono);
+  font-size: var(--type-code-size);
+  line-height: var(--type-leading-code);
+  overflow-wrap: anywhere;
+}
+
+.constraint-input-textarea:focus {
+  border-color: var(--app-link);
+  box-shadow: 0 0 0 3px var(--app-chart-cursor);
+}
+
+.constraint-input-preview {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  padding: 6px 8px;
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklch, var(--app-link) 8%, transparent);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-leading-body);
+}
+
+.constraint-input-preview-label {
+  color: var(--text-muted);
+}
+
+.constraint-input-preview .constraint-view-content {
+  overflow-wrap: anywhere;
+}
+
+.constraint-input-preview .constraint-math-error {
+  color: var(--app-error);
+  font-family: var(--font-mono);
+  font-size: var(--type-caption-size);
+}
+
+.constraint-input-error {
+  color: var(--app-error);
+  font-size: var(--type-caption-size);
+  line-height: 1.4;
+}
+
+.constraint-input-tools {
+  display: grid;
+  gap: 6px;
+}
+
+.constraint-input-tool-row,
+.constraint-input-samples {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.constraint-input-tools button,
+.constraint-input-samples button {
+  min-height: 26px;
+  padding: 2px 7px;
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius-xs);
+  color: var(--text-muted);
+  background: var(--app-surface);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--type-caption-size);
+  line-height: 1.2;
+}
+
+.constraint-input-tool-row button {
+  min-width: 29px;
+  font-family: var(--font-mono);
+}
+
+.constraint-input-tools button:hover,
+.constraint-input-samples button:hover {
+  border-color: var(--app-link);
+  color: var(--text-primary);
+  background: var(--app-surface-raised);
+}
+
+.constraint-input-samples > span {
+  margin-right: 2px;
+  color: var(--text-muted);
+  font-size: var(--type-caption-size);
+}
+
+.constraint-input-samples button {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.constraint-input-samples button .constraint-view-content {
+  display: inline;
+  font-family: var(--font-mono);
+}
+
+.constraint-input-editor .katex {
+  font-size: 1em;
+}
+
+@media (max-width: 700px) {
+  .constraint-input,
+  .constraint-input-editor {
+    min-width: 300px;
+  }
+}

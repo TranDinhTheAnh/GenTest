@@ -1,0 +1,141 @@
+@config "../tailwind.config.js";
+@import "tailwindcss";
+@import "@fontsource/be-vietnam-pro/latin-400.css";
+@import "@fontsource/be-vietnam-pro/vietnamese-400.css";
+@import "@fontsource/be-vietnam-pro/latin-500.css";
+@import "@fontsource/be-vietnam-pro/vietnamese-500.css";
+@import "@fontsource/be-vietnam-pro/latin-600.css";
+@import "@fontsource/be-vietnam-pro/vietnamese-600.css";
+@import "@fontsource/ibm-plex-mono/latin-400.css";
+@import "@fontsource/ibm-plex-mono/vietnamese-400.css";
+@import "@fontsource/ibm-plex-mono/latin-500.css";
+@import "@fontsource/ibm-plex-mono/vietnamese-500.css";
+
+:root {
+  color-scheme: dark;
+  --app-canvas: #101110;
+  --app-sidebar: #111211;
+  --app-surface: #1b1c1b;
+  --app-surface-raised: #262726;
+  --app-border: rgb(244 243 237 / 9%);
+  --app-text-primary: #f3f1eb;
+  --app-text-secondary: #b9b8b0;
+  --app-action: #f0efe9;
+  --app-action-text: #1a1b19;
+  --app-action-hover: #dbdad3;
+  --app-link: #d5ddd5;
+  --app-success: #7fbe95;
+  --app-warning: #e1b66d;
+  --app-error: #e18880;
+  --app-chart-green: #7fbe95;
+  --app-chart-grid: rgb(244 243 237 / 8%);
+  --app-chart-cursor: rgb(213 221 213 / 9%);
+  --app-tooltip: #262726;
+  --app-scrim: rgb(0 0 0 / 78%);
+  --app-selection-text: #171816;
+  --app-shadow: rgb(0 0 0 / 28%);
+  --app-feature-surface: #f1f0ea;
+  --app-feature-raised: #e7e6df;
+  --app-feature-text: #1d1e1a;
+  --app-feature-muted: #565852;
+  --app-feature-border: rgb(29 30 26 / 12%);
+  --app-feature-link: #405548;
+  --app-feature-success: #286648;
+  --app-feature-warning: #855c16;
+  --app-feature-error: #a4433d;
+  --font-sans: "Be Vietnam Pro", "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", monospace;
+  --type-caption-size: 0.8125rem;
+  --type-secondary-size: 0.875rem;
+  --type-body-size: 1rem;
+  --type-navigation-size: 0.9375rem;
+  --type-heading-size: 1.125rem;
+  --type-title-size: 1.375rem;
+  --type-display-size: clamp(1.75rem, 2.2vw, 2.25rem);
+  --type-data-size: 1.375rem;
+  --type-metric-size: 1.375rem;
+  --type-code-size: 0.875rem;
+  --type-leading-body: 1.55;
+  --type-leading-heading: 1.3;
+  --type-leading-label: 1.4;
+  --type-leading-code: 1.55;
+  --type-weight-regular: 400;
+  --type-weight-medium: 500;
+  --type-weight-semibold: 600;
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 20px;
+  --space-2xl: 24px;
+  --radius-sm: 6px;
+  --radius-xs: 2px;
+  --radius-md: 11px;
+  --radius-lg: 15px;
+  --radius-xl: 18px;
+  --radius-pill: 99px;
+  --radius-circle: 50%;
+  font-family: var(--font-sans);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-optical-sizing: auto;
+  font-weight: var(--type-weight-regular);
+  color: var(--app-text-primary);
+  background: var(--app-canvas);
+  font-size: 1rem;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  min-width: 320px;
+  min-height: 100%;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100vh;
+  margin: 0;
+  line-height: var(--type-leading-body);
+}
+
+pre,
+code,
+kbd,
+samp {
+  font-family: var(--font-mono);
+  font-size: var(--type-code-size);
+  line-height: var(--type-leading-code);
+}
+
+button,
+input {
+  font: inherit;
+}
+
+button {
+  color: inherit;
+}
+
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--app-link);
+  outline-offset: 3px;
+}
+
+::selection {
+  color: var(--app-selection-text);
+  background: var(--app-link);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+  }
+}

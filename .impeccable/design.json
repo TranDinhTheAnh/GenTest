@@ -1,0 +1,235 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-01T09:44:49Z",
+  "title": "Design System: Test Generator",
+  "extensions": {
+    "colorMeta": {
+      "deep-ink": {
+        "role": "neutral",
+        "displayName": "Deep Ink",
+        "canonical": "#07191f",
+        "tonalRamp": ["#07191f", "#0c252c", "#12333a", "#194149", "#22515a", "#2d626b", "#39747d", "#478790"]
+      },
+      "teal-shadow": {
+        "role": "primary",
+        "displayName": "Teal Shadow",
+        "canonical": "#0b3539",
+        "tonalRamp": ["#0b3539", "#104247", "#165158", "#1d6068", "#257079", "#2f818a", "#39939b", "#45a6ad"]
+      },
+      "teal-accent": {
+        "role": "primary",
+        "displayName": "Measured Teal",
+        "canonical": "#65e1ce",
+        "tonalRamp": ["#07372f", "#075448", "#087262", "#0b927c", "#18b197", "#35c7ad", "#65e1ce", "#c5f6ed"]
+      },
+      "teal-action": {
+        "role": "primary",
+        "displayName": "Teal Action",
+        "canonical": "#0b7268",
+        "tonalRamp": ["#062c29", "#06433d", "#075a51", "#0b7268", "#188a7c", "#2ca294", "#4bb9aa", "#81d2c4"]
+      },
+      "pale-glass": {
+        "role": "neutral",
+        "displayName": "Frosted Teal Glass",
+        "canonical": "rgba(220, 247, 241, 0.075)",
+        "tonalRamp": ["#143d38", "#245b54", "#36796f", "#4a978b", "#60b5a5", "#7ad1be", "#a0e8d6", "#dcf7f1"]
+      },
+      "chart-surface": {
+        "role": "neutral",
+        "displayName": "Chart Recess",
+        "canonical": "rgba(5, 28, 34, 0.34)",
+        "tonalRamp": ["#051c22", "#0b2b32", "#123a42", "#1a4a52", "#245a62", "#2e6b72", "#3a7c82", "#478e91"]
+      },
+      "text-primary": {
+        "role": "neutral",
+        "displayName": "Soft White",
+        "canonical": "#edf8f6",
+        "tonalRamp": ["#172321", "#303d3b", "#495856", "#637270", "#7d8c8a", "#98a7a5", "#b3c2c0", "#edf8f6"]
+      },
+      "text-muted": {
+        "role": "neutral",
+        "displayName": "Mist Text",
+        "canonical": "#b1ceca",
+        "tonalRamp": ["#20312f", "#354745", "#4b5e5c", "#627573", "#798c8a", "#91a4a2", "#a9bcba", "#b1ceca"]
+      },
+      "light-ink": {
+        "role": "neutral",
+        "displayName": "Light Ink",
+        "canonical": "#143638",
+        "tonalRamp": ["#143638", "#1d4749", "#28595b", "#346c6d", "#417f80", "#509392", "#63a7a4", "#79bcb7"]
+      },
+      "light-muted": {
+        "role": "neutral",
+        "displayName": "Muted Evergreen",
+        "canonical": "#456b69",
+        "tonalRamp": ["#1d3432", "#2a4543", "#385754", "#456b69", "#56817e", "#6a9793", "#82ada8", "#9fc4bd"]
+      },
+      "light-surface": {
+        "role": "neutral",
+        "displayName": "Cool Paper",
+        "canonical": "#f7fffc",
+        "tonalRamp": ["#17302a", "#315047", "#4d7167", "#6a9287", "#88b4a7", "#a8d1c2", "#c9e8dc", "#f7fffc"]
+      },
+      "positive": {
+        "role": "tertiary",
+        "displayName": "Verified Green",
+        "canonical": "#7ce0bb",
+        "tonalRamp": ["#153a2d", "#20563f", "#2f7252", "#428e66", "#59aa7b", "#71c793", "#7ce0bb", "#cff8e6"]
+      },
+      "warning": {
+        "role": "secondary",
+        "displayName": "Review Amber",
+        "canonical": "#f0c66f",
+        "tonalRamp": ["#42300f", "#624719", "#835f24", "#a67932", "#c49346", "#dcad5a", "#f0c66f", "#fae5b2"]
+      },
+      "error": {
+        "role": "secondary",
+        "displayName": "Error Coral",
+        "canonical": "#ef927e",
+        "tonalRamp": ["#49231e", "#68312a", "#884137", "#a85343", "#c66a54", "#df8067", "#ef927e", "#f8cabe"]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Greeting and primary page heading."
+      },
+      "title": {
+        "displayName": "Section title",
+        "purpose": "Navigation brand and prominent panel headings."
+      },
+      "data": {
+        "displayName": "Data",
+        "purpose": "Metric values, project identifiers, and aligned counts."
+      }
+    },
+    "shadows": [
+      {
+        "name": "frame-shadow",
+        "value": "14px 0 42px rgba(2, 15, 20, 0.12)",
+        "purpose": "Separate the persistent navigation rail."
+      },
+      {
+        "name": "metric-lift",
+        "value": "0 10px 28px rgba(2, 18, 22, 0.08)",
+        "purpose": "Give summary metrics gentle depth."
+      },
+      {
+        "name": "ledger-lift",
+        "value": "0 18px 48px rgba(2, 19, 22, 0.13)",
+        "purpose": "Anchor the pale project table in the dark workspace."
+      }
+    ],
+    "motion": [
+      {
+        "name": "control-transition",
+        "value": "140ms–180ms ease",
+        "purpose": "Quiet hover and theme state changes; honor reduced motion."
+      },
+      {
+        "name": "drawer-transition",
+        "value": "200ms ease",
+        "purpose": "Open or close the mobile navigation drawer."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "mobile-drawer",
+        "value": "1024px",
+        "purpose": "Below this width the sidebar becomes a drawer."
+      },
+      {
+        "name": "compact-ledger",
+        "value": "1440px",
+        "purpose": "At and below this width the project ledger stacks above analytics."
+      },
+      {
+        "name": "phone-metrics",
+        "value": "700px",
+        "purpose": "Below this width the metric grid uses two columns."
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "A quiet translucent action with a clear focus ring.",
+      "html": "<button class=\"ds-button\">Thử lại <svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M20 7v5h-5M4 17v-5h5M5.5 9a7 7 0 0 1 11.6-2L20 12M4 12l2.9 5a7 7 0 0 0 11.6-2\"/></svg></button>",
+      "css": ".ds-button { min-height: 34px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 0 11px; border: 1px solid rgba(195,235,227,.16); border-radius: 9px; color: #edf8f6; background: rgba(220,247,241,.075); font: 600 10px 'IBM Plex Sans', sans-serif; cursor: pointer; transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease; } .ds-button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; } .ds-button:hover { border-color: rgba(101,225,206,.55); background: rgba(101,225,206,.12); } .ds-button:focus-visible { outline: 2px solid #61e5d0; outline-offset: 3px; } .ds-button:active { transform: translateY(1px); }"
+    },
+    {
+      "name": "Global Search",
+      "kind": "input",
+      "refersTo": "global-search",
+      "description": "A compact, labeled search field with a keyboard shortcut cue.",
+      "html": "<label class=\"ds-search\"><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><circle cx=\"11\" cy=\"11\" r=\"7\"/><path d=\"m20 20-4-4\"/></svg><input aria-label=\"Tìm dự án và hoạt động\" placeholder=\"Tìm dự án, bộ test...\"/><kbd>Ctrl K</kbd></label>",
+      "css": ".ds-search { width: 280px; height: 39px; display: flex; align-items: center; gap: 10px; padding: 0 11px; border: 1px solid rgba(195,235,227,.16); border-radius: 10px; color: #8eaeaa; background: rgba(220,247,241,.075); transition: border-color 150ms ease, box-shadow 150ms ease; } .ds-search > svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; } .ds-search input { width: 100%; min-width: 0; border: 0; outline: 0; color: #edf8f6; background: transparent; font: 400 12px 'IBM Plex Sans', sans-serif; } .ds-search input::placeholder { color: #8eaeaa; opacity: 1; } .ds-search kbd { padding: 3px 5px; border: 1px solid rgba(195,235,227,.16); border-radius: 5px; color: #b1ceca; font: 400 10px 'IBM Plex Mono', monospace; white-space: nowrap; } .ds-search:focus-within { border-color: rgba(101,225,206,.65); box-shadow: 0 0 0 3px rgba(101,225,206,.12); } .ds-search:focus-within input:focus-visible { outline: 0; }"
+    },
+    {
+      "name": "Metric Card",
+      "kind": "card",
+      "refersTo": "metric-card",
+      "description": "A frosted, elevated summary surface for one key measure.",
+      "html": "<article class=\"ds-metric\"><span class=\"ds-label\">Bộ test đã sinh</span><strong class=\"ds-value\">1.284</strong><span class=\"ds-note\">Đạt tiêu chí xác minh</span></article>",
+      "css": ".ds-metric { min-height: 129px; padding: 15px 16px 13px; border: 1px solid rgba(195,235,227,.16); border-radius: 15px; color: #edf8f6; background: rgba(220,247,241,.075); box-shadow: 0 10px 28px rgba(2,18,22,.08), inset 0 1px rgba(244,255,252,.07); backdrop-filter: blur(13px); } .ds-label { display: block; color: #b1ceca; font: 500 11px 'IBM Plex Sans', sans-serif; } .ds-value { display: block; margin: 9px 0 4px; font: 500 24px/1.2 'IBM Plex Mono', monospace; font-variant-numeric: tabular-nums; letter-spacing: -.055em; } .ds-note { color: #8eaeaa; font: 400 10px 'IBM Plex Sans', sans-serif; }"
+    },
+    {
+      "name": "Project Ledger",
+      "kind": "custom",
+      "refersTo": "project-ledger",
+      "description": "A high-contrast table surface for comparing recent project health.",
+      "html": "<section class=\"ds-ledger\"><h3>Dự án đang theo dõi</h3><table><thead><tr><th>Tên dự án</th><th>Test sinh</th><th>Trạng thái</th></tr></thead><tbody><tr><th>Dãy con tăng dài nhất</th><td>126</td><td>Đã kiểm chứng</td></tr></tbody></table></section>",
+      "css": ".ds-ledger { padding: 20px 20px 13px; border: 1px solid rgba(229,249,244,.8); border-radius: 18px; color: #173a3a; background: linear-gradient(145deg, rgba(255,255,255,.97), rgba(231,246,241,.95)); box-shadow: 0 18px 48px rgba(2,19,22,.13), inset 0 1px rgba(255,255,255,.9); backdrop-filter: blur(18px); } .ds-ledger h3 { margin: 0 0 14px; font: 600 15px/1.4 'IBM Plex Sans', sans-serif; } .ds-ledger table { width: 100%; border-collapse: collapse; text-align: left; font: 400 11px 'IBM Plex Sans', sans-serif; } .ds-ledger th, .ds-ledger td { height: 48px; padding: 7px 9px; border-top: 1px solid #e4efec; } .ds-ledger td:nth-child(2) { font: 400 11px 'IBM Plex Mono', monospace; font-variant-numeric: tabular-nums; text-align: right; } .ds-ledger tbody tr:hover { background: rgba(222,243,237,.56); }"
+    },
+    {
+      "name": "Range Selector",
+      "kind": "chip",
+      "refersTo": "button-secondary",
+      "description": "A compact segmented choice with a high-contrast selected range.",
+      "html": "<div class=\"ds-range\" role=\"group\" aria-label=\"Khoảng thời gian\"><button>7 ngày</button><button aria-pressed=\"true\">30 ngày</button><button>90 ngày</button></div>",
+      "css": ".ds-range { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid rgba(195,235,227,.16); border-radius: 8px; background: rgba(2,24,29,.15); } .ds-range button { min-height: 25px; padding: 0 6px; border: 0; border-radius: 6px; color: #b1ceca; background: transparent; font: 400 9px 'IBM Plex Sans', sans-serif; cursor: pointer; } .ds-range button:hover { color: #edf8f6; } .ds-range button[aria-pressed='true'] { color: #062923; background: #7ae3d2; font-weight: 600; } .ds-range button:focus-visible { outline: 2px solid #61e5d0; outline-offset: 2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Glass Test Lab",
+    "overview": "The interface treats contest-test work as careful technical practice: focused, precise, and quietly modern. Deep ink and teal set a calm, continuous workspace, while selective translucent panels create depth without competing with project data. Lifted, frosted surfaces give key metrics and the project ledger clear hierarchy; restrained cyan accents identify actionable or positive states.\n\nTypography and data presentation favor quick scanning over spectacle. The dark shell supports long desktop sessions; the light project ledger provides a deliberate high-contrast counter-surface for dense rows. The palette and components should remain legible and purposeful in both themes.",
+    "keyCharacteristics": [
+      "Deep teal atmosphere with a cool, pale work surface.",
+      "Selective glass and soft, offset shadows for hierarchy.",
+      "IBM Plex Sans for interface copy; IBM Plex Mono for measured values and identifiers.",
+      "Compact, data-forward layouts with clearly grouped actions."
+    ],
+    "rules": [
+      {
+        "name": "The Accent-as-Signal Rule",
+        "body": "Teal denotes selection, action, or positive emphasis; do not use it as decorative text treatment.",
+        "section": "colors"
+      },
+      {
+        "name": "The Data-in-Mono Rule",
+        "body": "Use IBM Plex Mono for values and identifiers, not as a general-purpose technical costume.",
+        "section": "typography"
+      },
+      {
+        "name": "The Selective Glass Rule",
+        "body": "Use translucency to distinguish the frame and a few emphasized surfaces; keep utility panels and data rows clear and readable.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do keep data values and project codes in IBM Plex Mono with tabular numerals.",
+      "Do maintain distinct contrast and semantic text in both dark and light themes.",
+      "Do reserve translucent glass for the outer frame, summary metrics, and selected emphasized areas.",
+      "Do preserve clear focus states, reduced-motion support, and labeled icon-only controls."
+    ],
+    "donts": [
+      "Don't use a purple-blue gradient or copy a reference brand's exact dashboard.",
+      "Don't apply blur or glass to every panel or every data row.",
+      "Don't nest cards or add a card wrapper where grouping and spacing suffice.",
+      "Don't use teal as gradient text or allow accent color alone to convey a state.",
+      "Don't compress essential data labels below comfortable reading size to fit a table."
+    ]
+  }
+}
