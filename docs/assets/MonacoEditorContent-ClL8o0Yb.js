@@ -1,0 +1,1 @@
+import{t as e}from"./monacoSetup-4WWwagEf.js";var t=e;export{t as default};
