@@ -4,13 +4,13 @@
 Chứa mô hình dữ liệu nội bộ backend và mapping persistence. Không phải nguồn contract công khai cho frontend.
 
 ## 2. Công nghệ và phiên bản
-TypeScript 5.7, Node.js 22; PostgreSQL 17 dự kiến, ORM chưa được chọn.
+TypeScript 5.7, Node.js 22+; PostgreSQL truy cập qua `pg`, không dùng ORM.
 
 ## 3. Cấu trúc thư mục con
 ```text
 models/
 ├── GUIDE.md  # Quy ước mô hình
-└── .gitkeep  # Giữ chỗ trước khi chọn persistence
+└── project-repository.ts # Interface persistence cho service
 ```
 
 ## 4. Quy ước đặt tên
@@ -26,7 +26,7 @@ Xác định dữ liệu cần lưu → cập nhật schema/migration khi persis
 Được service sử dụng; không để frontend import trực tiếp. Dữ liệu ra ngoài được chuyển thành DTO phù hợp.
 
 ## 8. Kiểm thử
-Chưa có DB hoặc runner. Khi có model, dùng test mapping và kiểm thử DB cô lập theo quy ước dự án.
+Route/service test dùng repository giả; adapter PostgreSQL cần DB kiểm thử để xác minh migration và mapping.
 
 ## 9. Điều cấm kỵ
 - Không đưa entity nội bộ thẳng vào response.

@@ -1,5 +1,11 @@
 # React + TypeScript + Vite
 
+## Run with the backend
+
+For local development, start the API in `test-generator/backend/` (`npm install`, configure `.env`, run `npm run db:migrate`, then `npm run dev`) and start this frontend with `npm run dev` from the repository root. Vite proxies `/api` requests to `http://127.0.0.1:3000`.
+
+For a deployed frontend, set `VITE_API_BASE_URL` to the backend origin when building. The backend currently has no user authentication and should not be exposed publicly.
+
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
 
 Currently, two official plugins are available:

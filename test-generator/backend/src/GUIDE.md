@@ -4,7 +4,7 @@
 Là mã nguồn server, phân tầng HTTP, ứng dụng, job và dữ liệu. Không chứa frontend.
 
 ## 2. Công nghệ và phiên bản
-Node.js 22 LTS, TypeScript 5.7, Fastify 5; phiên bản dependency cụ thể sẽ nằm trong lockfile.
+Node.js 22+, TypeScript 5.7, Fastify 5; dependency cụ thể nằm trong `package-lock.json`.
 
 ## 3. Cấu trúc thư mục con
 ```text
@@ -13,7 +13,8 @@ src/
 ├── routes/    # Giao thức HTTP và validation
 ├── services/  # Điều phối nghiệp vụ
 ├── jobs/      # Worker bất đồng bộ
-└── models/    # Kiểu/mô hình dữ liệu server
+├── models/    # Interface repository
+└── db/        # PostgreSQL adapter và migration
 ```
 Các thư mục giữ chỗ bằng `.gitkeep`.
 
@@ -30,7 +31,7 @@ Route nhận và validate → service điều phối → model/adapter thực hi
 Được entrypoint backend khởi tạo; xuất API cho frontend; sử dụng `shared/` cho contract. Chỉ adapter sandbox được phép yêu cầu thực thi mã cách ly.
 
 ## 8. Kiểm thử
-Chưa có script. Test unit mỗi service/validator; test tích hợp route với dependency giả hoặc dịch vụ test.
+Chạy `npm test` và `npm run build` từ `backend/`. Route được kiểm tra bằng Fastify inject và repository trong bộ nhớ.
 
 ## 9. Điều cấm kỵ
 - Không đảo chiều phụ thuộc để service phụ thuộc vào route.

@@ -4,20 +4,22 @@
 Chứa API, điều phối dịch vụ và xử lý nền phía server. Không chạy mã người dùng trực tiếp trong tiến trình backend.
 
 ## 2. Công nghệ và phiên bản
-Node.js 22 LTS, TypeScript 5.7, Fastify 5; PostgreSQL 17 và Redis 7 là mục tiêu dự kiến, cần chốt qua manifest/quyết định.
+Node.js 22+, TypeScript 5.7, Fastify 5 và PostgreSQL qua `pg`. Redis chỉ được thêm khi có job queue.
 
 ## 3. Cấu trúc thư mục con
 ```text
 backend/
 ├── GUIDE.md       # Quy chuẩn backend
+├── package.json   # Dependency và lệnh chạy
+├── .env.example   # Cấu hình cục bộ mẫu
 └── src/
     ├── GUIDE.md   # Tổ chức mã nguồn
     ├── routes/    # HTTP endpoints
     ├── services/  # Quy tắc điều phối ứng dụng
     ├── jobs/      # Worker và tác vụ bất đồng bộ
-    └── models/    # Mô hình dữ liệu server
+    ├── models/    # Interface repository
+    └── db/        # PostgreSQL adapter và migrations
 ```
-Thư mục con có `.gitkeep` để giữ cấu trúc khi chưa có mã.
 
 ## 4. Quy ước đặt tên
 File kebab-case; hàm/biến camelCase; kiểu PascalCase; biến môi trường SCREAMING_SNAKE_CASE. Ví dụ `API_PORT`, `createTestJob`.
@@ -32,7 +34,7 @@ Thêm API: định nghĩa hợp đồng trong `shared/` → kiểm tra input ở
 Nhận HTTP từ frontend, dùng kiểu `shared/`, gọi adapter AI hoặc hàng đợi theo hợp đồng; mã không tin cậy chỉ được gửi tới sandbox biệt lập. Không thực thi trực tiếp.
 
 ## 8. Kiểm thử
-Chưa có manifest. Khi thêm mã, chạy unit test cho service, integration test cho route/validation và kiểm tra type/lint; không cần sandbox thật cho test route thông thường.
+Chạy `npm test` và `npm run build` trong thư mục này. Route test dùng repository giả; cần PostgreSQL riêng để chạy migration và kiểm tra adapter DB.
 
 ## 9. Điều cấm kỵ
 - Không dùng `eval`, shell hoặc runtime để chạy code người dùng trong tiến trình backend.
@@ -46,3 +48,7 @@ Chưa có manifest. Khi thêm mã, chạy unit test cho service, integration tes
 - [ ] Công việc nặng được queue hóa.
 - [ ] Không có đường thực thi mã không tin cậy trong tiến trình API.
 - [ ] Test và kiểm tra kiểu đã chạy.
+
+## Trạng thái hiện tại
+- Có API CRUD `/api/v1/projects`, schema kiểm tra tại route, envelope lỗi/thành công và migration PostgreSQL.
+- Chưa có xác thực người dùng, queue sinh test, tích hợp AI hoặc sandbox. Chỉ bind localhost theo mặc định; không đưa API lên mạng công khai trước khi bổ sung xác thực và giới hạn truy cập phù hợp.

@@ -17,11 +17,24 @@ test-generator/
 └── infra/                # Cấu hình hạ tầng
 ```
 
-## Yêu cầu và cách cài đặt/chạy
+## Backend API
 
-Hiện chưa có manifest phụ thuộc, mã nguồn ứng dụng hay lệnh chạy; vì vậy chưa thể cài đặt hoặc khởi động website. Đây là chủ ý của lần dựng khung này. Khi bổ sung ứng dụng, hãy đọc hướng dẫn của phần tương ứng và thêm manifest cùng lệnh chính thức trước khi ghi hướng dẫn chạy thực tế.
+Backend hiện cung cấp CRUD dự án với Node.js 22+, TypeScript, Fastify và PostgreSQL.
 
-Phiên bản nền dự kiến được ghi trong các GUIDE: Node.js 22 LTS cho frontend/backend, Python 3.12 cho AI; công cụ cần dùng và phiên bản chính xác sẽ được chốt trong manifest của từng phần.
+1. Tạo project trên Neon, sau đó trong **Connect** chọn branch, database và role cần dùng.
+2. Trong `backend/`, chạy `npm install`.
+3. `neon init` / `neon deploy` tạo `.env.local` ở thư mục gốc. Backend tự đọc file này; nếu tự cấu hình thì sao chép `backend/.env.example` thành `backend/.env`. Đặt connection string có **Connection pooling** vào `DATABASE_URL` (hostname có `-pooler`); direct string vào `DATABASE_URL_UNPOOLED`.
+4. Chạy `npm run db:migrate` để tạo bảng bằng kết nối direct.
+5. Chạy `npm run dev`; health check tại `http://127.0.0.1:3000/health`.
+6. Chạy `npm test` và `npm run build` để kiểm tra.
+
+Ứng dụng dùng `DATABASE_URL` pooled; migration ưu tiên `DATABASE_URL_UNPOOLED` và từ chối host `-pooler`. Không commit `.env` hoặc gửi connection string/mật khẩu trong chat.
+
+Endpoint dự án: `GET/POST /api/v1/projects`, `GET/PATCH/DELETE /api/v1/projects/:id`. Response thành công có dạng `{ "data": ... }`; lỗi có dạng `{ "error": { "code": "...", "message": "...", "requestId": "..." } }`.
+
+API hiện chưa xác thực người dùng. Mặc định chỉ bind vào `127.0.0.1`; không triển khai công khai trước khi bổ sung xác thực/ủy quyền.
+
+Phần frontend, AI, queue, sandbox, thư viện mẫu và hạ tầng vẫn là khung dự kiến. Phiên bản nền dự kiến cho các phần này: Python 3.12 cho AI và Node.js 22+ cho frontend/backend.
 
 ## Hướng dẫn theo phần
 

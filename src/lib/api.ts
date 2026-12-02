@@ -1,29 +1,20 @@
 import { strToU8, zipSync } from 'fflate'
+import type {
+  CreateProjectInput,
+  Project,
+  ProjectDifficulty,
+  ProjectStatus,
+  UpdateProjectInput,
+} from '../../test-generator/shared/src/project'
 import type { CodeLanguage } from './codeFile'
 
-export type ProjectDifficulty = 'easy' | 'medium' | 'hard' | 'very-hard'
-export type ProjectStatus = 'draft' | 'running' | 'verified' | 'error'
-
-type ProjectBase = {
-  id: string
-  name: string
-  tags: string[]
-  difficulty: ProjectDifficulty
-  subtaskCount: number
-  testCount: number
-  updatedAt: string
+export type {
+  CreateProjectInput,
+  Project,
+  ProjectDifficulty,
+  ProjectStatus,
+  UpdateProjectInput,
 }
-
-export type Project = ProjectBase &
-  (
-    | { status: 'draft' }
-    | {
-        status: 'running'
-        progress: { current: number; total: number; stage: string }
-      }
-    | { status: 'verified'; passedTests: number }
-    | { status: 'error'; errorSummary: string }
-  )
 
 export type SolverLanguage = 'cpp17' | 'python' | 'pascal'
 export type SolverConfidence = 'high' | 'medium' | 'low'
@@ -633,111 +624,61 @@ const savedSolverSolutions: {
   code: string
 }[] = []
 
-const minutesAgo = (minutes: number) =>
-  new Date(Date.now() - minutes * 60 * 1000).toISOString()
-
-let mockProjects: Project[] = [
-  {
-    id: 'segment-tree',
-    name: 'Truy vấn đoạn động',
-    tags: ['Cấu trúc dữ liệu', 'Segment tree'],
-    difficulty: 'medium',
-    subtaskCount: 3,
-    testCount: 28,
-    updatedAt: minutesAgo(12),
-    status: 'draft',
-  },
-  {
-    id: 'maze-transit',
-    name: 'Mê cung nhiều tầng với cửa dịch chuyển và cổng kiểm soát',
-    tags: ['Đồ thị', 'BFS'],
-    difficulty: 'very-hard',
-    subtaskCount: 4,
-    testCount: 32,
-    updatedAt: minutesAgo(120),
-    status: 'running',
-    progress: { current: 3, total: 5, stage: 'Validate' },
-  },
-  {
-    id: 'lis',
-    name: 'Dãy con tăng dài nhất',
-    tags: ['QHĐ', 'Dãy con'],
-    difficulty: 'medium',
-    subtaskCount: 3,
-    testCount: 24,
-    updatedAt: minutesAgo(24 * 60),
-    status: 'verified',
-    passedTests: 24,
-  },
-  {
-    id: 'min-cost-path',
-    name: 'Đường đi ít tốn kém',
-    tags: ['Đồ thị', 'Dijkstra'],
-    difficulty: 'hard',
-    subtaskCount: 5,
-    testCount: 40,
-    updatedAt: minutesAgo(2 * 24 * 60),
-    status: 'error',
-    errorSummary: 'Không thể biên dịch lời giải mẫu.',
-  },
-  {
-    id: 'prime-rings',
-    name: 'Vòng số nguyên tố',
-    tags: ['Quay lui', 'Số học'],
-    difficulty: 'easy',
-    subtaskCount: 2,
-    testCount: 16,
-    updatedAt: minutesAgo(3 * 24 * 60),
-    status: 'draft',
-  },
-  {
-    id: 'range-minimum',
-    name: 'Cập nhật và tìm giá trị nhỏ nhất',
-    tags: ['Cấu trúc dữ liệu', 'RMQ'],
-    difficulty: 'hard',
-    subtaskCount: 4,
-    testCount: 36,
-    updatedAt: minutesAgo(4 * 24 * 60),
-    status: 'running',
-    progress: { current: 2, total: 5, stage: 'Sinh test' },
-  },
-  {
-    id: 'grid-paths',
-    name: 'Đếm đường đi trên lưới',
-    tags: ['QHĐ', 'Lưới'],
-    difficulty: 'easy',
-    subtaskCount: 3,
-    testCount: 20,
-    updatedAt: minutesAgo(7 * 24 * 60),
-    status: 'verified',
-    passedTests: 20,
-  },
-  {
-    id: 'colored-tree',
-    name: 'Truy vấn màu trên cây',
-    tags: ['Cây', 'Heavy-light'],
-    difficulty: 'very-hard',
-    subtaskCount: 6,
-    testCount: 48,
-    updatedAt: minutesAgo(9 * 24 * 60),
-    status: 'error',
-    errorSummary: 'Bộ kiểm tra phát hiện đầu vào không hợp lệ.',
-  },
-  {
-    id: 'interval-scheduling',
-    name: 'Lịch hoạt động không giao nhau',
-    tags: ['Tham lam', 'Sắp xếp'],
-    difficulty: 'medium',
-    subtaskCount: 2,
-    testCount: 18,
-    updatedAt: minutesAgo(14 * 24 * 60),
-    status: 'verified',
-    passedTests: 18,
-  },
-]
-
 const wait = (duration: number) =>
   new Promise<void>((resolve) => window.setTimeout(resolve, duration))
+
+const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '')
+
+type ApiEnvelope<T> = { data: T }
+
+function getApiErrorMessage(body: unknown): string | undefined {
+  if (typeof body !== 'object' || body === null || !('error' in body)) {
+    return undefined
+  }
+  const error = body.error
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'message' in error &&
+    typeof error.message === 'string'
+  ) {
+    return error.message
+  }
+  return undefined
+}
+
+async function requestApi<T>(
+  path: string,
+  init?: RequestInit,
+): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(`${apiBaseUrl}${path}`, init)
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new Error('Không thể kết nối backend. Hãy kiểm tra server và thử lại.')
+    }
+    throw error
+  }
+
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch {
+    throw new Error(`Backend trả về JSON không hợp lệ (HTTP ${response.status}).`)
+  }
+
+  if (!response.ok) {
+    throw new Error(
+      getApiErrorMessage(body) ?? `Yêu cầu thất bại (HTTP ${response.status}).`,
+    )
+  }
+
+  if (typeof body !== 'object' || body === null || !('data' in body)) {
+    throw new Error('Backend trả về dữ liệu không đúng định dạng.')
+  }
+  return (body as ApiEnvelope<T>).data
+}
 
 function waitForSolverStage(duration: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
@@ -777,84 +718,54 @@ function waitForDebuggerStage(duration: number, signal: AbortSignal) {
 
 export const api = {
   async getProjects(): Promise<Project[]> {
-    await wait(240)
-    return mockProjects.map((project) => ({
-      ...project,
-      tags: [...project.tags],
-      ...(project.status === 'running'
-        ? { progress: { ...project.progress } }
-        : {}),
-    }))
+    return requestApi<Project[]>('/api/v1/projects')
   },
 
-  async createProject(input: {
-    name: string
-    difficulty: ProjectDifficulty
-    tags: string[]
-  }): Promise<Project> {
-    await wait(120)
-    const project: Project = {
-      id: crypto.randomUUID(),
-      name: input.name.trim(),
-      tags: [...input.tags],
-      difficulty: input.difficulty,
-      subtaskCount: 0,
-      testCount: 0,
-      updatedAt: new Date().toISOString(),
-      status: 'draft',
-    }
-    mockProjects = [project, ...mockProjects]
-    return project
+  async getProject(id: string): Promise<Project> {
+    return requestApi<Project>(`/api/v1/projects/${encodeURIComponent(id)}`)
+  },
+
+  async createProject(input: CreateProjectInput): Promise<Project> {
+    return requestApi<Project>('/api/v1/projects', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    })
+  },
+
+  async updateProject(
+    id: string,
+    input: UpdateProjectInput,
+  ): Promise<Project> {
+    return requestApi<Project>(`/api/v1/projects/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    })
   },
 
   async duplicateProject(id: string): Promise<Project> {
-    await wait(120)
-    const source = mockProjects.find((project) => project.id === id)
-    if (!source) throw new Error('Không tìm thấy dự án cần nhân bản.')
-    const duplicate: Project = {
-      id: crypto.randomUUID(),
+    const source = await this.getProject(id)
+    return this.createProject({
       name: `${source.name} (bản sao)`,
-      tags: [...source.tags],
+      tags: source.tags,
       difficulty: source.difficulty,
-      subtaskCount: source.subtaskCount,
-      testCount: source.testCount,
-      updatedAt: new Date().toISOString(),
-      status: 'draft',
-    }
-    mockProjects = [duplicate, ...mockProjects]
-    return duplicate
+    })
   },
 
   async deleteProject(id: string): Promise<void> {
-    await wait(120)
-    const existing = mockProjects.some((project) => project.id === id)
-    if (!existing) throw new Error('Không tìm thấy dự án cần xóa.')
-    mockProjects = mockProjects.filter((project) => project.id !== id)
+    await requestApi<{ deleted: boolean }>(
+      `/api/v1/projects/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    )
   },
 
-  async retryProject(id: string): Promise<Project> {
-    await wait(180)
-    const source = mockProjects.find((project) => project.id === id)
-    if (!source) throw new Error('Không tìm thấy dự án cần thử lại.')
-    const project: Project = {
-      id: source.id,
-      name: source.name,
-      tags: [...source.tags],
-      difficulty: source.difficulty,
-      subtaskCount: source.subtaskCount,
-      testCount: source.testCount,
-      updatedAt: new Date().toISOString(),
-      status: 'running',
-      progress: { current: 1, total: 5, stage: 'Phân tích' },
-    }
-    mockProjects = mockProjects.map((item) => (item.id === id ? project : item))
-    return project
+  async retryProject(_id: string): Promise<Project> {
+    throw new Error('Tác vụ sinh lại test chưa được triển khai ở backend.')
   },
 
   async exportProject(id: string): Promise<Blob> {
-    await wait(100)
-    const project = mockProjects.find((item) => item.id === id)
-    if (!project) throw new Error('Không tìm thấy dự án cần xuất.')
+    const project = await this.getProject(id)
     const archive = zipSync({
       'project.json': strToU8(JSON.stringify(project, null, 2)),
     })
@@ -988,9 +899,7 @@ export const api = {
     language: SolverLanguage
     code: string
   }): Promise<{ id: string; projectName: string }> {
-    await wait(140)
-    const project = mockProjects.find((item) => item.id === input.projectId)
-    if (!project) throw new Error('Không tìm thấy dự án cần lưu lời giải.')
+    const project = await this.getProject(input.projectId)
     const saved = {
       id: crypto.randomUUID(),
       projectId: input.projectId,

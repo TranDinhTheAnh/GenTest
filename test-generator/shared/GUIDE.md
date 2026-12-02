@@ -4,13 +4,14 @@
 Nguồn duy nhất cho kiểu dữ liệu và hợp đồng trao đổi giữa frontend và backend. Không chứa UI, persistence hay logic server.
 
 ## 2. Công nghệ và phiên bản
-TypeScript 5.7, JSON Schema khi cần kiểm tra runtime/liên ngôn ngữ; Node.js 22 cho tooling.
+TypeScript 5.7, JSON Schema khi cần kiểm tra runtime/liên ngôn ngữ; Node.js 22+ cho tooling.
 
 ## 3. Cấu trúc thư mục con
 ```text
 shared/
 ├── GUIDE.md  # Quy tắc contract
-└── .gitkeep  # Giữ chỗ trước kiểu dùng chung đầu tiên
+└── src/
+    └── project.ts # Kiểu contract dự án
 ```
 
 ## 4. Quy ước đặt tên
@@ -26,7 +27,7 @@ Xác định nhu cầu hai phía → thêm/sửa kiểu và schema → cập nh�
 Frontend và backend cùng tiêu thụ; AI/sandbox/template ánh xạ vào contract khi trao đổi qua biên. `shared/` là nguồn chuẩn, không sao chép kiểu ở mỗi phía.
 
 ## 8. Kiểm thử
-Chưa có script. Khi có mã, chạy type-check hai phía và test serialize/validate các payload quan trọng.
+Contract được type-check cùng backend; route test kiểm tra payload hợp lệ và sai cấu trúc.
 
 ## 9. Điều cấm kỵ
 - Không import framework hoặc runtime-specific code.
