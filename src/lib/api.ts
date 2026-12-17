@@ -7,6 +7,15 @@ import type {
   UpdateProjectInput,
 } from '../../test-generator/shared/src/project'
 import type { CodeLanguage } from './codeFile'
+import { projectStore } from '../services/projectStore'
+import type {
+  SolverInput,
+  SolverExplainerInput,
+  SolverLanguage,
+  SolverResponse,
+  SolverVideoInput,
+  SolverVideoScene,
+} from '../../test-generator/shared/src/solver'
 
 export type {
   CreateProjectInput,
@@ -15,10 +24,17 @@ export type {
   ProjectStatus,
   UpdateProjectInput,
 }
-
-export type SolverLanguage = 'cpp17' | 'python' | 'pascal'
-export type SolverConfidence = 'high' | 'medium' | 'low'
-export type SolverExampleStatus = 'passed' | 'failed' | 'unverified'
+export type {
+  SolverConfidence,
+  SolverClarification,
+  SolverExampleCheck,
+  SolverExampleStatus,
+  SolverHint,
+  SolverLanguage,
+  SolverResult,
+  SolverResponse,
+  SolverVideoScene,
+} from '../../test-generator/shared/src/solver'
 
 export type DebuggerConfidence = 'high' | 'medium' | 'low'
 export type DebuggerIssueKind =
@@ -64,7 +80,7 @@ export type DebuggerAnalysis =
       issues: DebuggerIssue[]
       notes: string[]
       basis: 'provided-test-and-code' | 'code-only'
-      isMock: true
+      isMock: boolean
     }
   | {
       kind: 'no-clear-findings'
@@ -73,45 +89,71 @@ export type DebuggerAnalysis =
     }
   | { kind: 'unavailable'; message: string }
 
-export type SolverExampleCheck = {
+export type AIChatMessage = {
   id: string
+  role: 'user' | 'assistant'
+  content: string
+  html?: string | null
+  previewId?: string
+}
+
+export type AIChatReply = {
+  html: string
+  previewId: string
+}
+
+export type GeneratedTest = {
+  id: string
+  subtask: string
+  purpose: string
+  catches: string
   input: string
-  expected: string
-  actual: string
-  status: SolverExampleStatus
 }
 
-export type SolverResult = {
-  summary: string
-  constraints: { label: string; value: string }[]
-  targetComplexity: string
-  idea: string[]
-  proof: string
-  complexity: { time: string; memory: string }
-  code: Record<SolverLanguage, string>
-  bruteForceCode: Record<SolverLanguage, string>
-  examples: SolverExampleCheck[]
-  confidence: SolverConfidence
-  confidenceReasons: string[]
-  bruteForceStatus: 'passed' | 'not-run'
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '')
+  .trim()
+  .replace(/\/+$/, '')
+
+function apiUrl(path: string): string {
+  return API_BASE_URL ? `${API_BASE_URL}${path}` : path
 }
 
-export type SolverStageUpdate = {
-  index: number
-  status: 'active' | 'complete'
-  result: SolverResult
-}
+async function postAI<T>(
+  path: string,
+  body: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  let response: Response
+  try {
+    const isFormData = body instanceof FormData
+    response = await fetch(apiUrl(path), {
+      method: 'POST',
+      headers: isFormData ? undefined : { 'Content-Type': 'application/json' },
+      credentials: API_BASE_URL ? 'include' : 'same-origin',
+      body: isFormData ? body : JSON.stringify(body),
+      signal,
+    })
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') throw error
+    throw new Error('Không kết nối được backend AI. Hãy kiểm tra server rồi thử lại.')
+  }
 
-export type SolverResponse =
-  | { kind: 'result'; result: SolverResult }
-  | { kind: 'clarification'; questions: string[] }
-
-type SolverInput = {
-  statement: string
-  language: SolverLanguage
-  timeLimit: number
-  memoryLimit: number
-  demoConfidence?: 'high' | 'low'
+  let payload: {
+    data?: T
+    error?: { message?: string }
+  }
+  try {
+    payload = (await response.json()) as typeof payload
+  } catch {
+    throw new Error('Backend AI trả về phản hồi không hợp lệ.')
+  }
+  if (!response.ok) {
+    throw new Error(payload.error?.message || 'Yêu cầu AI thất bại.')
+  }
+  if (!payload.data) {
+    throw new Error('Backend AI không trả về dữ liệu.')
+  }
+  return payload.data
 }
 
 const shortestPathSample = `# Đường đi ngắn nhất
@@ -233,389 +275,6 @@ const debuggerSample: DebuggerSample = {
   ],
 }
 
-const debuggerFixedCppSample = debuggerCppSample
-  .replace(
-    `for (int i = 1; i <= n; ++i) {
-        cin >> values[i];
-    }`,
-    `for (int i = 0; i < n; ++i) {
-        cin >> values[i];
-    }`,
-  )
-  .replace('int total = 0;', 'long long total = 0;')
-  .replace('i < n - 2;', 'i < n - 1;')
-
-const dijkstraCpp = `#include <bits/stdc++.h>
-using namespace std;
-using int64 = long long;
-using GraphEdge = pair<int, int64>;
-using QueueItem = pair<int64, int>;
-
-int main() {
-    ios::sync_with_stdio(false);
-    cin.tie(nullptr);
-
-    int n, m;
-    cin >> n >> m;
-    vector<vector<GraphEdge>> graph(n + 1);
-    for (int i = 0; i < m; ++i) {
-        int u, v;
-        int64 w;
-        cin >> u >> v >> w;
-        graph[u].push_back({v, w});
-    }
-
-    int source, target;
-    cin >> source >> target;
-    const int64 INF = numeric_limits<int64>::max();
-    vector<int64> distance(n + 1, INF);
-    priority_queue<QueueItem, vector<QueueItem>, greater<QueueItem>> queue;
-    distance[source] = 0;
-    queue.push({0, source});
-
-    while (!queue.empty()) {
-        auto [currentDistance, u] = queue.top();
-        queue.pop();
-        if (currentDistance != distance[u]) continue;
-
-        for (auto [v, weight] : graph[u]) {
-            if (currentDistance <= INF - weight &&
-                currentDistance + weight < distance[v]) {
-                distance[v] = currentDistance + weight;
-                queue.push({distance[v], v});
-            }
-        }
-    }
-
-    cout << (distance[target] == INF ? -1 : distance[target]) << '\\n';
-}`
-
-const dijkstraPython = `import heapq
-import sys
-
-input = sys.stdin.readline
-n, m = map(int, input().split())
-graph = [[] for _ in range(n + 1)]
-
-for _ in range(m):
-    u, v, weight = map(int, input().split())
-    graph[u].append((v, weight))
-
-source, target = map(int, input().split())
-infinity = 10**30
-distance = [infinity] * (n + 1)
-distance[source] = 0
-queue = [(0, source)]
-
-while queue:
-    current_distance, u = heapq.heappop(queue)
-    if current_distance != distance[u]:
-        continue
-
-    for v, weight in graph[u]:
-        next_distance = current_distance + weight
-        if next_distance < distance[v]:
-            distance[v] = next_distance
-            heapq.heappush(queue, (next_distance, v))
-
-print(-1 if distance[target] == infinity else distance[target])`
-
-const bruteForceCpp = `#include <bits/stdc++.h>
-using namespace std;
-using int64 = long long;
-using Edge = pair<int, int64>;
-
-int main() {
-    ios::sync_with_stdio(false);
-    cin.tie(nullptr);
-
-    int n, m;
-    cin >> n >> m;
-    vector<vector<Edge>> graph(n + 1);
-    for (int i = 0; i < m; ++i) {
-        int u, v;
-        int64 w;
-        cin >> u >> v >> w;
-        graph[u].push_back({v, w});
-    }
-
-    int source, target;
-    cin >> source >> target;
-    const int64 INF = numeric_limits<int64>::max();
-    int64 best = INF;
-    vector<bool> visited(n + 1, false);
-
-    function<void(int, int64)> search = [&](int u, int64 cost) {
-        if (u == target) {
-            best = min(best, cost);
-            return;
-        }
-        visited[u] = true;
-        for (auto [v, weight] : graph[u]) {
-            if (!visited[v] && cost <= best - weight) {
-                search(v, cost + weight);
-            }
-        }
-        visited[u] = false;
-    };
-
-    search(source, 0);
-    cout << (best == INF ? -1 : best) << '\\n';
-}`
-
-const bruteForcePython = `import sys
-
-input = sys.stdin.readline
-n, m = map(int, input().split())
-graph = [[] for _ in range(n + 1)]
-
-for _ in range(m):
-    u, v, weight = map(int, input().split())
-    graph[u].append((v, weight))
-
-source, target = map(int, input().split())
-best = float('inf')
-visited = [False] * (n + 1)
-
-def search(u, cost):
-    global best
-    if u == target:
-        best = min(best, cost)
-        return
-    visited[u] = True
-    for v, weight in graph[u]:
-        if not visited[v] and cost + weight < best:
-            search(v, cost + weight)
-    visited[u] = False
-
-search(source, 0)
-print(-1 if best == float('inf') else best)`
-
-const dijkstraPascal = `program ShortestPath;
-type
-  THeapItem = record
-    Distance: Int64;
-    Vertex: LongInt;
-  end;
-var
-  N, M, U, V, I, Source, Target, HeapSize, Parent, Child: LongInt;
-  Head, NextEdge, ToVertex: array of LongInt;
-  Weight, Distance: array of Int64;
-  Heap: array of THeapItem;
-  Current, Candidate, Last: THeapItem;
-  TempDistance: Int64;
-
-procedure Push(Item: THeapItem);
-var
-  Index, ParentIndex: LongInt;
-begin
-  Inc(HeapSize);
-  Index := HeapSize;
-  while Index > 1 do
-  begin
-    ParentIndex := Index div 2;
-    if Heap[ParentIndex].Distance <= Item.Distance then Break;
-    Heap[Index] := Heap[ParentIndex];
-    Index := ParentIndex;
-  end;
-  Heap[Index] := Item;
-end;
-
-function Pop: THeapItem;
-var
-  Index, ChildIndex: LongInt;
-begin
-  Pop := Heap[1];
-  Last := Heap[HeapSize];
-  Dec(HeapSize);
-  Index := 1;
-  while Index * 2 <= HeapSize do
-  begin
-    ChildIndex := Index * 2;
-    if (ChildIndex < HeapSize) and
-       (Heap[ChildIndex + 1].Distance < Heap[ChildIndex].Distance) then
-      Inc(ChildIndex);
-    if Last.Distance <= Heap[ChildIndex].Distance then Break;
-    Heap[Index] := Heap[ChildIndex];
-    Index := ChildIndex;
-  end;
-  if HeapSize > 0 then Heap[Index] := Last;
-end;
-
-begin
-  ReadLn(N, M);
-  SetLength(Head, N + 1);
-  SetLength(NextEdge, M + 1);
-  SetLength(ToVertex, M + 1);
-  SetLength(Weight, M + 1);
-  for U := 1 to N do Head[U] := 0;
-  for I := 1 to M do
-  begin
-    ReadLn(U, V, Weight[I]);
-    ToVertex[I] := V;
-    NextEdge[I] := Head[U];
-    Head[U] := I;
-  end;
-  ReadLn(Source, Target);
-
-  SetLength(Distance, N + 1);
-  SetLength(Heap, M + 2);
-  for U := 1 to N do Distance[U] := High(Int64);
-  Distance[Source] := 0;
-  HeapSize := 0;
-  Candidate.Distance := 0;
-  Candidate.Vertex := Source;
-  Push(Candidate);
-
-  while HeapSize > 0 do
-  begin
-    Current := Pop;
-    if Current.Distance <> Distance[Current.Vertex] then Continue;
-    I := Head[Current.Vertex];
-    while I <> 0 do
-    begin
-      V := ToVertex[I];
-      if Current.Distance <= High(Int64) - Weight[I] then
-      begin
-        TempDistance := Current.Distance + Weight[I];
-        if TempDistance < Distance[V] then
-        begin
-          Distance[V] := TempDistance;
-          Candidate.Distance := TempDistance;
-          Candidate.Vertex := V;
-          Push(Candidate);
-        end;
-      end;
-      I := NextEdge[I];
-    end;
-  end;
-
-  if Distance[Target] = High(Int64) then WriteLn(-1)
-  else WriteLn(Distance[Target]);
-end.`
-
-const bruteForcePascal = `program ShortestPathBruteForce;
-type
-  TEdge = record
-    ToVertex: LongInt;
-    Weight: Int64;
-  end;
-var
-  N, M, U, V, I, Source, Target: LongInt;
-  Graph: array of array of TEdge;
-  Visited: array of Boolean;
-  Best: Int64;
-  Edge: TEdge;
-
-procedure Search(Vertex: LongInt; Cost: Int64);
-var
-  Index: LongInt;
-begin
-  if Vertex = Target then
-  begin
-    if Cost < Best then Best := Cost;
-    Exit;
-  end;
-  Visited[Vertex] := True;
-  for Index := 0 to High(Graph[Vertex]) do
-  begin
-    Edge := Graph[Vertex][Index];
-    if not Visited[Edge.ToVertex] and (Cost <= Best - Edge.Weight) then
-      Search(Edge.ToVertex, Cost + Edge.Weight);
-  end;
-  Visited[Vertex] := False;
-end;
-
-begin
-  ReadLn(N, M);
-  SetLength(Graph, N + 1);
-  for I := 1 to M do
-  begin
-    ReadLn(U, V, Edge.Weight);
-    Edge.ToVertex := V;
-    SetLength(Graph[U], Length(Graph[U]) + 1);
-    Graph[U][High(Graph[U])] := Edge;
-  end;
-  ReadLn(Source, Target);
-  SetLength(Visited, N + 1);
-  Best := High(Int64);
-  Search(Source, 0);
-  if Best = High(Int64) then WriteLn(-1)
-  else WriteLn(Best);
-end.`
-
-const highConfidenceResult: SolverResult = {
-  summary:
-    'Bài toán cho đồ thị có hướng với trọng số cạnh không âm. Cần tìm tổng trọng số nhỏ nhất trên đường đi từ s tới t; nếu t không tới được thì in -1.',
-  constraints: [
-    { label: 'Số đỉnh', value: '1 ≤ n ≤ 100 000' },
-    { label: 'Số cạnh', value: '0 ≤ m ≤ 200 000' },
-    { label: 'Trọng số', value: '0 ≤ w ≤ 10⁹' },
-    { label: 'Đồ thị', value: 'Có hướng; có thể không liên thông' },
-  ],
-  targetComplexity: 'O((n + m) log n)',
-  idea: [
-    'Vét cạn mọi đường đi đơn là đúng nhưng số đường có thể tăng theo cấp số nhân.',
-    'Vì mọi trọng số không âm, khi lấy đỉnh có khoảng cách nhỏ nhất ra khỏi hàng đợi ưu tiên, khoảng cách đó đã tối ưu.',
-    'Dijkstra chỉ cập nhật các đỉnh kề khi tìm được đường đi ngắn hơn; dùng hàng đợi ưu tiên để chọn đỉnh kế tiếp.',
-  ],
-  proof:
-    'Gọi δ(x) là khoảng cách ngắn nhất thật sự từ s tới x. Lấy u là đỉnh chưa xét có nhãn nhỏ nhất, và x là đỉnh chưa xét đầu tiên trên một đường đi ngắn nhất tới u. Vì các trọng số không âm, ta có $d[u] \\le d[x] \\le \\delta(x) \\le \\delta(u)$. Mặt khác, mọi nhãn d[u] đều là độ dài của một đường đi nên $d[u] \\ge \\delta(u)$. Suy ra $d[u] = \\delta(u)$: khi được lấy ra khỏi hàng đợi, u đã có khoảng cách tối ưu. Lặp lại lập luận cho các đỉnh còn lại chứng minh thuật toán đúng.',
-  complexity: { time: 'O((n + m) log n)', memory: 'O(n + m)' },
-  code: { cpp17: dijkstraCpp, python: dijkstraPython, pascal: dijkstraPascal },
-  bruteForceCode: {
-    cpp17: bruteForceCpp,
-    python: bruteForcePython,
-    pascal: bruteForcePascal,
-  },
-  examples: [
-    {
-      id: 'sample-1',
-      input: '5 7\n1 2 4\n1 3 1\n3 2 2\n2 5 1\n3 4 5\n4 5 1\n2 4 1\n1 5',
-      expected: '4',
-      actual: '4',
-      status: 'passed',
-    },
-    {
-      id: 'sample-2',
-      input: '3 3\n1 2 5\n2 3 2\n1 3 4\n1 3',
-      expected: '4',
-      actual: '4',
-      status: 'passed',
-    },
-  ],
-  confidence: 'high',
-  confidenceReasons: [
-    'Các ví dụ trong đề đều khớp với kết quả dự kiến.',
-    'Lập luận dùng đúng điều kiện trọng số không âm và đã đối chiếu bằng cách vét cạn trên dữ liệu nhỏ.',
-    'Độ phức tạp đáp ứng giới hạn n, m đã nêu.',
-  ],
-  bruteForceStatus: 'passed',
-}
-
-const lowConfidenceResult: SolverResult = {
-  ...highConfidenceResult,
-  examples: highConfidenceResult.examples.map((example) => ({
-    ...example,
-    actual: 'Chưa chạy',
-    status: 'unverified',
-  })),
-  confidence: 'low',
-  confidenceReasons: [
-    'Bản minh họa này chưa được chạy bằng compiler hoặc môi trường thực thi thật.',
-    'Chưa hoàn tất đối chiếu độc lập với lời giải vét cạn; kết quả ví dụ chưa được xác nhận.',
-  ],
-  bruteForceStatus: 'not-run',
-}
-
-const solverStages = [
-  'Hiểu đề',
-  'Phân tích ràng buộc',
-  'Viết lời giải',
-  'Kiểm tra với ví dụ',
-  'Viết lời giải vét cạn đối chiếu',
-]
-
 const savedSolverSolutions: {
   id: string
   projectId: string
@@ -627,137 +286,58 @@ const savedSolverSolutions: {
 const wait = (duration: number) =>
   new Promise<void>((resolve) => window.setTimeout(resolve, duration))
 
-const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '')
-
-type ApiEnvelope<T> = { data: T }
-
-function getApiErrorMessage(body: unknown): string | undefined {
-  if (typeof body !== 'object' || body === null || !('error' in body)) {
-    return undefined
-  }
-  const error = body.error
-  if (
-    typeof error === 'object' &&
-    error !== null &&
-    'message' in error &&
-    typeof error.message === 'string'
-  ) {
-    return error.message
-  }
-  return undefined
-}
-
-async function requestApi<T>(
-  path: string,
-  init?: RequestInit,
-): Promise<T> {
-  let response: Response
-  try {
-    response = await fetch(`${apiBaseUrl}${path}`, init)
-  } catch (error) {
-    if (error instanceof TypeError) {
-      throw new Error('Không thể kết nối backend. Hãy kiểm tra server và thử lại.')
-    }
-    throw error
-  }
-
-  let body: unknown
-  try {
-    body = await response.json()
-  } catch {
-    throw new Error(`Backend trả về JSON không hợp lệ (HTTP ${response.status}).`)
-  }
-
-  if (!response.ok) {
-    throw new Error(
-      getApiErrorMessage(body) ?? `Yêu cầu thất bại (HTTP ${response.status}).`,
-    )
-  }
-
-  if (typeof body !== 'object' || body === null || !('data' in body)) {
-    throw new Error('Backend trả về dữ liệu không đúng định dạng.')
-  }
-  return (body as ApiEnvelope<T>).data
-}
-
-function waitForSolverStage(duration: number, signal: AbortSignal) {
-  return new Promise<void>((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new DOMException('Đã dừng quá trình giải.', 'AbortError'))
-      return
-    }
-    const timeout = window.setTimeout(() => {
-      signal.removeEventListener('abort', onAbort)
-      resolve()
-    }, duration)
-    const onAbort = () => {
-      window.clearTimeout(timeout)
-      reject(new DOMException('Đã dừng quá trình giải.', 'AbortError'))
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
-}
-
-function waitForDebuggerStage(duration: number, signal: AbortSignal) {
-  return new Promise<void>((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new DOMException('Đã dừng quá trình tìm lỗi.', 'AbortError'))
-      return
-    }
-    const timeout = window.setTimeout(() => {
-      signal.removeEventListener('abort', onAbort)
-      resolve()
-    }, duration)
-    const onAbort = () => {
-      window.clearTimeout(timeout)
-      reject(new DOMException('Đã dừng quá trình tìm lỗi.', 'AbortError'))
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
-}
-
 export const api = {
+  async synthesizeTTS(text: string): Promise<Blob> {
+    const cleanText = text.trim()
+    if (!cleanText) throw new Error('Không có nội dung giọng đọc.')
+    let response: Response
+    try {
+      response = await fetch(apiUrl('/api/v1/tts/synthesize'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: cleanText }),
+      })
+    } catch {
+      throw new Error('Không kết nối được dịch vụ giọng đọc.')
+    }
+    if (!response.ok) {
+      let message = 'Không thể tạo giọng đọc VieNeu.'
+      try {
+        const payload = await response.json() as { error?: { message?: string } }
+        if (payload.error?.message) message = payload.error.message
+      } catch {
+        // Giữ thông báo mặc định.
+      }
+      throw new Error(message)
+    }
+    return response.blob()
+  },
+
   async getProjects(): Promise<Project[]> {
-    return requestApi<Project[]>('/api/v1/projects')
+    return projectStore.list()
   },
 
   async getProject(id: string): Promise<Project> {
-    return requestApi<Project>(`/api/v1/projects/${encodeURIComponent(id)}`)
+    return projectStore.get(id)
   },
 
   async createProject(input: CreateProjectInput): Promise<Project> {
-    return requestApi<Project>('/api/v1/projects', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(input),
-    })
+    return projectStore.create(input)
   },
 
   async updateProject(
     id: string,
     input: UpdateProjectInput,
   ): Promise<Project> {
-    return requestApi<Project>(`/api/v1/projects/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(input),
-    })
+    return projectStore.update(id, input)
   },
 
   async duplicateProject(id: string): Promise<Project> {
-    const source = await this.getProject(id)
-    return this.createProject({
-      name: `${source.name} (bản sao)`,
-      tags: source.tags,
-      difficulty: source.difficulty,
-    })
+    return projectStore.duplicate(id)
   },
 
   async deleteProject(id: string): Promise<void> {
-    await requestApi<{ deleted: boolean }>(
-      `/api/v1/projects/${encodeURIComponent(id)}`,
-      { method: 'DELETE' },
-    )
+    projectStore.delete(id)
   },
 
   async retryProject(_id: string): Promise<Project> {
@@ -773,7 +353,6 @@ export const api = {
   },
 
   async getSolverSample(): Promise<string> {
-    await wait(100)
     return shortestPathSample
   },
 
@@ -800,97 +379,100 @@ export const api = {
     signal: AbortSignal,
   ): Promise<DebuggerAnalysis> {
     if (!input.code.trim()) throw new Error('Hãy nhập code trước khi tìm lỗi.')
-    await waitForDebuggerStage(760, signal)
+    return postAI('/api/v1/ai/debugger/analyze', input, signal)
+  },
 
-    if (
-      input.language === 'cpp' &&
-      input.code.trim() === debuggerCppSample.trim()
-    ) {
-      return {
-        kind: 'findings',
-        conclusion:
-          'Có ba vị trí cần kiểm tra: một lỗi chỉ số mảng, nguy cơ tràn số và điều kiện biên có thể bỏ sót cặp cuối.',
-        issues: debuggerSample.issues.map((issue) => ({
-          ...issue,
-          fix: { ...issue.fix },
-        })),
-        notes: [...debuggerSample.notes],
-        basis: input.failedTests.some(
-          (test) =>
-            test.input.trim() ||
-            test.expected.trim() ||
-            test.actual.trim(),
-        )
-          ? 'provided-test-and-code'
-          : 'code-only',
-        isMock: true,
-      }
-    }
+  async chatWithAI(input: {
+    variant: 'solver' | 'debugger'
+    context: string
+    messages: {
+      role: 'user' | 'assistant'
+      content: string
+      html?: string
+    }[]
+  }): Promise<AIChatReply> {
+    return postAI('/api/v1/ai/chat', input)
+  },
 
-    if (
-      input.language === 'cpp' &&
-      input.code.trim() === debuggerFixedCppSample.trim()
-    ) {
-      return {
-        kind: 'no-clear-findings',
-        conclusion:
-          'Không tìm thấy lỗi rõ ràng trong bản ví dụ đã sửa bằng các gợi ý bên trên.',
-        notes: [
-          'Đây chỉ là kết quả minh họa, không chứng minh code đúng.',
-          'Bản demo chưa chạy compiler; hãy cung cấp test thất bại hoặc stress test để kiểm tra thêm.',
-        ],
-      }
-    }
+  chatHtmlUrl(previewId: string): string {
+    return apiUrl(`/api/v1/ai/chat-html/${encodeURIComponent(previewId)}`)
+  },
 
-    return {
-      kind: 'unavailable',
-      message:
-        'Bản demo chỉ có kết quả dựng sẵn cho ví dụ C++ đi kèm. Chưa có AI thật để phân tích code này; code của bạn vẫn được giữ nguyên.',
+  async checkChatHtmlPreview(previewId: string, signal?: AbortSignal): Promise<boolean> {
+    try {
+      const response = await fetch(this.chatHtmlUrl(previewId), {
+        method: 'HEAD',
+        credentials: API_BASE_URL ? 'include' : 'same-origin',
+        cache: 'no-store',
+        signal,
+      })
+      return response.ok
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw error
+      throw new Error('Không thể kết nối để tải bản xem trước HTML.')
     }
+  },
+
+  async analyzeProblem(statement: string): Promise<{
+    constraints: { name: string; value: string }[]
+    questions: string[]
+  }> {
+    return postAI('/api/v1/ai/problem/analyze', { statement })
+  },
+
+  async generateTests(input: {
+    statement: string
+    constraints: { name: string; value: string }[]
+  }): Promise<{ tests: GeneratedTest[] }> {
+    return postAI('/api/v1/ai/tests/generate', input)
   },
 
   async solveProblem(
     input: SolverInput,
     signal: AbortSignal,
-    onUpdate: (update: SolverStageUpdate) => void,
+    attachment?: File | null,
   ): Promise<SolverResponse> {
     const statement = input.statement.trim()
-    if (!statement) throw new Error('Hãy nhập đề bài trước khi bắt đầu.')
-
-    const hasConcreteBounds =
-      /(?:\d+\s*(?:≤|<=|<)\s*[a-z])|(?:[a-z]\s*(?:≤|<=|<)\s*\d+)|(?:tối đa|không quá)\s+\d/i.test(
-        statement,
-      )
-    if (statement.length > 6000 || !hasConcreteBounds) {
-      await waitForSolverStage(320, signal)
-      return {
-        kind: 'clarification',
-        questions:
-          statement.length > 6000
-            ? [
-                'Bạn có thể rút gọn đề hoặc gửi riêng phần giới hạn n, m và số test không?',
-                'Dữ liệu có trường hợp đặc biệt nào (trọng số âm, đường đi không tồn tại) cần giữ lại không?',
-              ]
-            : [
-                'Giới hạn tối đa của n, m và số lượng bộ test là bao nhiêu?',
-                'Trọng số có thể âm không, và đồ thị là có hướng hay vô hướng?',
-                'Khi không có đường đi tới đích, đề yêu cầu in giá trị nào?',
-              ],
-      }
+    if (!statement && !attachment) {
+      throw new Error('Hãy nhập đề bài hoặc đính kèm một tệp trước khi bắt đầu.')
     }
-
-    const result =
-      input.demoConfidence === 'low'
-        ? lowConfidenceResult
-        : highConfidenceResult
-
-    for (let index = 0; index < solverStages.length; index += 1) {
-      onUpdate({ index, status: 'active', result })
-      await waitForSolverStage(440, signal)
-      onUpdate({ index, status: 'complete', result })
+    if (statement.length > 12000) {
+      throw new Error('Đề bài quá dài. Hãy rút gọn còn tối đa 12.000 ký tự.')
     }
+    if (!attachment) {
+      return postAI('/api/v1/ai/solver/solve', { ...input, statement }, signal)
+    }
+    if (attachment.size > 8 * 1024 * 1024) {
+      throw new Error('Tệp đính kèm vượt quá giới hạn 8 MB.')
+    }
+    const body = new FormData()
+    body.append('statement', statement)
+    body.append('language', input.language)
+    body.append('timeLimit', String(input.timeLimit))
+    body.append('memoryLimit', String(input.memoryLimit))
+    if (input.clarifications?.length) {
+      body.append('clarifications', JSON.stringify(input.clarifications))
+    }
+    body.append('attachment', attachment, attachment.name)
+    return postAI(
+      '/api/v1/ai/solver/solve-with-attachment',
+      body,
+      signal,
+    )
+  },
 
-    return { kind: 'result', result }
+  async generateSolverVideoScenes(
+    input: SolverVideoInput,
+    signal: AbortSignal,
+  ): Promise<SolverVideoScene[]> {
+    return postAI('/api/v1/ai/solver/video-scenes', input, signal)
+  },
+
+  async generateSolverExplainer(
+    input: SolverExplainerInput,
+    signal: AbortSignal,
+  ): Promise<{ previewId: string }> {
+    return postAI('/api/v1/ai/solver/explainer', input, signal)
   },
 
   async saveSolverSolution(input: {

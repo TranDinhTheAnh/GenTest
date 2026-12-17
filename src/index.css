@@ -103,6 +103,10 @@ body {
   line-height: var(--type-leading-body);
 }
 
+:is(h1, h2, h3, p) {
+  text-wrap: pretty;
+}
+
 pre,
 code,
 kbd,

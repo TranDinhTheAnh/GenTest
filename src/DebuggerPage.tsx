@@ -1627,6 +1627,7 @@ function DebuggerPage({ theme }: { theme: Theme }) {
         open={chatOpen}
         hasSolution={hasCurrentAnalysis}
         problemTitle={statement.trim() || 'Code hiện tại'}
+        context={`Đề bài:\n${currentInput.statement || '(chưa cung cấp)'}\nNgôn ngữ: ${currentInput.language}\nCode:\n${currentInput.code}\nTest thất bại:\n${JSON.stringify(currentInput.failedTests)}\nKết quả phân tích:\n${analysis ? JSON.stringify(analysis) : '(chưa có)'}`}
         variant="debugger"
         width={chatWidth}
         expanded={chatExpanded}

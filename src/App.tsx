@@ -10,11 +10,13 @@ import {
   Code2,
   FileCode2,
   FlaskConical,
+  Box,
   FolderKanban,
   Gauge,
   KeyRound,
   Laptop,
   LayoutDashboard,
+  LogOut,
   Menu,
   Monitor,
   Moon,
@@ -28,6 +30,8 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react'
+import AuthPage from './AuthPage'
+import { authService, type AuthUser } from './services/authService'
 import {
   dashboardService,
   type DashboardActivity,
@@ -37,15 +41,23 @@ import {
   type ProjectSummary,
 } from './services/dashboardService'
 import type { CodeLanguage } from './lib/codeFile'
+import type { SolverLanguage } from './lib/api'
 import './App.css'
 
 type Theme = 'dark' | 'light'
+type PendingSolverSolution = {
+  projectName: string
+  statement: string
+  language: SolverLanguage
+  code: string
+}
 type Page =
   | 'overview'
   | 'projects'
   | 'solver'
   | 'review'
   | 'generator'
+  | 'visualizer'
   | 'settings'
 type LoadState =
   | { status: 'loading' }
@@ -64,6 +76,7 @@ const ProjectsPage = lazy(() => import('./pages/ProjectsPage'))
 const SolverPage = lazy(() => import('./SolverPage'))
 const DebuggerPage = lazy(() => import('./DebuggerPage'))
 const TestGeneratorPage = lazy(() => import('./TestGeneratorPage'))
+const VisualizerPage = lazy(() => import('./pages/VisualizerPage'))
 
 const projectStatus: Record<
   ProjectStatus,
@@ -149,6 +162,13 @@ const navGroups: {
         enabled: true,
         page: 'generator',
       },
+      {
+        id: 'visualizer',
+        label: 'Mô phỏng 3D',
+        Icon: Box,
+        enabled: true,
+        page: 'visualizer',
+      },
     ],
   },
 ]
@@ -164,22 +184,26 @@ function Sidebar({
   activePage,
   projectCount,
   accountMenuOpen,
+  user,
   onToggleCollapsed,
   onCloseMobile,
   onToggleAccountMenu,
   onCloseAccountMenu,
   onNavigate,
+  onLogout,
 }: {
   collapsed: boolean
   mobileOpen: boolean
   activePage: Page
   projectCount: number
   accountMenuOpen: boolean
+  user: AuthUser
   onToggleCollapsed: () => void
   onCloseMobile: () => void
   onToggleAccountMenu: () => void
   onCloseAccountMenu: () => void
   onNavigate: (page: Page) => void
+  onLogout: () => void
 }) {
   const isReducedMotion = useReducedMotion()
 
@@ -260,41 +284,48 @@ function Sidebar({
         </nav>
 
         <div className="sidebar-bottom">
-          <div className="usage-card" aria-label="Mức sử dụng mẫu">
+          <div className="usage-card" aria-label="Mức sử dụng">
             <div className="usage-topline">
               <span className="usage-icon">
                 <Gauge size={16} aria-hidden="true" />
               </span>
-              <span className="usage-label">Mức dùng mẫu</span>
-              <span className="usage-count">320 / 500</span>
+              <span className="usage-label">Lượt tạo test</span>
+              <span className="usage-count">0 / 0</span>
             </div>
             <div
               className="usage-progress"
               role="meter"
-              aria-label="Lượt tạo test minh họa"
+              aria-label="Lượt tạo test"
               aria-valuemin={0}
-              aria-valuemax={500}
-              aria-valuenow={320}
+              aria-valuemax={100}
+              aria-valuenow={0}
             >
-              <span />
+              <span style={{ width: '0%' }} />
             </div>
-            <p className="usage-caption">lượt tạo test trong kỳ</p>
+            <p className="usage-caption">Chưa có lượt tạo test</p>
           </div>
           <div className="sidebar-account-wrap">
             <button
               type="button"
               className="sidebar-account"
-              aria-label={accountMenuOpen ? 'Đóng menu tài khoản' : 'Mở menu tài khoản của Tài khoản demo'}
+              aria-label={accountMenuOpen ? 'Đóng menu tài khoản' : `Mở menu tài khoản của ${user.name}`}
               aria-expanded={accountMenuOpen}
               aria-controls="sidebar-account-menu"
               onClick={onToggleAccountMenu}
             >
               <span className="avatar avatar--small" aria-hidden="true">
-                TN
+                {user.name
+                  .split(/\s+/)
+                  .filter(Boolean)
+                  .slice(0, 2)
+                  .map((part) => part[0])
+                  .join('')
+                  .toUpperCase()
+                  .slice(0, 2)}
               </span>
               <span className="account-copy">
-                <strong title="Tài khoản demo">Tài khoản demo</strong>
-                <span title="Huấn luyện viên">Huấn luyện viên</span>
+                <strong title={user.name}>{user.name}</strong>
+                <span title={user.role}>{user.role}</span>
               </span>
               <ChevronDown size={15} aria-hidden="true" />
             </button>
@@ -319,6 +350,17 @@ function Sidebar({
                   >
                     <Settings size={17} strokeWidth={1.8} aria-hidden="true" />
                     <span>Cài đặt</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onCloseAccountMenu()
+                      onCloseMobile()
+                      onLogout()
+                    }}
+                  >
+                    <LogOut size={17} strokeWidth={1.8} aria-hidden="true" />
+                    <span>Đăng xuất</span>
                   </button>
                 </motion.div>
               )}
@@ -564,7 +606,9 @@ function RecentActivity({
         </ol>
       ) : (
         <div className="activity-empty" role="status">
-          Không có hoạt động khớp với từ khóa này.
+          {query.trim()
+            ? 'Không có hoạt động khớp với từ khóa này.'
+            : 'Chưa có hoạt động.'}
         </div>
       )}
     </section>
@@ -588,25 +632,34 @@ function LoadingError({ message, onRetry }: { message: string; onRetry: () => vo
   )
 }
 
-function SettingsPage() {
+function SettingsPage({ user, onUserChange }: {
+  user: AuthUser
+  onUserChange: (user: AuthUser) => void
+}) {
   const [activeTab, setActiveTab] = useState<'profile' | 'security' | 'access'>('profile')
-  const [name, setName] = useState('Nguyễn Trần')
-  const [email, setEmail] = useState('nguyen.tran@example.com')
-  const [organization, setOrganization] = useState('CLB lập trình — Đại học Bách Khoa')
-  const [role, setRole] = useState('Huấn luyện viên')
+  const [name, setName] = useState(user.name)
+  const [email, setEmail] = useState(user.email)
+  const [organization, setOrganization] = useState(user.organization)
+  const [role, setRole] = useState(user.role)
   const [dirty, setDirty] = useState(false)
   const [saved, setSaved] = useState(false)
 
   const saveProfile = () => {
-    setDirty(false)
-    setSaved(true)
+    try {
+      const updated = authService.updateProfile({ name, email, role, organization })
+      onUserChange(updated)
+      setDirty(false)
+      setSaved(true)
+    } catch {
+      setSaved(false)
+    }
   }
 
   const resetProfile = () => {
-    setName('Nguyễn Trần')
-    setEmail('nguyen.tran@example.com')
-    setOrganization('CLB lập trình — Đại học Bách Khoa')
-    setRole('Huấn luyện viên')
+    setName(user.name)
+    setEmail(user.email)
+    setOrganization(user.organization)
+    setRole(user.role)
     setDirty(false)
     setSaved(false)
   }
@@ -663,16 +716,17 @@ function SettingsPage() {
             <>
               <section className="account-profile-card" aria-labelledby="profile-identity-title">
                 <div className="account-avatar-wrap">
-                  <span className="account-avatar" aria-hidden="true">TN</span>
+                  <span className="account-avatar" aria-hidden="true">
+                    {name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase()}
+                  </span>
                   <button type="button" className="account-avatar-edit" aria-label="Thay đổi ảnh đại diện">
                     <Camera size={16} aria-hidden="true" />
                   </button>
                 </div>
                 <div>
-                  <h2 id="profile-identity-title">Nguyễn Trần</h2>
+                  <h2 id="profile-identity-title">{name}</h2>
                   <p>{role}</p>
                 </div>
-                <span className="account-demo-badge">Hồ sơ minh họa</span>
               </section>
 
               <section className="account-section" aria-labelledby="personal-info-title">
@@ -824,6 +878,9 @@ function SettingsPage() {
 }
 
 function App() {
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(() =>
+    authService.getSession(),
+  )
   const [loadState, setLoadState] = useState<LoadState>({ status: 'loading' })
   const [retryCount, setRetryCount] = useState(0)
   const [now] = useState(() => new Date())
@@ -836,7 +893,9 @@ function App() {
     language: CodeLanguage
     code: string
   }>()
-  const [projectCount, setProjectCount] = useState(9)
+  const [pendingSolverSolution, setPendingSolverSolution] =
+    useState<PendingSolverSolution>()
+  const [projectCount, setProjectCount] = useState(0)
   const [collapsed, setCollapsed] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [openPanel, setOpenPanel] = useState<'notifications' | 'profile' | null>(
@@ -852,6 +911,8 @@ function App() {
     const pageTitle =
       activePage === 'generator'
         ? 'Sinh test'
+        : activePage === 'visualizer'
+          ? 'Mô phỏng 3D'
         : activePage === 'solver'
           ? 'Giải bài'
           : activePage === 'review'
@@ -941,6 +1002,10 @@ function App() {
     setRetryCount((count) => count + 1)
   }
 
+  if (!currentUser) {
+    return <AuthPage onAuthenticated={setCurrentUser} />
+  }
+
   return (
     <div className="app-shell" data-theme={theme}>
       <Sidebar
@@ -949,6 +1014,7 @@ function App() {
         activePage={activePage}
         projectCount={projectCount}
         accountMenuOpen={openPanel === 'profile'}
+        user={currentUser!}
         onToggleCollapsed={() => setCollapsed((value) => !value)}
         onCloseMobile={() => setMobileMenuOpen(false)}
         onToggleAccountMenu={() =>
@@ -961,6 +1027,11 @@ function App() {
             setActiveProjectTitle(undefined)
             setSolverInitialProblem(undefined)
           }
+        }}
+        onLogout={() => {
+          authService.logout()
+          setCurrentUser(null)
+          setOpenPanel(null)
         }}
       />
 
@@ -1019,7 +1090,7 @@ function App() {
               <button
                 type="button"
                 className="icon-button notification-button"
-                aria-label="Thông báo, 2 mục cần chú ý"
+                aria-label="Thông báo"
                 aria-expanded={openPanel === 'notifications'}
                 aria-controls="notification-popover"
                 onClick={() =>
@@ -1029,14 +1100,13 @@ function App() {
                 }
               >
                 <Bell size={18} aria-hidden="true" />
-                <span className="notification-dot" aria-hidden="true" />
               </button>
               <AnimatePresence>
                 {openPanel === 'notifications' && (
                   <motion.section
                     id="notification-popover"
                     className="popover notification-popover"
-                    aria-label="Thông báo mẫu"
+                    aria-label="Thông báo"
                     initial={{ opacity: 0, y: isReducedMotion ? 0 : -5 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: isReducedMotion ? 0 : -5 }}
@@ -1045,7 +1115,7 @@ function App() {
                     <div className="popover-heading">
                       <div>
                         <h2>Thông báo</h2>
-                        <span>2 mục cần chú ý · dữ liệu mẫu</span>
+                        <span>Chưa có thông báo</span>
                       </div>
                       <button
                         type="button"
@@ -1055,24 +1125,6 @@ function App() {
                       >
                         <X size={16} aria-hidden="true" />
                       </button>
-                    </div>
-                    <div className="notification-item">
-                      <span className="notification-mark notification-mark--amber">
-                        <AlertCircle size={15} aria-hidden="true" />
-                      </span>
-                      <p>
-                        <strong>Đường đi ít tốn kém</strong>
-                        <span>Còn 13 test cần rà soát.</span>
-                      </p>
-                    </div>
-                    <div className="notification-item">
-                      <span className="notification-mark notification-mark--link">
-                        <CheckCircle2 size={15} aria-hidden="true" />
-                      </span>
-                      <p>
-                        <strong>Dãy con tăng dài nhất</strong>
-                        <span>Đã kiểm chứng xong bộ test mẫu.</span>
-                      </p>
                     </div>
                   </motion.section>
                 )}
@@ -1104,10 +1156,12 @@ function App() {
                   setActivePage('generator')
                 }}
                 onProjectCountChange={setProjectCount}
+                pendingSolution={pendingSolverSolution}
+                onPendingSolutionSaved={() => setPendingSolverSolution(undefined)}
               />
             </Suspense>
           ) : activePage === 'settings' ? (
-            <SettingsPage />
+            <SettingsPage user={currentUser} onUserChange={setCurrentUser} />
           ) : activePage === 'solver' ? (
             <Suspense fallback={<div className="generator-loading-page">Đang mở trình giải bài…</div>}>
               <SolverPage
@@ -1117,11 +1171,19 @@ function App() {
                   setActiveProjectTitle(undefined)
                   setActivePage('generator')
                 }}
+                onSaveToNewProject={(solution) => {
+                  setPendingSolverSolution(solution)
+                  setActivePage('projects')
+                }}
               />
             </Suspense>
           ) : activePage === 'review' ? (
             <Suspense fallback={<div className="generator-loading-page">Đang mở công cụ tìm lỗi…</div>}>
               <DebuggerPage theme={theme} />
+            </Suspense>
+          ) : activePage === 'visualizer' ? (
+            <Suspense fallback={<div className="generator-loading-page">Đang mở mô phỏng 3D…</div>}>
+              <VisualizerPage theme={theme} />
             </Suspense>
           ) : activePage === 'generator' ? (
             <Suspense fallback={<div className="generator-loading-page">Đang mở trình sinh test…</div>}>
@@ -1147,10 +1209,6 @@ function App() {
                 <p className="page-description">
                   Tạo và kiểm chứng bộ test cho các bài toán lập trình.
                 </p>
-              </div>
-              <div className="sample-data-badge">
-                <span className="sample-data-dot" aria-hidden="true" />
-                Dữ liệu minh họa
               </div>
             </div>
 

@@ -21,6 +21,7 @@ import {
   type Project,
   type ProjectDifficulty,
   type ProjectStatus,
+  type SolverLanguage,
 } from '../lib/api'
 import './ProjectsPage.css'
 
@@ -66,7 +67,7 @@ function formatRelativeTime(date: string) {
 
 function getErrorMessage(error: unknown) {
   if (error instanceof Error && error.message.trim()) return error.message
-  return 'Đã có lỗi khi tải dữ liệu dự án. Vui lòng thử lại.'
+  return 'Không thể hoàn tất thao tác với dự án. Vui lòng thử lại.'
 }
 
 function isSortOption(value: string): value is SortOption {
@@ -80,11 +81,20 @@ function isStatusFilter(value: string): value is StatusFilter {
 type ProjectsPageProps = {
   onOpenProject: (project: Project) => void
   onProjectCountChange: (count: number) => void
+  pendingSolution?: {
+    projectName: string
+    statement: string
+    language: SolverLanguage
+    code: string
+  }
+  onPendingSolutionSaved: () => void
 }
 
 function ProjectsPage({
   onOpenProject,
   onProjectCountChange,
+  pendingSolution,
+  onPendingSolutionSaved,
 }: ProjectsPageProps) {
   const [projects, setProjects] = useState<Project[]>([])
   const [loadState, setLoadState] = useState<LoadState>('loading')
@@ -96,14 +106,17 @@ function ProjectsPage({
   const [sortOption, setSortOption] = useState<SortOption>('updated')
   const [projectView, setProjectView] = useState<ProjectView>('list')
   const [visibleCount, setVisibleCount] = useState(pageSize)
-  const [dialogMode, setDialogMode] = useState<DialogMode>(null)
+  const [dialogMode, setDialogMode] = useState<DialogMode>(() =>
+    pendingSolution ? 'create' : null,
+  )
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null)
   const [formError, setFormError] = useState('')
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [pendingSaveProjectId, setPendingSaveProjectId] = useState('')
   const [retryingIds, setRetryingIds] = useState<Set<string>>(() => new Set())
-  const [newName, setNewName] = useState('')
+  const [newName, setNewName] = useState(() => pendingSolution?.projectName ?? '')
   const [newTags, setNewTags] = useState('')
   const searchRef = useRef<HTMLInputElement>(null)
   const dialogRef = useRef<HTMLDialogElement>(null)
@@ -215,7 +228,7 @@ function ProjectsPage({
   }
 
   const openCreateDialog = () => {
-    setNewName('')
+    setNewName(pendingSolution?.projectName ?? '')
     setNewTags('')
     setFormError('')
     setDialogMode('create')
@@ -238,14 +251,45 @@ function ProjectsPage({
     setIsSubmitting(true)
     setFormError('')
     try {
-      const project = await api.createProject({
-        name: newName,
-        difficulty: 'medium',
-        tags: newTags
-          .split(',')
-          .map((tag) => tag.trim())
-          .filter(Boolean),
-      })
+      const project = pendingSolution && pendingSaveProjectId
+        ? await api.getProject(pendingSaveProjectId)
+        : await api.createProject({
+            name: newName,
+            difficulty: 'medium',
+            tags: newTags
+              .split(',')
+              .map((tag) => tag.trim())
+              .filter(Boolean),
+          })
+      if (pendingSolution && !pendingSaveProjectId) {
+        setPendingSaveProjectId(project.id)
+        setProjects((current) => [project, ...current])
+        onProjectCountChange(projects.length + 1)
+        await api.saveSolverSolution({
+          projectId: project.id,
+          statement: pendingSolution.statement,
+          language: pendingSolution.language,
+          code: pendingSolution.code,
+        })
+        setPendingSaveProjectId('')
+        onPendingSolutionSaved()
+        closeDialog()
+        setNotice(`Đã tạo dự án “${project.name}” và lưu lời giải vào đó.`)
+        return
+      }
+      if (pendingSolution) {
+        await api.saveSolverSolution({
+          projectId: project.id,
+          statement: pendingSolution.statement,
+          language: pendingSolution.language,
+          code: pendingSolution.code,
+        })
+        setPendingSaveProjectId('')
+        onPendingSolutionSaved()
+        closeDialog()
+        setNotice(`Đã lưu lời giải vào dự án “${project.name}”.`)
+        return
+      }
       setProjects((current) => [project, ...current])
       closeDialog()
       setNotice(`Đã tạo dự án “${project.name}”.`)
@@ -346,9 +390,9 @@ function ProjectsPage({
       <header className="projects-page__heading">
         <div>
           <h1 id="projects-title">Dự án</h1>
-          <p>
-            {numberFormat.format(projects.length)} dự án
-            {loadState === 'ready' && ' · Dữ liệu minh họa'}
+          <p>{pendingSolution
+            ? 'Tạo dự án mới để lưu lời giải vừa tạo.'
+            : `${numberFormat.format(projects.length)} dự án`}
           </p>
         </div>
         <button
@@ -584,8 +628,16 @@ function ProjectsPage({
         {dialogMode === 'create' && (
           <form onSubmit={(event) => void handleCreateProject(event)}>
             <div className="projects-dialog__heading">
-              <h2 id="projects-dialog-title">Tạo dự án mới</h2>
-              <p>Đặt thông tin ban đầu cho đề bài.</p>
+              <h2 id="projects-dialog-title">
+                {pendingSolution ? 'Tạo dự án để lưu lời giải' : 'Tạo dự án mới'}
+              </h2>
+              <p>
+                {pendingSaveProjectId
+                  ? 'Dự án đã được tạo. Thử lưu lời giải vào dự án này lần nữa.'
+                  : pendingSolution
+                    ? 'Lời giải hiện tại sẽ được lưu vào dự án sau khi tạo.'
+                    : 'Đặt thông tin ban đầu cho đề bài.'}
+              </p>
             </div>
             <label>
               Tên bài
@@ -595,6 +647,7 @@ function ProjectsPage({
                 onChange={(event) => setNewName(event.target.value)}
                 maxLength={160}
                 required
+                disabled={Boolean(pendingSaveProjectId)}
               />
             </label>
             <label>
@@ -603,6 +656,7 @@ function ProjectsPage({
                 value={newTags}
                 onChange={(event) => setNewTags(event.target.value)}
                 placeholder="Ví dụ: Đồ thị, QHĐ"
+                disabled={Boolean(pendingSaveProjectId)}
               />
               <span className="projects-dialog__hint">
                 Phân tách nhiều thẻ bằng dấu phẩy.
@@ -618,7 +672,11 @@ function ProjectsPage({
                 className="button-primary"
                 disabled={isSubmitting || !newName.trim()}
               >
-                {isSubmitting ? 'Đang tạo…' : 'Tạo và mở dự án'}
+                {isSubmitting
+                  ? pendingSaveProjectId ? 'Đang lưu…' : 'Đang tạo…'
+                  : pendingSolution
+                    ? pendingSaveProjectId ? 'Lưu lời giải' : 'Tạo dự án và lưu lời giải'
+                    : 'Tạo và mở dự án'}
               </button>
             </div>
           </form>

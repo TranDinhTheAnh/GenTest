@@ -13,14 +13,17 @@ import {
   FileCode2,
   FileText,
   FlaskConical,
+  LoaderCircle,
   ListChecks,
   Paperclip,
   Plus,
   ShieldCheck,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react'
 import ConstraintInput from './components/ConstraintInput'
+import { api, type GeneratedTest } from './lib/api'
 import {
   acceptedProblemAttachmentTypes,
   getProblemAttachmentKind,
@@ -54,41 +57,6 @@ type CodeTab = 'generator' | 'validator'
 const stepLabels = ['Nhập đề bài', 'Xác nhận ràng buộc', 'Kết quả']
 const stages = ['Phân tích', 'Sinh test', 'Validate', 'Chạy code mẫu', 'Đóng gói']
 
-const cppSolution = `#include <bits/stdc++.h>
-using namespace std;
-
-int main() {
-    ios::sync_with_stdio(false);
-    cin.tie(nullptr);
-
-    int n;
-    cin >> n;
-    vector<long long> tails;
-    for (int i = 0; i < n; ++i) {
-        long long value;
-        cin >> value;
-        auto it = lower_bound(tails.begin(), tails.end(), value);
-        if (it == tails.end()) tails.push_back(value);
-        else *it = value;
-    }
-    cout << tails.size() << '\\n';
-}`
-
-const pythonSolution = `from bisect import bisect_left
-
-n = int(input())
-values = list(map(int, input().split()))
-tails = []
-
-for value in values:
-    index = bisect_left(tails, value)
-    if index == len(tails):
-        tails.append(value)
-    else:
-        tails[index] = value
-
-print(len(tails))`
-
 const generatorCode = `#include <bits/stdc++.h>
 using namespace std;
 
@@ -121,63 +89,6 @@ int main() {
     }
     return 0;
 }`
-
-const statementSeed = `Dãy con tăng dài nhất
-
-Cho một dãy gồm n số nguyên. Hãy tìm độ dài của dãy con tăng nghiêm ngặt dài nhất.
-
-Input
-Dòng đầu chứa số nguyên n.
-Dòng thứ hai chứa n số nguyên của dãy.
-
-Output
-In ra độ dài của dãy con tăng nghiêm ngặt dài nhất.
-
-Ví dụ
-6
-4 2 3 1 5 6
-Kết quả: 4`
-
-const initialSubtasks: Subtask[] = [
-  { id: 1, name: 'N nhỏ', constraints: '1 ≤ n ≤ 2 000', points: 30 },
-  { id: 2, name: 'Dãy tăng', constraints: 'aᵢ ≤ aᵢ₊₁ với mọi i', points: 20 },
-  {
-    id: 3,
-    name: 'Đầy đủ',
-    constraints: '1 ≤ n ≤ 200 000; |aᵢ| ≤ 10⁹',
-    points: 50,
-  },
-]
-
-const initialConstraints: Constraint[] = [
-  { id: 1, name: 'Số phần tử', value: '1 ≤ n ≤ 200 000' },
-  { id: 2, name: 'Giá trị phần tử', value: '|aᵢ| ≤ 10⁹' },
-  { id: 3, name: 'Tính chất dãy con', value: 'Tăng nghiêm ngặt' },
-]
-
-const testRows = [
-  {
-    id: 'T01',
-    subtask: 'N nhỏ',
-    purpose: 'Biên dưới của n',
-    catches: 'Lỗi xử lý dãy một phần tử',
-    size: '4 B',
-  },
-  {
-    id: 'T08',
-    subtask: 'Dãy tăng',
-    purpose: 'Nhiều giá trị trùng nhau',
-    catches: 'Dùng upper_bound thay lower_bound',
-    size: '1,2 KB',
-  },
-  {
-    id: 'T24',
-    subtask: 'Đầy đủ',
-    purpose: 'Dãy giảm kích thước lớn',
-    catches: 'Lời giải O(n²) quá chậm',
-    size: '2,4 MB',
-  },
-]
 
 const editorOptions = {
   automaticLayout: true,
@@ -420,6 +331,9 @@ function StepOne({
   onSubtaskChange,
   onAddSubtask,
   onRemoveSubtask,
+  isAnalyzing,
+  analysisError,
+  onAnalyze,
   onNext,
 }: {
   statement: string
@@ -437,6 +351,9 @@ function StepOne({
   onSubtaskChange: (id: number, field: keyof Subtask, value: string | number) => void
   onAddSubtask: () => void
   onRemoveSubtask: (id: number) => void
+  isAnalyzing: boolean
+  analysisError: string
+  onAnalyze: () => void
   onNext: () => void
 }) {
   const [attachmentError, setAttachmentError] = useState('')
@@ -656,11 +573,29 @@ function StepOne({
         </aside>
       </div>
       <div className="step-actions">
-        <span className="step-actions-note">Bạn có thể chỉnh sửa lại ở các bước tiếp theo.</span>
-        <button type="button" className="button button--primary" onClick={onNext}>
-          Xác nhận ràng buộc
-          <ArrowRight size={16} aria-hidden="true" />
-        </button>
+        <div>
+          <button
+            type="button"
+            className="button button--secondary"
+            onClick={onAnalyze}
+            disabled={isAnalyzing || !statement.trim()}
+          >
+            {isAnalyzing ? (
+              <LoaderCircle size={16} className="debugger-spinner" aria-hidden="true" />
+            ) : (
+              <Sparkles size={16} aria-hidden="true" />
+            )}
+            {isAnalyzing ? 'Đang phân tích…' : 'Phân tích đề bằng AI'}
+          </button>
+          {analysisError && <p className="generator-empty-note" role="alert">{analysisError}</p>}
+        </div>
+        <div>
+          <span className="step-actions-note">Bạn có thể chỉnh sửa ràng buộc ở bước tiếp theo.</span>
+          <button type="button" className="button button--primary" onClick={onNext}>
+            Xác nhận ràng buộc
+            <ArrowRight size={16} aria-hidden="true" />
+          </button>
+        </div>
       </div>
     </>
   )
@@ -668,6 +603,7 @@ function StepOne({
 
 function StepTwo({
   constraints,
+  questions,
   isContextSpecific,
   onConstraintChange,
   clarified,
@@ -676,6 +612,7 @@ function StepTwo({
   onNext,
 }: {
   constraints: Constraint[]
+  questions: string[]
   isContextSpecific: boolean
   onConstraintChange: (id: number, value: string) => void
   clarified: boolean[]
@@ -683,13 +620,6 @@ function StepTwo({
   onBack: () => void
   onNext: () => void
 }) {
-  const questions = isContextSpecific
-    ? []
-    : [
-        'Giá trị aᵢ có thể âm không?',
-        'Độ dài n tối thiểu là 1 hay có thể bằng 0?',
-      ]
-
   return (
     <>
       <div className="review-layout">
@@ -726,7 +656,7 @@ function StepTwo({
                           }
                         />
                       </td>
-                      <td><span className="source-label">Đề bài mẫu</span></td>
+                      <td><span className="source-label">Phân tích AI</span></td>
                     </tr>
                   ))}
                 </tbody>
@@ -739,9 +669,7 @@ function StepTwo({
           )}
           <p className="inline-hint">
             <AlertCircle size={15} aria-hidden="true" />
-            {isContextSpecific
-              ? 'Dịch vụ phân tích đề chưa được kết nối; hãy kiểm tra ràng buộc trước khi dùng.'
-              : 'Các giá trị là nội dung minh họa, chưa được phân tích bởi AI.'}
+            AI chỉ trích xuất đề xuất; hãy kiểm tra và xác nhận ràng buộc trước khi dùng.
           </p>
         </section>
 
@@ -749,11 +677,7 @@ function StepTwo({
           <div className="section-heading">
             <div>
               <h2 id="questions-title">Câu hỏi cần làm rõ</h2>
-              <p>
-                {isContextSpecific
-                  ? 'Chưa có câu hỏi được lưu cho nội dung này.'
-                  : 'Đánh dấu sau khi đã thống nhất với đề bài.'}
-              </p>
+              <p>Đánh dấu câu hỏi đã được xác nhận với đề bài.</p>
             </div>
             <span className="question-count">{questions.length - clarified.filter(Boolean).length} câu</span>
           </div>
@@ -791,7 +715,7 @@ function StepTwo({
           Quay lại đề bài
         </button>
         <button type="button" className="button button--primary" onClick={onNext}>
-          {isContextSpecific ? 'Xem trạng thái bộ test' : 'Xem kết quả mẫu'}
+          Xem kết quả và sinh test
           <ArrowRight size={16} aria-hidden="true" />
         </button>
       </div>
@@ -802,45 +726,21 @@ function StepTwo({
 function StepThree({
   onBack,
   theme,
-  isContextSpecific,
+  tests,
+  isGenerating,
+  generationError,
+  onGenerate,
 }: {
   onBack: () => void
   theme: 'dark' | 'light'
-  isContextSpecific: boolean
+  tests: GeneratedTest[]
+  isGenerating: boolean
+  generationError: string
+  onGenerate: () => void
 }) {
   const [exportFormat, setExportFormat] = useState<ExportFormat>('themis')
   const [codeTab, setCodeTab] = useState<CodeTab>('generator')
   const code = codeTab === 'generator' ? generatorCode : validatorCode
-
-  if (isContextSpecific) {
-    return (
-      <>
-        <section
-          className="work-section project-result-empty"
-          aria-labelledby="project-results-title"
-          role="status"
-        >
-          <div className="section-heading">
-            <div>
-              <h2 id="project-results-title">Chưa có kết quả cho nội dung này</h2>
-              <p>Chưa có test được sinh hoặc kiểm chứng cho dự án.</p>
-            </div>
-            <span className="sample-tag">Chưa kết nối dịch vụ</span>
-          </div>
-          <p>
-            Bản xem trước không hiển thị test mẫu của bài toán khác. Nội dung bạn nhập chỉ tồn tại trong phiên này.
-          </p>
-        </section>
-        <div className="step-actions">
-          <button type="button" className="button button--secondary" onClick={onBack}>
-            <ArrowLeft size={16} aria-hidden="true" />
-            Quay lại ràng buộc
-          </button>
-          <span className="step-actions-note">Chưa có dữ liệu để tải xuống.</span>
-        </div>
-      </>
-    )
-  }
 
   return (
     <>
@@ -848,9 +748,21 @@ function StepThree({
         <div className="section-heading results-heading">
           <div>
             <h2 id="results-title">Danh sách test</h2>
-            <p>Ví dụ về cách bộ test sẽ được trình bày sau khi sinh.</p>
+            <p>DeepSeek đề xuất bộ dữ liệu đầu vào để bạn rà soát.</p>
           </div>
-          <span className="sample-tag">Dữ liệu minh họa</span>
+          <button
+            type="button"
+            className="button button--secondary"
+            onClick={onGenerate}
+            disabled={isGenerating}
+          >
+            {isGenerating ? (
+              <LoaderCircle size={16} className="debugger-spinner" aria-hidden="true" />
+            ) : (
+              <Sparkles size={16} aria-hidden="true" />
+            )}
+            {isGenerating ? 'Đang sinh test…' : tests.length ? 'Sinh lại test bằng AI' : 'Sinh test bằng AI'}
+          </button>
         </div>
         <div className="results-table-scroll">
           <table className="results-table">
@@ -860,18 +772,23 @@ function StepThree({
                 <th scope="col">Subtask</th>
                 <th scope="col">Mục đích</th>
                 <th scope="col">Bắt lỗi</th>
-                <th scope="col">Kích thước</th>
-                <th scope="col">Validator</th>
+                <th scope="col">Đầu vào</th>
+                <th scope="col">Kiểm chứng</th>
               </tr>
             </thead>
             <tbody>
-              {testRows.map((test) => (
+              {tests.map((test) => (
                 <tr key={test.id}>
                   <td className="mono-cell">{test.id}</td>
                   <td>{test.subtask}</td>
                   <td>{test.purpose}</td>
                   <td>{test.catches}</td>
-                  <td className="mono-cell">{test.size}</td>
+                  <td>
+                    <details>
+                      <summary>Xem dữ liệu</summary>
+                      <pre>{test.input}</pre>
+                    </details>
+                  </td>
                   <td>
                     <span className="validator-state">
                       <span className="status-dot status-dot--neutral" aria-hidden="true" />
@@ -880,13 +797,19 @@ function StepThree({
                   </td>
                 </tr>
               ))}
+              {tests.length === 0 && (
+                <tr>
+                  <td colSpan={6}>Chưa có test. Nhấn “Sinh test bằng AI” để tạo dữ liệu đề xuất.</td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
         <p className="table-footnote">
           <span className="status-dot status-dot--neutral" aria-hidden="true" />
-          Trạng thái validator sẽ cập nhật khi dịch vụ kiểm chứng được kết nối.
+          AI chỉ tạo dữ liệu đầu vào; test chưa được chạy hoặc xác nhận hợp lệ.
         </p>
+        {generationError && <p className="generator-empty-note" role="alert">{generationError}</p>}
       </section>
 
       <div className="result-lower-grid">
@@ -962,7 +885,7 @@ function StepThree({
           </button>
           <p className="export-note" id="export-note">
             <AlertCircle size={14} aria-hidden="true" />
-            Chưa thể đóng gói khi dịch vụ sinh test chưa được kết nối.
+            Đóng gói ZIP chưa hỗ trợ; các test AI hiện chỉ là dữ liệu đầu vào đề xuất.
           </p>
         </section>
       </div>
@@ -971,7 +894,7 @@ function StepThree({
           <ArrowLeft size={16} aria-hidden="true" />
           Quay lại ràng buộc
         </button>
-        <span className="step-actions-note">Bản xem trước · chưa có test thực tế để tải.</span>
+        <span className="step-actions-note">Test AI đề xuất chưa được validate hoặc chạy bằng code mẫu.</span>
       </div>
     </>
   )
@@ -994,7 +917,7 @@ function TestGeneratorPage({
       : undefined
   const [activeStep, setActiveStep] = useState<Step>(1)
   const [statement, setStatement] = useState(
-    initialProblem?.statement ?? (initialProjectTitle ? '' : statementSeed),
+    initialProblem?.statement ?? '',
   )
   const [problemAttachment, setProblemAttachment] = useState<ProblemAttachment | null>(null)
   const attachmentPreviewUrlRef = useRef<string | null>(null)
@@ -1005,30 +928,26 @@ function TestGeneratorPage({
     cpp:
       initialProblem?.language === 'cpp'
         ? initialProblem.code
-        : isContextSpecific
-          ? ''
-          : cppSolution,
+        : '',
     python:
       initialProblem?.language === 'python'
         ? initialProblem.code
-        : isContextSpecific
-          ? ''
-          : pythonSolution,
+        : '',
     pascal:
       initialProblem?.language === 'pascal'
         ? initialProblem.code
         : '',
   }))
-  const [subtasks, setSubtasks] = useState(
-    isContextSpecific ? [] : initialSubtasks,
-  )
+  const [subtasks, setSubtasks] = useState<Subtask[]>([])
   const [nextSubtaskId, setNextSubtaskId] = useState(4)
-  const [constraints, setConstraints] = useState(
-    isContextSpecific ? [] : initialConstraints,
-  )
-  const [clarified, setClarified] = useState(
-    isContextSpecific ? [] : [false, false],
-  )
+  const [constraints, setConstraints] = useState<Constraint[]>([])
+  const [questions, setQuestions] = useState<string[]>([])
+  const [clarified, setClarified] = useState<boolean[]>([])
+  const [isAnalyzing, setIsAnalyzing] = useState(false)
+  const [analysisError, setAnalysisError] = useState('')
+  const [generatedTests, setGeneratedTests] = useState<GeneratedTest[]>([])
+  const [isGenerating, setIsGenerating] = useState(false)
+  const [generationError, setGenerationError] = useState('')
 
   useEffect(() => () => {
     if (attachmentPreviewUrlRef.current) {
@@ -1083,6 +1002,54 @@ function TestGeneratorPage({
     )
   }
 
+  const analyzeProblem = async () => {
+    if (!statement.trim()) {
+      setAnalysisError('Hãy nhập đề bài trước khi phân tích.')
+      return
+    }
+    setIsAnalyzing(true)
+    setAnalysisError('')
+    try {
+      const result = await api.analyzeProblem(statement)
+      setConstraints(
+        result.constraints.map((constraint, index) => ({
+          id: index + 1,
+          ...constraint,
+        })),
+      )
+      setQuestions(result.questions)
+      setClarified(result.questions.map(() => false))
+    } catch (error) {
+      setAnalysisError(
+        error instanceof Error ? error.message : 'Không thể phân tích đề bài.',
+      )
+    } finally {
+      setIsAnalyzing(false)
+    }
+  }
+
+  const generateTests = async () => {
+    if (!statement.trim()) {
+      setGenerationError('Hãy nhập đề bài trước khi sinh test.')
+      return
+    }
+    setIsGenerating(true)
+    setGenerationError('')
+    try {
+      const result = await api.generateTests({
+        statement,
+        constraints: constraints.map(({ name, value }) => ({ name, value })),
+      })
+      setGeneratedTests(result.tests)
+    } catch (error) {
+      setGenerationError(
+        error instanceof Error ? error.message : 'Không thể sinh test.',
+      )
+    } finally {
+      setIsGenerating(false)
+    }
+  }
+
   return (
     <div className="generator-content">
       <header className="generator-heading">
@@ -1100,7 +1067,7 @@ function TestGeneratorPage({
         </div>
         <span className="generator-preview-badge">
           <span className="status-dot status-dot--neutral" aria-hidden="true" />
-          Bản xem trước
+          AI DeepSeek
         </span>
       </header>
 
@@ -1130,12 +1097,16 @@ function TestGeneratorPage({
             onRemoveSubtask={(id) =>
               setSubtasks((current) => current.filter((subtask) => subtask.id !== id))
             }
+            isAnalyzing={isAnalyzing}
+            analysisError={analysisError}
+            onAnalyze={() => void analyzeProblem()}
             onNext={() => setActiveStep(2)}
           />
         )}
         {activeStep === 2 && (
           <StepTwo
             constraints={constraints}
+            questions={questions}
             isContextSpecific={isContextSpecific}
             onConstraintChange={changeConstraint}
             clarified={clarified}
@@ -1154,13 +1125,16 @@ function TestGeneratorPage({
           <StepThree
             onBack={() => setActiveStep(2)}
             theme={theme}
-            isContextSpecific={isContextSpecific}
+            tests={generatedTests}
+            isGenerating={isGenerating}
+            generationError={generationError}
+            onGenerate={() => void generateTests()}
           />
         )}
       </section>
 
       <footer className="generator-footer">
-        <span><ShieldCheck size={15} aria-hidden="true" /> Nội dung minh họa · chưa kết nối AI hoặc validator</span>
+        <span><ShieldCheck size={15} aria-hidden="true" /> Test AI chưa được chạy validator</span>
         <span><ClipboardCheck size={15} aria-hidden="true" /> Các chỉnh sửa chỉ lưu trong phiên này</span>
         <span className="generator-footer-icon" aria-hidden="true"><ListChecks size={16} /></span>
       </footer>

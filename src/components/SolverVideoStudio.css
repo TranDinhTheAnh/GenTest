@@ -1,0 +1,264 @@
+.solver-video-dialog {
+  position: fixed;
+  inset: 50% auto auto 50%;
+  margin: 0;
+  transform: translate(-50%, -50%);
+  width: min(940px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  padding: 0;
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius-xl);
+  background: var(--app-canvas);
+  color: var(--text-primary);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.38);
+}
+
+.solver-video-dialog::backdrop {
+  background: var(--app-scrim);
+}
+
+.solver-video-studio {
+  padding: 18px;
+}
+
+.solver-video-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.solver-video-heading h2 {
+  margin: 0;
+  font-size: var(--type-title-size);
+  line-height: var(--type-leading-heading);
+}
+
+.solver-video-heading p {
+  margin: 5px 0 0;
+  color: var(--text-muted);
+  font-size: var(--type-secondary-size);
+}
+
+.solver-video-icon-button {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  place-items: center;
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius-md);
+  background: var(--app-surface);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.solver-video-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 400px) minmax(190px, 1fr);
+  align-items: start;
+  justify-content: center;
+  gap: 16px;
+}
+
+.solver-video-stage {
+  min-width: 0;
+}
+
+.solver-video-player,
+.solver-video-progress {
+  display: block;
+  width: auto;
+  height: min(64vh, 711px);
+  max-width: 100%;
+  aspect-ratio: 9 / 16;
+  margin: 0 auto;
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius-lg);
+  background: #070c1b;
+}
+
+.solver-video-player {
+  object-fit: contain;
+}
+
+.solver-video-progress {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 16px;
+  padding: 24px;
+  background: var(--app-surface);
+  text-align: center;
+}
+
+.solver-video-progress strong {
+  font-size: var(--type-body-size);
+}
+
+.solver-video-progress progress {
+  width: 100%;
+  accent-color: var(--app-success);
+}
+
+.solver-video-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 12px;
+}
+
+.solver-video-controls button {
+  display: inline-flex;
+  min-height: 38px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px;
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius-md);
+  background: var(--app-surface);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.solver-video-controls button:last-child {
+  margin-left: auto;
+  border-color: transparent;
+  background: var(--app-action);
+  color: var(--app-action-text);
+}
+
+.solver-video-controls button:disabled {
+  cursor: wait;
+  opacity: 0.58;
+}
+
+.solver-video-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: solver-video-spin 0.8s linear infinite;
+}
+
+.solver-video-message {
+  margin: 9px 0 0;
+  color: var(--text-muted);
+  font-size: var(--type-secondary-size);
+}
+
+.solver-video-scenes {
+  display: grid;
+  max-height: 64vh;
+  align-content: start;
+  gap: 7px;
+  overflow: auto;
+  padding: 1px 3px 1px 1px;
+}
+
+.solver-video-scenes button {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 66px;
+  padding: 9px;
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.solver-video-scenes button.is-active {
+  border-color: var(--app-link);
+  background: var(--app-surface-raised);
+}
+
+.solver-video-scenes button:disabled {
+  cursor: wait;
+  opacity: 0.62;
+}
+
+.solver-video-scenes button:focus-visible,
+.solver-video-controls button:focus-visible,
+.solver-video-icon-button:focus-visible {
+  outline: 2px solid var(--app-link);
+  outline-offset: 3px;
+}
+
+.solver-video-scenes button > span {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.solver-video-scenes strong,
+.solver-video-scenes small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.solver-video-scenes strong {
+  font-size: var(--type-secondary-size);
+}
+
+.solver-video-scenes small {
+  margin-top: 3px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+@keyframes solver-video-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 700px) {
+  .solver-video-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .solver-video-player,
+  .solver-video-progress {
+    height: min(52vh, 568px);
+  }
+
+  .solver-video-scenes {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-height: 24vh;
+  }
+
+  .solver-video-dialog {
+    width: calc(100vw - 20px);
+  }
+}
+
+@media (max-width: 420px) {
+  .solver-video-studio {
+    padding: 13px;
+  }
+
+  .solver-video-controls button {
+    flex: 1 1 120px;
+  }
+
+  .solver-video-controls button:last-child {
+    margin-left: 0;
+  }
+
+  .solver-video-scenes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .solver-video-spinner {
+    animation: none;
+  }
+}

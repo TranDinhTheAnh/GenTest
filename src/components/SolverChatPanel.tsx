@@ -5,9 +5,6 @@ import {
   type KeyboardEvent,
   type PointerEvent,
 } from 'react'
-import ReactMarkdown from 'react-markdown'
-import remarkMath from 'remark-math'
-import rehypeKatex from 'rehype-katex'
 import {
   Download,
   Maximize2,
@@ -18,37 +15,118 @@ import {
   Sparkles,
   X,
 } from 'lucide-react'
+import { api, type AIChatMessage } from '../lib/api'
 import '../SolverPage.css'
 
-const sampleMessages = [
-  {
-    id: 'question-1',
-    role: 'user',
-    content: 'Vì sao cách dùng Dijkstra đúng cho bài này?',
-    time: '10:24',
-    dateTime: '2026-12-01T10:24:00+07:00',
-  },
-  {
-    id: 'answer-1',
-    role: 'assistant',
-    content: `Vì mọi trọng số đều không âm. Khi lấy đỉnh $u$ có khoảng cách nhỏ nhất khỏi hàng đợi ưu tiên, khoảng cách hiện tại của $u$ đã tối ưu: đi vòng qua một đỉnh chưa xử lý không thể làm đường đi ngắn hơn.
+function downloadHtml(html: string) {
+  const url = URL.createObjectURL(
+    new Blob([html], { type: 'text/html;charset=utf-8' }),
+  )
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'response.html'
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 0)
+}
 
-Mỗi cạnh $(u, v)$ được dùng để cập nhật:
+export function HtmlPreview({
+  html,
+  previewId,
+  title = 'Trang HTML',
+}: {
+  html?: string
+  previewId: string
+  title?: string
+}) {
+  const iframeRef = useRef<HTMLIFrameElement>(null)
+  const [loading, setLoading] = useState(true)
+  const [previewReady, setPreviewReady] = useState(false)
+  const [previewError, setPreviewError] = useState('')
+  const [fullscreenError, setFullscreenError] = useState('')
 
-$$
-dist[v] \\gets \\min(dist[v], dist[u] + w(u, v))
-$$`,
-    time: '10:24',
-    dateTime: '2026-12-01T10:24:32+07:00',
-  },
-  {
-    id: 'question-2',
-    role: 'user',
-    content: 'Nếu N tăng lên 10^6 thì sao?',
-    time: '10:26',
-    dateTime: '2026-12-01T10:26:00+07:00',
-  },
-] as const
+  useEffect(() => {
+    const controller = new AbortController()
+    setLoading(true)
+    setPreviewReady(false)
+    setPreviewError('')
+    setFullscreenError('')
+    void api.checkChatHtmlPreview(previewId, controller.signal)
+      .then((available) => {
+        if (!available) {
+          throw new Error(
+            'Bản xem trước đã hết hạn hoặc không còn thuộc phiên này. Hãy hỏi lại để tạo bản xem trước mới.',
+          )
+        }
+        setPreviewReady(true)
+      })
+      .catch((error: unknown) => {
+        if (error instanceof Error && error.name === 'AbortError') return
+        setPreviewError(
+          error instanceof Error
+            ? error.message
+            : 'Không thể tải bản xem trước HTML.',
+        )
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
+    return () => controller.abort()
+  }, [previewId])
+
+  const openFullscreen = async () => {
+    try {
+      await iframeRef.current?.requestFullscreen()
+    } catch {
+      setFullscreenError('Không thể mở bản xem trước toàn màn hình.')
+    }
+  }
+
+  return (
+    <section className="solver-chat-html-preview" aria-label="Bản xem trước HTML">
+      <header className="solver-chat-html-preview-header">
+        <strong>{title}</strong>
+        <button type="button" onClick={() => void openFullscreen()}>
+          <Maximize2 size={15} aria-hidden="true" />
+          Mở toàn màn hình
+        </button>
+        {html && (
+          <button type="button" onClick={() => downloadHtml(html)}>
+            <Download size={15} aria-hidden="true" />
+            Tải về .html
+          </button>
+        )}
+      </header>
+      {(loading || previewError) && (
+        <p className="solver-chat-html-preview-status" role={previewError ? 'alert' : 'status'}>
+          {previewError || 'Đang tải bản xem trước HTML...'}
+        </p>
+      )}
+      {fullscreenError && (
+        <p className="solver-chat-html-preview-status" role="alert">
+          {fullscreenError}
+        </p>
+      )}
+      {previewReady && !previewError && (
+        <iframe
+          ref={iframeRef}
+          title={title}
+          sandbox="allow-scripts"
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          scrolling="yes"
+          src={api.chatHtmlUrl(previewId)}
+          onLoad={() => setLoading(false)}
+          onError={() => {
+            setPreviewReady(false)
+            setPreviewError(
+              'Bản xem trước đã hết hạn hoặc không còn thuộc phiên này. Hãy hỏi lại để tạo bản xem trước mới.',
+            )
+          }}
+        />
+      )}
+    </section>
+  )
+}
 
 const suggestedQuestions = [
   'Vì sao cách này đúng?',
@@ -57,11 +135,24 @@ const suggestedQuestions = [
   'Những test nào dễ làm sai lời giải này?',
 ]
 
+const hintSuggestedQuestions = [
+  'Giải thích kỹ hơn gợi ý hiện tại giúp mình với',
+  'Cho mình thêm một ví dụ nhỏ để dễ hình dung hơn',
+  'Mình đang nghĩ hướng này, bạn xem giúp có đi đúng không?',
+  'Ở bước này mình cần chú ý ràng buộc nào của đề?',
+]
+
 type SolverChatPanelProps = {
   open: boolean
   hasSolution: boolean
   problemTitle: string
+  context: string
   variant?: 'solver' | 'debugger'
+  hintScope?: {
+    unlocked: number
+    total: number
+    isLocked: boolean
+  }
   width: number
   expanded: boolean
   onClose: () => void
@@ -69,16 +160,21 @@ type SolverChatPanelProps = {
   onWidthChange: (width: number) => void
 }
 
-function saveSampleMarkdown() {
-  const markdown = sampleMessages
-    .map((message) => `**${message.role === 'user' ? 'Bạn' : 'AI'}**\n\n${message.content}`)
+function saveChatMarkdown(messages: AIChatMessage[]) {
+  const markdown = messages
+    .map((message) => {
+      const html = message.html
+        ? `\n\nTệp HTML:\n\n\`\`\`html\n${message.html}\n\`\`\``
+        : ''
+      return `**${message.role === 'user' ? 'Bạn' : 'AI'}**\n\n${message.content}${html}`
+    })
     .join('\n\n---\n\n')
   const url = URL.createObjectURL(
     new Blob([markdown], { type: 'text/markdown;charset=utf-8' }),
   )
   const link = document.createElement('a')
   link.href = url
-  link.download = 'hoi-ai-duong-di-ngan-nhat.md'
+  link.download = 'hoi-ai.md'
   link.click()
   window.setTimeout(() => URL.revokeObjectURL(url), 0)
 }
@@ -87,7 +183,9 @@ function SolverChatPanel({
   open,
   hasSolution,
   problemTitle,
+  context,
   variant = 'solver',
+  hintScope,
   width,
   expanded,
   onClose,
@@ -95,13 +193,14 @@ function SolverChatPanel({
   onWidthChange,
 }: SolverChatPanelProps) {
   const [menuOpen, setMenuOpen] = useState(false)
-  const [showSample, setShowSample] = useState(true)
   const [draft, setDraft] = useState('')
   const [previewNotice, setPreviewNotice] = useState('')
+  const [messages, setMessages] = useState<AIChatMessage[]>([])
+  const [sending, setSending] = useState(false)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const isDebugger = variant === 'debugger'
-  const isSampleProblem = problemTitle.toLocaleLowerCase('vi').includes('đường đi ngắn nhất')
+  const isHintLocked = !isDebugger && Boolean(hintScope?.isLocked)
 
   useEffect(() => {
     if (open) {
@@ -115,9 +214,45 @@ function SolverChatPanel({
     onWidthChange(Math.min(640, Math.max(340, window.innerWidth - event.clientX)))
   }
 
-  const submitPreview = () => {
-    if (!draft.trim() || !hasSolution) return
-    setPreviewNotice('Bản xem trước chưa gửi câu hỏi tới AI.')
+  const submitPreview = async () => {
+    const content = draft.trim()
+    if (!content || !hasSolution || sending) return
+    const conversation = [
+      ...messages,
+      { id: crypto.randomUUID(), role: 'user' as const, content },
+    ]
+    setMessages(conversation)
+    setDraft('')
+    setPreviewNotice('')
+    setSending(true)
+    try {
+    const response = await api.chatWithAI({
+        variant,
+        context,
+        messages: conversation.map(({ role, content: message, html }) => ({
+          role,
+          content: message,
+          ...(html ? { html } : {}),
+        })),
+      })
+      const { html, previewId } = response
+      setMessages((current) => [
+        ...current,
+        {
+          id: crypto.randomUUID(),
+          role: 'assistant',
+          content: 'Phản hồi được trình bày bằng HTML.',
+          html,
+          previewId,
+        },
+      ])
+    } catch (error) {
+      setPreviewNotice(
+        error instanceof Error ? error.message : 'Không thể gửi câu hỏi tới AI.',
+      )
+    } finally {
+      setSending(false)
+    }
   }
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -127,7 +262,7 @@ function SolverChatPanel({
       !event.nativeEvent.isComposing
     ) {
       event.preventDefault()
-      submitPreview()
+      void submitPreview()
     }
   }
 
@@ -135,6 +270,9 @@ function SolverChatPanel({
     setDraft(value)
     setPreviewNotice('')
   }
+  const latestAssistantHtmlId = [...messages]
+    .reverse()
+    .find((message) => message.role === 'assistant' && message.html)?.id
 
   return (
     <>
@@ -175,7 +313,13 @@ function SolverChatPanel({
       >
         <header className="solver-chat-header">
           <div className="solver-chat-title">
-            <h2>{isDebugger ? 'Hỏi về kết quả tìm lỗi' : 'Hỏi về lời giải này'}</h2>
+            <h2>
+              {isDebugger
+                ? 'Hỏi về kết quả tìm lỗi'
+                : isHintLocked
+                  ? 'Hỏi thêm về gợi ý hiện tại'
+                  : 'Hỏi về lời giải này'}
+            </h2>
             <p title={problemTitle}>{problemTitle || 'Bài toán hiện tại'}</p>
           </div>
           <div className="solver-chat-header-actions">
@@ -196,7 +340,7 @@ function SolverChatPanel({
                     type="button"
                     role="menuitem"
                     onClick={() => {
-                      setShowSample(false)
+                      setMessages([])
                       setPreviewNotice('')
                       setMenuOpen(false)
                     }}
@@ -207,20 +351,9 @@ function SolverChatPanel({
                   <button
                     type="button"
                     role="menuitem"
+                    disabled={messages.length === 0}
                     onClick={() => {
-                      setShowSample(false)
-                      setPreviewNotice('Lịch sử minh họa đã được xóa.')
-                      setMenuOpen(false)
-                    }}
-                  >
-                    <X size={15} aria-hidden="true" />
-                    Xóa lịch sử
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      saveSampleMarkdown()
+                      saveChatMarkdown(messages)
                       setMenuOpen(false)
                     }}
                   >
@@ -257,7 +390,11 @@ function SolverChatPanel({
 
         <div className="solver-chat-demo-note">
           <Sparkles size={14} aria-hidden="true" />
-          <span>Bản xem trước · chưa kết nối AI</span>
+          <span>
+            {isHintLocked && hintScope
+              ? `Đang ở gợi ý ${hintScope.unlocked}/${hintScope.total} · chỉ giải thích bước đã mở, chưa lộ đáp án`
+              : 'Trợ lý giải bài · phản hồi qua backend'}
+          </span>
         </div>
 
         {!hasSolution ? (
@@ -266,37 +403,49 @@ function SolverChatPanel({
             <h3>
               {isDebugger
                 ? 'Chưa có kết quả tìm lỗi để hỏi'
-                : 'Chưa có lời giải để hỏi'}
+                : 'Chưa có bài đang giải để hỏi'}
             </h3>
             <p>
               {isDebugger
                 ? 'Hãy chạy phân tích code trước để hỏi về kết quả.'
-                : 'Hãy giải bài trước để hỏi về lời giải.'}
+                : 'Bạn gửi đề bài trước để mình tạo các bước gợi ý rồi cùng trao đổi nhé.'}
             </p>
           </div>
         ) : (
           <>
             <div className="solver-chat-messages" aria-live="polite">
-              {showSample && !isDebugger && isSampleProblem ? (
-                sampleMessages.map((message) => (
+              {messages.length > 0 ? (
+                messages.map((message) => (
                   <article
                     key={message.id}
                     className={`solver-chat-message solver-chat-message--${message.role}`}
                   >
                     <div className="solver-chat-message-meta">
-                      <strong>{message.role === 'user' ? 'Bạn' : 'Trợ lý AI'}</strong>
-                      <time dateTime={message.dateTime} title={message.dateTime}>
-                        {message.time}
-                      </time>
+                      <strong>{message.role === 'user' ? 'Bạn' : 'Mình (Trợ lý)'}</strong>
                     </div>
-                    <div className="solver-chat-message-content">
-                      <ReactMarkdown
-                        remarkPlugins={[remarkMath]}
-                        rehypePlugins={[rehypeKatex]}
-                      >
+                    {message.role === 'user' ? (
+                      <div className="solver-chat-message-content">
                         {message.content}
-                      </ReactMarkdown>
-                    </div>
+                      </div>
+                    ) : (
+                      message.html &&
+                      (message.id === latestAssistantHtmlId ? (
+                        message.previewId ? (
+                          <HtmlPreview
+                            html={message.html}
+                            previewId={message.previewId}
+                          />
+                        ) : (
+                          <div className="solver-chat-message-content" role="status">
+                            Bản xem trước đã hết hạn, bạn hỏi lại để mình tạo bản xem trước mới nhé.
+                          </div>
+                        )
+                      ) : (
+                        <div className="solver-chat-message-content">
+                          Trang HTML của lượt này được giữ làm nền cho cuộc trò chuyện.
+                        </div>
+                      ))
+                    )}
                   </article>
                 ))
               ) : (
@@ -304,11 +453,19 @@ function SolverChatPanel({
                   <span className="solver-chat-empty-icon">
                     <MessageCircle size={20} aria-hidden="true" />
                   </span>
-                  <h3>{isDebugger ? 'Tiếp tục từ kết quả phân tích' : 'Tiếp tục từ lời giải'}</h3>
+                  <h3>
+                    {isDebugger
+                      ? 'Tiếp tục từ kết quả phân tích'
+                      : isHintLocked
+                        ? 'Chưa rõ chỗ nào trong gợi ý này?'
+                        : 'Tiếp tục từ lời giải'}
+                  </h3>
                   <p>
                     {isDebugger
                       ? 'Đặt câu hỏi về nguyên nhân lỗi, test tái hiện hoặc cách sửa. Cuộc trò chuyện sẽ giữ ngữ cảnh code và kết quả phân tích.'
-                      : 'Đặt câu hỏi về lập luận, độ phức tạp hoặc code. AI sẽ giữ ngữ cảnh của bài này.'}
+                      : isHintLocked
+                        ? 'Cứ hỏi tự nhiên nhé — mình sẽ giải thích thêm trong phạm vi những gợi ý bạn đã mở và không làm lộ đáp án trước.'
+                        : 'Hỏi thêm mình về lập luận, độ phức tạp hoặc từng dòng code của bài này nhé.'}
                   </p>
                   <div className="solver-chat-suggestions">
                     {(isDebugger
@@ -318,7 +475,9 @@ function SolverChatPanel({
                           'Vì sao cách sửa này khắc phục được lỗi?',
                           'Còn trường hợp biên nào cần kiểm tra?',
                         ]
-                      : suggestedQuestions
+                      : isHintLocked
+                        ? hintSuggestedQuestions
+                        : suggestedQuestions
                     ).map((question) => (
                       <button
                         type="button"
@@ -340,7 +499,7 @@ function SolverChatPanel({
               className="solver-chat-composer"
               onSubmit={(event) => {
                 event.preventDefault()
-                submitPreview()
+                void submitPreview()
               }}
             >
               <label className="sr-only" htmlFor="solver-chat-input">
@@ -355,7 +514,9 @@ function SolverChatPanel({
                 placeholder={
                   isDebugger
                     ? 'Hỏi thêm về lỗi trong code…'
-                    : 'Hỏi thêm về lời giải…'
+                    : isHintLocked
+                      ? 'Hỏi chỗ bạn còn lấn cấn trong gợi ý này…'
+                      : 'Hỏi thêm về lời giải…'
                 }
                 onChange={(event) => {
                   updateDraft(event.target.value)
@@ -370,16 +531,24 @@ function SolverChatPanel({
                   type="submit"
                   className="solver-chat-send"
                   aria-label="Gửi tin nhắn"
-                  disabled={!draft.trim() || !hasSolution}
+                  disabled={!draft.trim() || !hasSolution || sending}
                 >
-                  <Send size={17} aria-hidden="true" />
+                  {sending ? (
+                    <Sparkles size={17} aria-hidden="true" />
+                  ) : (
+                    <Send size={17} aria-hidden="true" />
+                  )}
                 </button>
               </div>
               <p className="solver-chat-preview-status" role="status">
-                {previewNotice ||
+                {sending
+                  ? 'Mình đang viết phần giải thích cho bạn...'
+                  : previewNotice ||
                   (isDebugger
                     ? 'Gợi ý: hỏi về nguyên nhân lỗi hoặc cách sửa.'
-                    : 'Gợi ý: hỏi về cách chứng minh hoặc độ phức tạp.')}
+                    : isHintLocked
+                      ? 'Chỉ trao đổi trong các gợi ý đã mở — chưa tiết lộ lời giải.'
+                      : 'Gợi ý: hỏi về cách chứng minh hoặc độ phức tạp.')}
               </p>
             </form>
           </>

@@ -78,3 +78,17 @@ export function loadMonacoLanguage(language: string) {
   languageRegistrations.set(language, registration)
   return registration
 }
+
+export async function tokenizeSolverCode(code: string, language: string) {
+  await loadMonacoLanguage(language)
+  let tokens = monaco.editor.tokenize(code, language)
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    if (tokens.some((line) => line.some((token) => token.type))) return tokens
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 24))
+    tokens = monaco.editor.tokenize(code, language)
+  }
+  if (code.trim()) {
+    throw new Error(`Chưa sẵn sàng bộ tô màu cho ngôn ngữ ${language}.`)
+  }
+  return tokens
+}
