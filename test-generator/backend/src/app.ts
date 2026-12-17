@@ -1,21 +1,45 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import cors from '@fastify/cors'
-import Fastify from 'fastify'
+import multipart from '@fastify/multipart'
+import Fastify, { type FastifyInstance } from 'fastify'
 import type { ProjectRepository } from './models/project-repository.js'
+import { registerAIRoutes } from './routes/ai.js'
 import { registerProjectRoutes } from './routes/projects.js'
+import {
+  AIServiceError,
+  createDeepSeekAIService,
+  type AIService,
+} from './services/ai-service.js'
 import {
   createProjectService,
   InvalidProjectInputError,
   ProjectNotFoundError,
 } from './services/project-service.js'
 
+export type CorsOriginOption = string | string[] | boolean
+
+export function parseCorsOrigin(raw?: string): CorsOriginOption {
+  const value = raw?.trim()
+  if (!value) return 'http://localhost:5173'
+  if (value === '*') return true
+  const origins = value
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean)
+  if (origins.length === 0) return 'http://localhost:5173'
+  return origins.length === 1 ? origins[0] : origins
+}
+
 type CreateAppOptions = {
   projectRepository: ProjectRepository
-  corsOrigin?: string
+  aiService?: AIService
+  corsOrigin?: CorsOriginOption
   logger?: boolean
 }
 
 export async function createApp({
   projectRepository,
+  aiService = createDeepSeekAIService(),
   corsOrigin = 'http://localhost:5173',
   logger = true,
 }: CreateAppOptions) {
@@ -26,9 +50,37 @@ export async function createApp({
     requestIdHeader: 'x-request-id',
   })
 
-  await app.register(cors, { origin: corsOrigin })
+  await app.register(cors, {
+    origin: corsOrigin,
+    credentials: true,
+  })
+  await app.register(multipart, {
+    limits: {
+      files: 1,
+      fields: 5,
+      parts: 6,
+      fieldSize: 48000,
+      fileSize: 8 * 1024 * 1024,
+    },
+  })
 
   app.setErrorHandler((error, request, reply) => {
+    if (error instanceof AIServiceError) {
+      if (error.statusCode >= 500) {
+        request.log.error(
+          { errorCode: error.code, requestId: request.id },
+          'AI provider request failed',
+        )
+      }
+      return reply.code(error.statusCode).send({
+        error: {
+          code: error.code,
+          message: error.message,
+          requestId: request.id,
+        },
+      })
+    }
+
     if (error instanceof ProjectNotFoundError) {
       return reply.code(404).send({
         error: {
@@ -82,8 +134,61 @@ export async function createApp({
     })
   })
 
+  app.get('/', async () => ({
+    data: { service: 'gentest-backend', status: 'ok' },
+  }))
   app.get('/health', async () => ({ data: { status: 'ok' } }))
   await registerProjectRoutes(app, createProjectService(projectRepository))
+  await registerAIRoutes(app, aiService)
 
   return app
+}
+
+let vercelAppPromise: Promise<FastifyInstance> | undefined
+
+function getVercelApp(): Promise<FastifyInstance> {
+  if (!vercelAppPromise) {
+    vercelAppPromise = (async () => {
+      const { createProjectRepositoryFromEnv } = await import(
+        './db/create-project-repository.js'
+      )
+      const db = createProjectRepositoryFromEnv()
+      const app = await createApp({
+        projectRepository: db.repository,
+        corsOrigin: parseCorsOrigin(process.env.CORS_ORIGIN),
+      })
+      await app.ready()
+      return app
+    })().catch((error) => {
+      vercelAppPromise = undefined
+      throw error
+    })
+  }
+  return vercelAppPromise
+}
+
+export default async function handler(
+  req: IncomingMessage,
+  res: ServerResponse,
+) {
+  const app = await getVercelApp()
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      res.off('finish', onDone)
+      res.off('close', onDone)
+      res.off('error', onError)
+    }
+    const onDone = () => {
+      cleanup()
+      resolve()
+    }
+    const onError = (error: Error) => {
+      cleanup()
+      reject(error)
+    }
+    res.once('finish', onDone)
+    res.once('close', onDone)
+    res.once('error', onError)
+    app.server.emit('request', req, res)
+  })
 }

@@ -1,9 +1,11 @@
 import '../config/load-env.js'
 import { Pool } from 'pg'
 
-const connectionString = process.env.DATABASE_URL
-if (!connectionString) {
-  throw new Error('DATABASE_URL chưa được cấu hình.')
-}
+export function createPostgresPool(env: NodeJS.ProcessEnv = process.env): Pool {
+  const connectionString = env.DATABASE_URL
+  if (!connectionString) {
+    throw new Error('DATABASE_URL chưa được cấu hình.')
+  }
 
-export const pool = new Pool({ connectionString })
+  return new Pool({ connectionString })
+}

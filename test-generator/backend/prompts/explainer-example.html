@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tìm số (FOURDIV) – Ý tưởng</title>
+<style>
+:root{--bg:#fff;--fg:#1f2430;--mut:#667085;--line:#d5d9e2;--card:#f4f5f9;--acc:#2563eb;--ok:#15803d;--bad:#c2410c;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14171f;--fg:#e8eaf0;--mut:#9aa3b5;--line:#343a49;--card:#1e222d;--acc:#6ea0ff;--ok:#4ade80;--bad:#fb923c;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#14171f;--fg:#e8eaf0;--mut:#9aa3b5;--line:#343a49;--card:#1e222d;--acc:#6ea0ff;--ok:#4ade80;--bad:#fb923c;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.7 system-ui,'Segoe UI',Roboto,sans-serif}
+main{max-width:980px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:26px;margin:0 0 4px}h2{font-size:22px;margin:32px 0 8px}
+.mut{color:var(--mut)}.tag{display:inline-block;font-size:13px;font-weight:700;padding:1px 9px;border-radius:99px;border:1px solid var(--acc);color:var(--acc);margin-right:6px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin:10px 0}
+.grid{display:grid;grid-template-columns:repeat(12,1fr);gap:4px;margin:10px 0}
+.cell{aspect-ratio:1;display:grid;place-items:center;border:1px solid var(--line);border-radius:6px;font-size:17px;transition:all .25s}
+.cell.dim{opacity:.35;text-decoration:line-through}
+.cell.comp{background:var(--card);color:var(--mut);text-decoration:line-through}
+.cell.found{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:700;transform:scale(1.1)}
+button{font:inherit;font-size:14px;padding:6px 12px;border-radius:8px;border:1px solid var(--acc);background:transparent;color:var(--acc);cursor:pointer;margin:3px 4px 3px 0}
+button:hover{background:var(--acc);color:#fff}
+input[type=number]{font:inherit;width:70px;padding:4px 6px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
+input[type=range]{width:min(320px,100%);vertical-align:middle}
+.ok{color:var(--ok);font-weight:600}.no{color:var(--bad);font-weight:600}
+.divs{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0}
+.dv{padding:4px 12px;border:1px solid var(--acc);border-radius:8px;font-weight:700}
+.gap{font-size:12px;color:var(--mut)}
+table{border-collapse:collapse;width:100%;font-size:17px}th,td{border-bottom:1px solid var(--line);padding:10px 12px;text-align:right}th:first-child,td:first-child{text-align:left}
+tr.row{cursor:pointer}tr.cur{background:var(--card);font-weight:700}
+.scroll{overflow-x:auto}
+@media (prefers-reduced-motion:reduce){.cell{transition:none}}
+</style>
+</head>
+<body>
+<main>
+<h1>Tìm số (FOURDIV) – Ý tưởng</h1>
+<p class="mut">Tìm n nhỏ nhất có ít nhất 4 ước, hai ước bất kỳ cách nhau ít nhất d. Hãy kéo d, đoán trước, rồi bấm để xem thuật toán chạy.</p>
+<div class="box"><b>d = <span id="dv">2</span></b> &nbsp;<input id="sl" type="range" min="1" max="15" value="2"></div>
+
+<h2><span class="tag">Hỏi</span>Ước nhỏ nhất lớn hơn 1 của n là gì?</h2>
+<p>Ước này phải cách 1 ít nhất d, nên nó ≥ d + 1. Nó cũng phải là số nguyên tố: nếu là hợp số thì có ước nhỏ hơn nằm giữa 1 và nó, hai ước sẽ quá sát nhau. Gọi nó là <b>p</b>. Ước kế tiếp cách p ít nhất d, và cũng là số nguyên tố, gọi là <b>q</b>.</p>
+
+<h2><span class="tag">Đoán</span>Nhập số bạn nghĩ, rồi xem máy tìm</h2>
+<div>p = <input id="gp" type="number" min="2"> <button id="cp">Chấm p</button> <span id="mp"></span></div>
+<div>q = <input id="gq" type="number" min="2"> <button id="cq">Chấm q</button> <span id="mq"></span></div>
+<div class="grid" id="grid"></div>
+<div><button id="b1">① Tìm p</button><button id="b2">② Tìm q</button><button id="b3">③ Ghép thành n</button><button id="b0">Làm lại</button></div>
+<div class="box" id="say">Bấm ① để bắt đầu. Ô xanh là ước được chọn, ô gạch mờ là bị loại.</div>
+<div id="res"></div>
+<p>Đoán: <b>n = p × q</b>.</p>
+
+<h2><span class="tag">Kiểm tra</span>Có số nào nhỏ hơn p × q không?</h2>
+<p>Máy sẽ thử từng n = 1, 2, 3, … với cùng d và báo vì sao mỗi số bị loại.</p>
+<button id="bf">Chạy vét cạn</button>
+<div class="box" id="bfout">Bấm nút để xem.</div>
+<div class="scroll"><table><thead><tr><th>d</th><th>p</th><th>q</th><th>p × q</th><th>Vét cạn</th><th>Khớp</th></tr></thead><tbody id="tb"></tbody></table></div>
+<p class="mut">Bấm một dòng để chọn d tương ứng.</p>
+
+<h2>Vì sao đúng (chứng minh gọn)</h2>
+<p><b>(a) p × q hợp lệ.</b> Các ước là 1, p, q, pq. Khoảng cách p − 1 ≥ d và q − p ≥ d theo cách chọn p, q; pq − q = q(p − 1) ≥ d; các khoảng còn lại lớn hơn nên cũng ≥ d.</p>
+<p><b>(b) Không có số hợp lệ nào nhỏ hơn.</b> Lấy n hợp lệ, gọi x là ước nguyên tố nhỏ nhất của n. Khi đó x ≥ d + 1 nên x ≥ p.</p>
+<ul>
+<li>Nếu n còn một ước nguyên tố r khác x: r cách x ít nhất d nên r ≥ p + d, suy ra r ≥ q và n ≥ x·r ≥ p·q.</li>
+<li>Nếu n chỉ có ước nguyên tố x thì n = x<sup>k</sup> với k ≥ 3, nên n ≥ p³. Mà q &lt; p² (vì d ≤ p − 1 và giữa m và 2m luôn có số nguyên tố), nên p³ &gt; p·q.</li>
+</ul>
+<p>Cả hai trường hợp cho n ≥ p·q, vậy p·q là số nhỏ nhất. Tích tới khoảng 2·10<sup>12</sup> nên code dùng <code>long long</code>.</p>
+</main>
+<script>
+const $=s=>document.querySelector(s),N=48;
+const isP=n=>{if(n<2)return false;for(let i=2;i*i<=n;i++)if(n%i===0)return false;return true};
+const nxt=x=>{while(!isP(x))x++;return x};
+const divs=n=>{const a=[];for(let i=1;i<=n;i++)if(n%i===0)a.push(i);return a};
+const badGap=(a,d)=>{for(let i=1;i<a.length;i++)if(a[i]-a[i-1]<d)return[a[i-1],a[i]];return null};
+const brute=d=>{for(let n=1;;n++){const a=divs(n);if(a.length>=4&&!badGap(a,d))return n}};
+let d=2,p=3,q=5,t1=null,t2=null;const cells=[];
+const g=$('#grid');for(let n=1;n<=N;n++){const c=document.createElement('div');c.className='cell';c.textContent=n;g.appendChild(c);cells[n]=c}
+const mark=(n,c)=>{if(cells[n])cells[n].className='cell '+c};
+function base(s){cells.forEach(c=>c&&(c.className='cell'));mark(1,'found');
+ if(s>=1){for(let n=2;n<=d;n++)mark(n,'dim');for(let n=d+1;n<p;n++)mark(n,'comp');mark(p,'found')}
+ if(s>=2){for(let n=p+1;n<p+d;n++)mark(n,'dim');for(let n=p+d;n<q;n++)mark(n,'comp');mark(q,'found')}}
+function scan(s){clearInterval(t1);base(s-1);const from=s===1?d+1:p+d,target=s===1?p:q;
+ if(s===1)for(let n=2;n<=d;n++)mark(n,'dim');else for(let n=p+1;n<p+d;n++)mark(n,'dim');
+ $('#say').textContent=s===1?'Các số 2 đến '+d+' cách 1 chưa đủ '+d+', nên bị loại. Máy duyệt từ '+from+' tìm số nguyên tố đầu tiên…':'Các số từ '+(p+1)+' đến '+(p+d-1)+' cách p = '+p+' chưa đủ '+d+'. Máy duyệt từ '+from+'…';
+ let i=from;t1=setInterval(()=>{if(i>target){clearInterval(t1);return}
+  mark(i,i===target?'found':'comp');
+  if(i===target){clearInterval(t1);$('#say').innerHTML=(s===1?'p':'q')+' = <b>'+target+'</b> là số nguyên tố đầu tiên ≥ '+from+'.'}
+  i++},320)}
+function ghep(){clearInterval(t1);base(2);const a=[1,p,q,p*q];let h='<div class="divs">';
+ a.forEach((v,i)=>{if(i){const gp=v-a[i-1];h+='<span class="gap">+'+gp+(gp>=d?' ✓':' ✗')+'</span>'}h+='<span class="dv">'+v+'</span>'});
+ h+='</div><div class="ok">n = '+p+' × '+q+' = '+(p*q)+'. Mọi khoảng cách giữa hai ước liên tiếp đều ≥ '+d+'.</div>';
+ $('#res').innerHTML='<div class="box">'+h+'</div>';$('#say').textContent='Ghép p và q: số có đúng 4 ước 1, p, q, pq.'}
+function reset(){clearInterval(t1);clearInterval(t2);base(0);$('#res').innerHTML='';$('#say').textContent='Bấm ① để bắt đầu. Ô xanh là ước được chọn, ô gạch mờ là bị loại.';$('#bfout').textContent='Bấm nút để xem.';['#mp','#mq'].forEach(s=>$(s).textContent='');$('#gp').value='';$('#gq').value=''}
+function setD(v){d=+v;p=nxt(d+1);q=nxt(p+d);$('#dv').textContent=d;$('#sl').value=d;reset();document.querySelectorAll('tr.row').forEach(r=>r.classList.toggle('cur',+r.dataset.d===d))}
+function chk(id,out,ans,hint){const v=+$(id).value,m=$(out);
+ if(v===ans){m.className='ok';m.textContent='Đúng!'}else{m.className='no';m.textContent='Chưa đúng. Gợi ý: số nguyên tố nhỏ nhất ≥ '+hint+'.'}}
+function bf(){clearInterval(t2);const ans=brute(d),step=Math.max(1,Math.ceil(ans/45));let n=0;
+ t2=setInterval(()=>{n=Math.min(ans,n+step);const a=divs(n);let why;
+  if(n===ans)why='<span class="ok">đạt: '+a.join(', ')+'</span>';
+  else if(a.length<4)why='<span class="no">chỉ có '+a.length+' ước ('+a.join(', ')+')</span>';
+  else{const b=badGap(a,d);why='<span class="no">'+b[0]+' và '+b[1]+' chỉ cách '+(b[1]-b[0])+' &lt; '+d+'</span>'}
+  $('#bfout').innerHTML='Đang xét n = <b>'+n+'</b>: '+why;
+  if(n>=ans){clearInterval(t2);$('#bfout').innerHTML+='<br>Đã loại mọi số từ 1 đến '+(ans-1)+'. Số nhỏ nhất đạt là <b>'+ans+'</b>; công thức p × q = '+(p*q)+(ans===p*q?' <span class="ok">✓ khớp</span>':' <span class="no">✗ lệch</span>')}},60)}
+const tb=$('#tb');for(let x=1;x<=15;x++){const P=nxt(x+1),Q=nxt(P+x),B=brute(x),r=document.createElement('tr');r.className='row';r.dataset.d=x;
+ r.innerHTML='<td>'+x+'</td><td>'+P+'</td><td>'+Q+'</td><td>'+P*Q+'</td><td>'+B+'</td><td class="'+(B===P*Q?'ok':'no')+'">'+(B===P*Q?'✓':'✗')+'</td>';
+ r.onclick=()=>setD(x);tb.appendChild(r)}
+$('#sl').oninput=e=>setD(e.target.value);
+$('#b1').onclick=()=>scan(1);$('#b2').onclick=()=>scan(2);$('#b3').onclick=ghep;$('#b0').onclick=reset;$('#bf').onclick=bf;
+$('#cp').onclick=()=>chk('#gp','#mp',p,'d + 1 = '+(d+1));$('#cq').onclick=()=>chk('#gq','#mq',q,'p + d = '+(p+d));
+setD(2);
+</script>
+</body>
+</html>

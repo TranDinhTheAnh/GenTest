@@ -8,20 +8,26 @@
   },
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/copy-prompts.mjs",
     "start": "node dist/backend/src/server.js",
     "db:migrate": "tsx src/db/migrate.ts",
-    "test": "tsx --test test/projects.test.ts"
+    "db:migrate:d1": "tsx src/db/migrate-d1.ts",
+    "test": "tsx --test test/projects.test.ts test/d1-project-repository.test.ts test/ai.test.ts test/solver-attachment.test.ts test/solver-response.test.ts test/solver-html.test.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.0.0",
+    "@fastify/multipart": "^10.1.9",
     "dotenv": "^16.4.7",
     "fastify": "^5.0.0",
-    "pg": "^8.13.1"
+    "mammoth": "^1.13.0",
+    "pdfjs-dist": "^6.5.438",
+    "pg": "^8.13.1",
+    "word-extractor": "^1.0.4"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
     "@types/pg": "^8.11.10",
+    "fflate": "^0.8.3",
     "tsx": "^4.19.2",
     "typescript": "~5.7.2"
   }
