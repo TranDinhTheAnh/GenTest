@@ -4,20 +4,23 @@ slug: "src-solverpage-tsx"
 primary_target: "src/SolverPage.tsx"
 related_targets:
   - "src/SolverPage.css"
+  - "src/components/SolverChatPanel.tsx"
   - "src/lib/api.ts"
-  - "src/App.tsx"
+  - "test-generator/shared/src/solver.ts"
+  - "test-generator/backend/src/services/ai-service.ts"
+  - "test-generator/backend/src/services/solver-response.ts"
 ---
 
 ## Direction contract
 
-THESIS: Put the confidence signal and its evidence beside a navigable reading column, so users can judge a solution before relying on its code.
+THESIS: Guide students through a vertical step-track dialogue in warm "mình – bạn" tutor voice where every hint must be stepped through in order before the complete HTML solution and code unlock — refusing instant answer dumps and dry textbook tone.
 
-OWN-WORLD: Inherit Test Generator's charcoal shell, warm-neutral work surfaces, existing typography, spacing, radii, sage accents, and semantic status tokens. Keep the reading and code surfaces solid and low-distraction; do not introduce a new visual system.
+OWN-WORLD: Inherit Test Generator's Quiet Workbench charcoal canvas (`#101110`), opaque tonal surfaces (`#1B1C1B`, `#262726`), warm-neutral light mode (`#F1F0EB`, `#FBFAF6`), Be Vietnam Pro + IBM Plex Mono typography, sage completion signals (`#7FBE95`), amber active markers (`#E1B66D`), and the Warm Ledger ivory surface (`#F1F0EA`) reserved strictly for the unlocked solution vault moment.
 
-STORY: Users paste a Markdown statement, choose the code language and resource limits, then read the confidence rationale and follow the solution index into constraints, proof, code, and example checks.
+STORY: The student enters or attaches a problem, collapses into a compact problem bar once the AI responds, reads the warm intro, clicks through each sequential hint along the vertical step rail (with optional no-spoiler follow-up chat), and unlocks the full HTML lesson, code, explainer, PDF, and video only after completing every hint.
 
-FIRST VIEWPORT: The statement editor and its controls lead, with the five-stage progress below. Results follow underneath: a confidence-and-index column beside the ordered accordion. At narrow widths the index stacks above the reading column; below the shell breakpoint, navigation remains the existing drawer.
+FIRST VIEWPORT: Page heading with live mono hint progress (`Tiến độ gợi ý: k / N`), collapsible single-row problem summary bar, assistant intro with circular avatar, and the vertical step-track rail showing completed hints, the raised active hint card with primary "Tạo gợi ý tiếp theo" action, dimmed locked hint rows, and the locked full-solution vault at the rail's end.
 
-FORM: Bàn đọc có mục lục; confidence and index stay beside the ordered result accordions on wide screens and stack above them on narrow screens.
+FORM: Trục đối thoại bậc thang (Vertical Step-Track Dialogue), position 4 of 7, seed:9f303d4329895018.
 
-FINISH: Every confidence level is named and explained; failed examples cannot produce a high badge. Clearly label mock data, preserve input through errors and cancellation, and keep code read-only and copyable.
+FINISH: "unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance"

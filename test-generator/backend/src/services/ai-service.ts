@@ -53,19 +53,6 @@ export type DebuggerResult =
     }
   | { kind: 'no-clear-findings'; conclusion: string; notes: string[] }
 
-export type ProblemAnalysis = {
-  constraints: { name: string; value: string }[]
-  questions: string[]
-}
-
-export type GeneratedTest = {
-  id: string
-  subtask: string
-  purpose: string
-  catches: string
-  input: string
-}
-
 export type AIService = {
   solveProblem(input: SolverAIInput, signal?: AbortSignal): Promise<SolverResponse>
   generateVideoScenes(
@@ -82,11 +69,6 @@ export type AIService = {
     messages: AIChatMessage[]
   }): Promise<AIChatReply>
   analyzeDebugger(input: DebuggerInput): Promise<DebuggerResult>
-  analyzeProblem(input: { statement: string }): Promise<ProblemAnalysis>
-  generateTests(input: {
-    statement: string
-    constraints: { name: string; value: string }[]
-  }): Promise<{ tests: GeneratedTest[] }>
 }
 
 function loadExplainerExampleHtml(): string {
@@ -1283,80 +1265,6 @@ Chỉ nêu lỗi có căn cứ. line phải là số dòng 1-based trong code. a
           : 'code-only',
         isMock: false,
       }
-    },
-
-    async analyzeProblem({ statement }) {
-      const content = await complete({
-        system:
-          'Trích xuất ràng buộc được nêu rõ trong đề và các câu hỏi còn thiếu dữ kiện. Chỉ trả JSON object: {"constraints":[{"name":"...","value":"..."}],"questions":["..."]}. Không tự bịa ràng buộc; nếu không có dữ kiện hãy trả danh sách rỗng.',
-        user: statement,
-        json: true,
-        maxTokens: 1500,
-      })
-      const result = parseJson(content)
-      if (!Array.isArray(result.constraints) || result.constraints.length > 30) {
-        throw new AIServiceError(
-          'AI trả về danh sách ràng buộc không hợp lệ. Hãy thử lại.',
-          'AI_INVALID_RESPONSE',
-          502,
-        )
-      }
-      const constraints = result.constraints.map((value) => {
-        if (!isRecord(value)) {
-          throw new AIServiceError(
-            'AI trả về ràng buộc không đúng định dạng. Hãy thử lại.',
-            'AI_INVALID_RESPONSE',
-            502,
-          )
-        }
-        return {
-          name: requiredText(value.name, 'tên ràng buộc', 120),
-          value: requiredText(value.value, 'giá trị ràng buộc', 500),
-        }
-      })
-      return {
-        constraints,
-        questions: stringList(result.questions, 'câu hỏi', 20),
-      }
-    },
-
-    async generateTests({ statement, constraints }) {
-      const content = await complete({
-        system:
-          'Đề xuất 4 đến 8 bộ dữ liệu đầu vào nhỏ, hợp lệ theo đề bài để kiểm tra các trường hợp biên và lỗi thường gặp. Chỉ trả JSON object: {"tests":[{"subtask":"...","purpose":"...","catches":"...","input":"..."}]}. Mỗi input là nội dung stdin nguyên văn, không markdown. Không tạo output kỳ vọng, không tuyên bố đã chạy hoặc kiểm chứng test.',
-        user: JSON.stringify({ statement, constraints }),
-        json: true,
-        maxTokens: 4000,
-      })
-      const result = parseJson(content)
-      if (
-        !Array.isArray(result.tests) ||
-        result.tests.length < 1 ||
-        result.tests.length > 12
-      ) {
-        throw new AIServiceError(
-          'AI trả về số lượng test không hợp lệ. Hãy thử lại.',
-          'AI_INVALID_RESPONSE',
-          502,
-        )
-      }
-      const tests = result.tests.map((value, index) => {
-        if (!isRecord(value)) {
-          throw new AIServiceError(
-            'AI trả về test không đúng định dạng. Hãy thử lại.',
-            'AI_INVALID_RESPONSE',
-            502,
-          )
-        }
-        return {
-          id: `T${String(index + 1).padStart(2, '0')}`,
-          subtask: requiredText(value.subtask, 'subtask', 100),
-          purpose: requiredText(value.purpose, 'mục đích test', 300),
-          catches: requiredText(value.catches, 'lỗi cần bắt', 300),
-          input: requiredText(value.input, 'dữ liệu test', 4000),
-        }
-      })
-      return { tests }
     },
   }
 }

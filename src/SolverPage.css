@@ -2093,9 +2093,9 @@
 }
 
 .solver-hint-node--vault-ready {
-  border: 1px solid var(--app-feature-border);
-  color: var(--app-feature-text);
-  background: var(--app-feature-surface);
+  border: 1px solid var(--app-accent-border);
+  color: var(--app-link);
+  background: var(--app-accent-soft);
 }
 
 .solver-hint-line {
@@ -2207,14 +2207,15 @@
 }
 
 .solver-button--unlock {
-  border-color: var(--app-feature-border);
-  color: var(--app-feature-text);
-  background: var(--app-feature-surface);
+  border-color: var(--app-action);
+  color: var(--app-action-text);
+  background: var(--app-action);
   font-weight: var(--type-weight-semibold);
 }
 
 .solver-button--unlock:hover:not(:disabled) {
-  background: var(--app-feature-raised);
+  border-color: var(--app-action-hover);
+  background: var(--app-action-hover);
 }
 
 .solver-hint-locked-row {
@@ -2318,18 +2319,21 @@
   align-items: center;
   gap: 8px;
   padding: 0 16px;
-  border: 1px solid var(--app-feature-text);
+  border: 1px solid var(--app-action);
   border-radius: var(--radius-md);
-  color: var(--app-feature-surface);
-  background: var(--app-feature-text);
+  color: var(--app-action-text);
+  background: var(--app-action);
   cursor: pointer;
   font-size: var(--type-secondary-size);
   font-weight: var(--type-weight-semibold);
-  transition: opacity 140ms ease;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease;
 }
 
 .solver-vault-action:hover {
-  opacity: 0.9;
+  border-color: var(--app-action-hover);
+  background: var(--app-action-hover);
 }
 
 .solver-vault-action:focus-visible,

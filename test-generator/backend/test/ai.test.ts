@@ -969,7 +969,7 @@ test('solver service truncates more than three clarification questions', async (
   })
 })
 
-test('AI service sends requests to DeepSeek and normalizes generated test cases', async () => {
+test('AI service sends requests to DeepSeek with Bearer auth and default model', async () => {
   let requestUrl = ''
   let requestBody: Record<string, unknown> = {}
   let authorization = ''
@@ -983,14 +983,7 @@ test('AI service sends requests to DeepSeek and normalizes generated test cases'
           {
             message: {
               content: JSON.stringify({
-                tests: [
-                  {
-                    subtask: 'Biên nhỏ',
-                    purpose: 'Kiểm tra trường hợp nhỏ nhất',
-                    catches: 'Xử lý biên dưới',
-                    input: '1\n',
-                  },
-                ],
+                html: '<!doctype html><html><head></head><body><p>Giải thích ngắn.</p></body></html>',
               }),
             },
           },
@@ -1004,23 +997,16 @@ test('AI service sends requests to DeepSeek and normalizes generated test cases'
     fetcher,
   })
 
-  const result = await service.generateTests({
-    statement: 'Cho n, hãy xử lý dãy.',
-    constraints: [{ name: 'n', value: '1 <= n <= 10' }],
+  const result = await service.chat({
+    variant: 'solver',
+    context: 'Cho n, hãy xử lý dãy.',
+    messages: [{ role: 'user', content: 'Giải thích bước đầu.' }],
   })
 
   assert.equal(requestUrl, 'https://api.deepseek.com/chat/completions')
   assert.equal(authorization, 'Bearer test-secret')
   assert.equal(requestBody.model, 'deepseek-chat')
-  assert.deepEqual(result.tests, [
-    {
-      id: 'T01',
-      subtask: 'Biên nhỏ',
-      purpose: 'Kiểm tra trường hợp nhỏ nhất',
-      catches: 'Xử lý biên dưới',
-      input: '1\n',
-    },
-  ])
+  assert.match(result.html, /Giải thích ngắn/)
 })
 
 test('AI debugger result anchors each issue to one exact source line', async () => {
@@ -1180,15 +1166,6 @@ test('AI routes validate inputs and return the configured service result', async
           conclusion: 'Chưa thấy lỗi rõ ràng.',
           notes: ['Cần kiểm tra thêm bằng test.'],
         }
-      },
-      async analyzeProblem() {
-        return {
-          constraints: [{ name: 'n', value: '1 <= n <= 10' }],
-          questions: [],
-        }
-      },
-      async generateTests() {
-        return { tests: [] }
       },
     },
     logger: false,

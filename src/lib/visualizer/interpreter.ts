@@ -1,4 +1,16 @@
-import type { ArrayView, CallNode, PointerTone, Step } from './algorithms'
+import type {
+  ArrayCompare,
+  ArraySwap,
+  ArrayView,
+  CallFlow,
+  CallNode,
+  PointerTone,
+  Step,
+  StepAction,
+  StepExpr,
+  StepQuestion,
+  VarDelta,
+} from './algorithms'
 
 /*
  * A small tracing interpreter for a teaching subset of C++.
@@ -794,6 +806,20 @@ class Interp {
   callStack: string[] = ['main()']
   callDone: Record<string, number> = {}
   callCounter = 0
+  callLabelIds = new Map<string, string[]>()
+  repeatedCalls = new Set<string>()
+
+  comparisons = 0
+  swaps = 0
+  writes = 0
+  callsCount = 0
+  maxStackDepth = 1
+
+  pendingSwap?: { arrName: string; swap: ArraySwap }
+  pendingCompare?: { arrName: string; compare: ArrayCompare }
+  pendingTarget?: { arrName: string; value: number; label: string }
+  pendingCallFlow?: CallFlow
+  lastTarget?: { arrName: string; value: number; label: string }
 
   prevScalars = new Map<string, string>()
   prevArrays = new Map<string, number[]>()
@@ -891,8 +917,89 @@ class Interp {
     return `[${v.data.slice(0, 6).join(', ')}${v.data.length > 6 ? ', …' : ''}]`
   }
 
+  /* ---------- condition / expression telemetry ---------- */
+  describeExprVal(e: Expr, v: Val): string {
+    if (e.k === 'index' && e.a.k === 'id') {
+      return `${this.srcOf(e)} (${this.show(v)})`
+    }
+    if (e.k === 'id') return this.show(v)
+    return this.show(v)
+  }
+
+  evalCondition(e: Expr): { ok: boolean; expr: StepExpr } {
+    const raw = this.srcOf(e)
+    const cmpOps = new Set(['<', '>', '<=', '>=', '==', '!='])
+    if (e.k === 'bin' && cmpOps.has(e.op)) {
+      const lv = this.evalExpr(e.l)
+      const rv = this.evalExpr(e.r)
+      const resVal = this.arith(e.op, lv, rv, e.line, this.isCharExpr(e.r))
+      const ok = this.truthy(resVal)
+      this.comparisons++
+      const leftStr = this.describeExprVal(e.l, lv)
+      const rightStr = this.describeExprVal(e.r, rv)
+      const evaluated = `${leftStr} ${e.op} ${rightStr}`
+
+      // Detect array comparisons for 3D visual arches / target plane
+      const lIdx = e.l.k === 'index' && e.l.a.k === 'id' ? { arr: e.l.a.name, idx: Math.trunc(toNum(this.evalExpr(e.l.i))) } : undefined
+      const rIdx = e.r.k === 'index' && e.r.a.k === 'id' ? { arr: e.r.a.name, idx: Math.trunc(toNum(this.evalExpr(e.r.i))) } : undefined
+      const sym = ok ? '✓' : '✗'
+      if (lIdx && rIdx && lIdx.arr === rIdx.arr) {
+        this.pendingCompare = {
+          arrName: lIdx.arr,
+          compare: {
+            indices: [lIdx.idx, rIdx.idx],
+            label: `${this.show(lv)} ${e.op} ${this.show(rv)} ${sym}`,
+            passed: ok,
+          },
+        }
+      } else if (lIdx && !isArr(rv) && typeof rv !== 'string') {
+        const tv = toNum(rv)
+        const tLabel = e.r.k === 'id' ? `${e.r.name} = ${this.show(rv)}` : this.show(rv)
+        this.pendingCompare = {
+          arrName: lIdx.arr,
+          compare: {
+            indices: [lIdx.idx],
+            label: `${this.show(lv)} ${e.op} ${this.show(rv)} ${sym}`,
+            passed: ok,
+          },
+        }
+        this.pendingTarget = { arrName: lIdx.arr, value: tv, label: tLabel }
+        this.lastTarget = this.pendingTarget
+      } else if (rIdx && !isArr(lv) && typeof lv !== 'string') {
+        const tv = toNum(lv)
+        const tLabel = e.l.k === 'id' ? `${e.l.name} = ${this.show(lv)}` : this.show(lv)
+        this.pendingCompare = {
+          arrName: rIdx.arr,
+          compare: {
+            indices: [rIdx.idx],
+            label: `${this.show(lv)} ${e.op} ${this.show(rv)} ${sym}`,
+            passed: ok,
+          },
+        }
+        this.pendingTarget = { arrName: rIdx.arr, value: tv, label: tLabel }
+        this.lastTarget = this.pendingTarget
+      }
+      return { ok, expr: { raw, evaluated, result: ok } }
+    }
+
+    const val = this.evalExpr(e)
+    const ok = this.truthy(val)
+    this.comparisons++
+    return { ok, expr: { raw, evaluated: this.show(val), result: ok } }
+  }
+
   /* ---------- steps ---------- */
-  snapshot(line: number, note: string): Step {
+  snapshot(
+    line: number,
+    note: string,
+    meta?: {
+      action?: StepAction
+      headline?: string
+      reason?: string
+      expr?: StepExpr
+      question?: StepQuestion
+    },
+  ): Step {
     const frame = this.frame
     const merged = new Map<string, Var>()
     if (frame !== this.globals) this.globals.scopes[0].forEach((v, k) => merged.set(k, v))
@@ -902,6 +1009,7 @@ class Interp {
     const scalars: { name: string; value: string; changed: boolean }[] = []
     const arrays: { name: string; view: ArrayView }[] = []
     const changes: string[] = []
+    const delta: VarDelta[] = []
     const nextScalars = new Map<string, string>()
     const nextArrays = new Map<string, number[]>()
     const scalarInts = new Map<string, number>()
@@ -920,11 +1028,28 @@ class Interp {
       else text = this.show(variable.v)
       vars[name] = text
       nextScalars.set(key, text)
-      const changed = this.prevScalars.get(key) !== text
+      const prevText = this.prevScalars.get(key)
+      const changed = prevText !== text
       scalars.push({ name, value: text, changed })
-      if (changed && this.prevScalars.has(key)) changes.push(`${name} = ${text}`)
+      if (changed) {
+        if (prevText !== undefined) {
+          changes.push(`${name} = ${text}`)
+          delta.push({ name, before: prevText, after: text })
+        } else {
+          delta.push({ name, after: text })
+        }
+      }
       if (typeof variable.v === 'number' && (variable.type === 'int' || variable.type === 'll')) scalarInts.set(name, variable.v)
     })
+
+    const swapNow = this.pendingSwap
+    const cmpNow = this.pendingCompare
+    const targetNow = this.pendingTarget ?? this.lastTarget
+    const callFlowNow = this.pendingCallFlow
+    this.pendingSwap = undefined
+    this.pendingCompare = undefined
+    this.pendingTarget = undefined
+    this.pendingCallFlow = undefined
 
     merged.forEach((variable, name) => {
       if (variable.type !== 'array') return
@@ -933,30 +1058,83 @@ class Interp {
       const prev = this.prevArrays.get(key)
       const shown = arr.data.slice(0, MAX_VIEW)
       const changedIdx: number[] = []
-      if (prev) shown.forEach((value, i) => prev[i] !== value && changedIdx.push(i))
-      changedIdx.forEach((i) => changes.push(`${name}[${i}] = ${arr.data[i]}`))
+      if (prev) {
+        shown.forEach((value, i) => {
+          if (prev[i] !== value) {
+            changedIdx.push(i)
+            changes.push(`${name}[${i}] = ${arr.data[i]}`)
+            delta.push({ name: `${name}[${i}]`, before: String(prev[i]), after: String(value) })
+          }
+        })
+      }
       if (!shown.length) return
       const pointers: ArrayView['pointers'] = []
       const tones: PointerTone[] = ['a', 'b', 'c']
       const candidates = this.indexNames.get(name)
-      if (candidates) {
-        candidates.forEach((idName) => {
-          const value = scalarInts.get(idName)
-          if (value !== undefined && value >= 0 && value < shown.length && pointers.length < 3) {
-            pointers.push({ name: idName, index: value, tone: tones[pointers.length % 3] })
-          }
-        })
+      const addPtr = (idName: string) => {
+        if (pointers.some((p) => p.name === idName) || pointers.length >= 4) return
+        const value = scalarInts.get(idName)
+        if (value !== undefined && value >= 0 && value < shown.length) {
+          pointers.push({ name: idName, index: value, tone: tones[pointers.length % 3] })
+        }
       }
-      arrays.push({ name: arr.data.length > MAX_VIEW ? `${name} (${MAX_VIEW}/${arr.data.length})` : name, view: { values: shown, pointers, found: changedIdx } })
+      if (candidates) candidates.forEach(addPtr)
+
+      // Infer range bracket [lo..hi] / [l..r] / [left..right] automatically
+      let range: [number, number] | undefined
+      const boundPairs: [string, string][] = [
+        ['lo', 'hi'],
+        ['l', 'r'],
+        ['left', 'right'],
+        ['low', 'high'],
+      ]
+      for (const [loKey, hiKey] of boundPairs) {
+        const loVal = scalarInts.get(loKey)
+        const hiVal = scalarInts.get(hiKey)
+        if (loVal !== undefined && hiVal !== undefined) {
+          if (loVal >= 0 && hiVal < shown.length) {
+            range = loVal <= hiVal ? [loVal, hiVal] : [1, 0]
+            addPtr(loKey)
+            addPtr(hiKey)
+          }
+          break
+        }
+      }
+
+      const view: ArrayView = {
+        values: shown,
+        pointers,
+        range,
+        found: changedIdx,
+        compare: cmpNow && cmpNow.arrName === name ? cmpNow.compare : undefined,
+        swap: swapNow && swapNow.arrName === name ? swapNow.swap : undefined,
+        targetValue: targetNow && targetNow.arrName === name ? targetNow.value : undefined,
+        targetLabel: targetNow && targetNow.arrName === name ? targetNow.label : undefined,
+      }
+      arrays.push({ name: arr.data.length > MAX_VIEW ? `${name} (${MAX_VIEW}/${arr.data.length})` : name, view })
     })
 
     this.prevScalars = new Map([...this.prevScalars, ...nextScalars])
     this.prevArrays = new Map([...this.prevArrays, ...nextArrays])
 
-    const text = note.replace('{Δ}', changes.length ? ` → ${changes.slice(0, 3).join(', ')}` : '')
+    const text = note.replace(/`/g, '').replace('{Δ}', changes.length ? ` → ${changes.slice(0, 3).join(', ')}` : '')
+    const action: StepAction = meta?.action ?? (swapNow ? 'swap' : cmpNow ? 'compare' : delta.length ? 'assign' : 'assign')
     return {
       line: line - 1,
+      action,
+      headline: meta?.headline ?? text,
       note: text,
+      reason: meta?.reason,
+      expr: meta?.expr,
+      delta: delta.length ? delta.slice(0, 5) : undefined,
+      question: meta?.question,
+      metrics: {
+        comparisons: this.comparisons,
+        swaps: this.swaps,
+        writes: this.writes,
+        calls: this.callsCount,
+        maxStackDepth: this.maxStackDepth,
+      },
       vars,
       scalars: scalars.slice(0, 10),
       arrays: arrays.slice(0, 3),
@@ -966,13 +1144,25 @@ class Interp {
         entered: [...this.callEntered],
         stack: [...this.callStack],
         done: { ...this.callDone },
+        flow: callFlowNow,
+        repeated: this.repeatedCalls.size ? [...this.repeatedCalls] : undefined,
       },
     }
   }
 
-  emit(line: number, note: string) {
+  emit(
+    line: number,
+    note: string,
+    meta?: {
+      action?: StepAction
+      headline?: string
+      reason?: string
+      expr?: StepExpr
+      question?: StepQuestion
+    },
+  ) {
     if (this.steps.length >= MAX_STEPS) throw new StepLimit()
-    this.steps.push(this.snapshot(line, note))
+    this.steps.push(this.snapshot(line, note, meta))
   }
 
   srcOf(e: Pos) {
@@ -1005,7 +1195,7 @@ class Interp {
     }
     if (this.steps.length === 0) throw new TraceError('Đoạn code không có lệnh nào để mô phỏng. Hãy thêm lệnh vào trong main().', 1)
     const last = this.steps[this.steps.length - 1]
-    this.steps.push({ ...last, note: 'Chương trình kết thúc.', line: last.line })
+    this.steps.push({ ...last, action: 'done', headline: 'Chương trình kết thúc', note: 'Chương trình kết thúc.', expr: undefined, question: undefined, delta: undefined, line: last.line })
   }
 
   /* ---------- statements ---------- */
@@ -1030,17 +1220,44 @@ class Interp {
         const e = s.e
         const isOut = this.isStreamExpr(e, 'cout') || this.isStreamExpr(e, 'cerr') || (e.k === 'call' && (e.f === 'printf' || e.f === 'puts' || e.f === 'putchar'))
         const isIn = this.isStreamExpr(e, 'cin') || (e.k === 'call' && (e.f === 'scanf' || e.f === 'getline'))
+        const isSwap = e.k === 'call' && e.f === 'swap'
         const before = this.output.length
         this.evalExpr(e)
-        if (isOut) this.emit(s.line, `In ra: ${JSON.stringify(this.output.slice(before)).slice(1, -1) || '(rỗng)'}`)
-        else if (isIn) this.emit(s.line, `Đọc dữ liệu vào: \`${this.srcOf(e)}\`{Δ}`)
-        else if (e.k === 'call' && this.funcs.has(e.f)) this.emit(s.line, `Gọi xong \`${this.srcOf(e)}\`{Δ}`)
-        else this.emit(s.line, `Thực hiện \`${this.srcOf(e)}\`{Δ}`)
+        if (isOut) {
+          const printed = JSON.stringify(this.output.slice(before)).slice(1, -1) || '(rỗng)'
+          this.emit(s.line, `In ra: ${printed}`, { action: 'output', headline: `In kết quả: ${printed}` })
+        } else if (isIn) {
+          this.emit(s.line, `Đọc dữ liệu vào: \`${this.srcOf(e)}\`{Δ}`, { action: 'init', headline: `Đọc input: ${this.srcOf(e)}` })
+        } else if (isSwap) {
+          this.emit(s.line, `Hoán đổi \`${this.srcOf(e)}\`{Δ}`, { action: 'swap', headline: `Hoán đổi ${this.srcOf(e)}` })
+        } else if (e.k === 'call' && this.funcs.has(e.f)) {
+          this.emit(s.line, `Gọi xong \`${this.srcOf(e)}\`{Δ}`, { action: 'return', headline: `Hoàn tất gọi ${this.srcOf(e)}` })
+        } else {
+          this.emit(s.line, `Thực hiện \`${this.srcOf(e)}\`{Δ}`, { action: 'assign', headline: `Thực hiện ${this.srcOf(e)}` })
+        }
         return
       }
       case 'if': {
-        const result = this.truthy(this.evalExpr(s.c))
-        this.emit(s.line, `Kiểm tra \`${this.srcOf(s.c)}\`: ${result ? 'ĐÚNG, vào nhánh if' : s.f ? 'SAI, chuyển sang nhánh else' : 'SAI, bỏ qua khối if'}.`)
+        const { ok: result, expr } = this.evalCondition(s.c)
+        const question: StepQuestion = {
+          prompt: `Điều kiện (${expr.raw}) với giá trị (${expr.evaluated}) sẽ đi nhánh nào?`,
+          options: [
+            'ĐÚNG — đi vào thân if',
+            s.f ? 'SAI — chuyển sang nhánh else' : 'SAI — bỏ qua khối if',
+          ],
+          correctIndex: result ? 0 : 1,
+          explanation: `Biểu thức ${expr.evaluated} cho kết quả ${result ? 'ĐÚNG' : 'SAI'}.`,
+        }
+        this.emit(
+          s.line,
+          `Kiểm tra \`${expr.raw}\` (${expr.evaluated}): ${result ? 'ĐÚNG, vào nhánh if' : s.f ? 'SAI, chuyển sang nhánh else' : 'SAI, bỏ qua khối if'}.`,
+          {
+            action: this.pendingCompare ? 'compare' : 'branch',
+            headline: `Kiểm tra ${expr.raw} → ${result ? 'ĐÚNG' : 'SAI'}`,
+            expr,
+            question,
+          },
+        )
         if (result) this.exec(s.t)
         else if (s.f) this.exec(s.f)
         return
@@ -1048,8 +1265,16 @@ class Interp {
       case 'while': {
         for (;;) {
           this.tick(s.line)
-          const result = this.truthy(this.evalExpr(s.c))
-          this.emit(s.line, `Kiểm tra \`${this.srcOf(s.c)}\`: ${result ? 'ĐÚNG, chạy thân vòng lặp' : 'SAI, thoát vòng lặp'}.`)
+          const { ok: result, expr } = this.evalCondition(s.c)
+          this.emit(
+            s.line,
+            `Kiểm tra \`${expr.raw}\` (${expr.evaluated}): ${result ? 'ĐÚNG, chạy thân vòng lặp' : 'SAI, thoát vòng lặp'}.`,
+            {
+              action: 'branch',
+              headline: `Vòng while (${expr.raw}) → ${result ? 'Tiếp tục' : 'Thoát'}`,
+              expr,
+            },
+          )
           if (!result) break
           try {
             this.exec(s.body)
@@ -1069,8 +1294,16 @@ class Interp {
             if (error instanceof BreakSignal) break
             if (!(error instanceof ContinueSignal)) throw error
           }
-          const result = this.truthy(this.evalExpr(s.c))
-          this.emit(s.line, `Kiểm tra \`${this.srcOf(s.c)}\`: ${result ? 'ĐÚNG, lặp tiếp' : 'SAI, thoát vòng lặp'}.`)
+          const { ok: result, expr } = this.evalCondition(s.c)
+          this.emit(
+            s.line,
+            `Kiểm tra \`${expr.raw}\` (${expr.evaluated}): ${result ? 'ĐÚNG, lặp tiếp' : 'SAI, thoát vòng lặp'}.`,
+            {
+              action: 'branch',
+              headline: `do-while (${expr.raw}) → ${result ? 'Lặp tiếp' : 'Thoát'}`,
+              expr,
+            },
+          )
           if (!result) break
         }
         return
@@ -1083,9 +1316,19 @@ class Interp {
           }
           for (;;) {
             this.tick(s.line)
-            const result = s.c ? this.truthy(this.evalExpr(s.c)) : true
-            if (s.c) this.emit(s.line, `Kiểm tra \`${this.srcOf(s.c)}\`: ${result ? 'ĐÚNG, chạy thân vòng lặp' : 'SAI, thoát vòng lặp'}.`)
-            if (!result) break
+            if (s.c) {
+              const { ok: result, expr } = this.evalCondition(s.c)
+              this.emit(
+                s.line,
+                `Kiểm tra \`${expr.raw}\` (${expr.evaluated}): ${result ? 'ĐÚNG, chạy thân vòng lặp' : 'SAI, thoát vòng lặp'}.`,
+                {
+                  action: 'branch',
+                  headline: `Vòng for (${expr.raw}) → ${result ? 'Tiếp tục' : 'Thoát'}`,
+                  expr,
+                },
+              )
+              if (!result) break
+            }
             try {
               this.exec(s.body)
             } catch (error) {
@@ -1094,7 +1337,10 @@ class Interp {
             }
             if (s.u) {
               this.evalExpr(s.u)
-              this.emit(s.line, `Cập nhật \`${this.srcOf(s.u)}\`{Δ}`)
+              this.emit(s.line, `Cập nhật \`${this.srcOf(s.u)}\`{Δ}`, {
+                action: 'assign',
+                headline: `Cập nhật biến lặp: ${this.srcOf(s.u)}`,
+              })
             }
           }
         } finally {
@@ -1173,7 +1419,19 @@ class Interp {
         const value = s.e ? this.evalExpr(s.e) : undefined
         const num = value === undefined || isArr(value) || typeof value === 'string' ? undefined : toNum(value)
         if (num !== undefined && this.frame.callId !== 'r') this.callDone[this.frame.callId] = num
-        this.emit(s.line, value === undefined ? 'Kết thúc hàm (return).' : `Trả về ${this.show(value)}.`)
+        const parentFrame = this.frames.length >= 2 ? this.frames[this.frames.length - 2] : undefined
+        if (parentFrame && this.frame.callId !== 'r') {
+          this.pendingCallFlow = {
+            from: this.frame.callId,
+            to: parentFrame.callId,
+            kind: 'return',
+            label: value === undefined ? 'return' : `= ${this.show(value)}`,
+          }
+        }
+        this.emit(s.line, value === undefined ? 'Kết thúc hàm (return).' : `Trả về ${this.show(value)}.`, {
+          action: 'return',
+          headline: value === undefined ? 'Kết thúc hàm (return)' : `Trả về ${this.show(value)}`,
+        })
         throw new ReturnSignal(value)
       }
       case 'break':
@@ -1397,6 +1655,7 @@ class Interp {
         return
       }
       v.v = this.coerce(v.type, value, target.line)
+      this.writes++
       return
     }
     if (target.k === 'index') {
@@ -1413,6 +1672,7 @@ class Interp {
       }
       const { arr, idx } = this.indexTarget(target)
       arr.data[idx] = this.elemIn(arr, value)
+      this.writes++
       return
     }
     throw new TraceError('Vế trái của phép gán không hợp lệ.', target.line)
@@ -1964,6 +2224,21 @@ class Interp {
         const b = this.evalExpr(e.args[1])
         this.store(e.args[0], b)
         this.store(e.args[1], a)
+        this.swaps++
+        if (
+          e.args[0].k === 'index' &&
+          e.args[0].a.k === 'id' &&
+          e.args[1].k === 'index' &&
+          e.args[1].a.k === 'id' &&
+          e.args[0].a.name === e.args[1].a.name
+        ) {
+          const i1 = Math.trunc(toNum(this.evalExpr(e.args[0].i)))
+          const i2 = Math.trunc(toNum(this.evalExpr(e.args[1].i)))
+          this.pendingSwap = {
+            arrName: e.args[0].a.name,
+            swap: { from: i1, to: i2, label: `${this.show(a)} ↔ ${this.show(b)}` },
+          }
+        }
         return 0
       }
       case 'sort':
@@ -2187,13 +2462,33 @@ class Interp {
     const id = `c${++this.callCounter}`
     const parent = this.frame.callId
     const label = `${fn.name}(${display.join(', ')})`
+    const prevIds = this.callLabelIds.get(label) ?? []
+    const isDuplicate = prevIds.length > 0
+    prevIds.push(id)
+    this.callLabelIds.set(label, prevIds)
+    if (isDuplicate) prevIds.forEach((pid) => this.repeatedCalls.add(pid))
     this.callNodes.push({ id, label, parent })
     this.callEntered.push(id)
     this.callStack.push(label)
+    this.callsCount++
+    if (this.callStack.length > this.maxStackDepth) this.maxStackDepth = this.callStack.length
     this.frames.push({ scopes: [scope], callId: id, name: fn.name })
+    this.pendingCallFlow = { from: parent, to: id, kind: 'call', label }
     let result: Val | undefined
     try {
-      this.emit(fn.line, `Gọi ${label}. Lời gọi này được đẩy vào ngăn xếp.`)
+      this.emit(
+        fn.line,
+        isDuplicate
+          ? `Gọi lại ${label} (lần ${prevIds.length}) — bài toán con bị tính lặp!`
+          : `Gọi ${label}. Lời gọi này được đẩy vào ngăn xếp.`,
+        {
+          action: 'call',
+          headline: isDuplicate ? `Gọi lặp ${label}` : `Gọi ${label}`,
+          reason: isDuplicate
+            ? 'Bài toán con này đã từng được gọi trước đó; dùng mảng nhớ (memoization) sẽ tránh tính lặp.'
+            : undefined,
+        },
+      )
       try {
         this.exec(fn.body)
       } catch (error) {
@@ -2272,22 +2567,124 @@ export function traceProgram(source: string, input = ''): TraceResult {
   return { steps: interp.steps, callNodes, error }
 }
 
-export const sampleCode = `#include <iostream>
+export type CodeSnippet = {
+  id: string
+  title: string
+  problem?: string
+  code: string
+  input?: string
+}
+
+export const codeSnippets: CodeSnippet[] = [
+  {
+    id: 'bsearch',
+    title: 'Tìm kiếm nhị phân',
+    problem: 'Cho mảng tăng dần a[1..n] và số x. Tìm vị trí của x trong mảng bằng cách chia đôi đoạn tìm kiếm.',
+    code: `#include <iostream>
 using namespace std;
 
 int main() {
-    int a[8] = {2, 5, 8, 12, 16, 23, 38, 56};
+    int n = 8;
+    int a[9] = {0, 2, 5, 8, 12, 16, 23, 38, 56}; // chỉ số 1..n
     int x = 23;
-    int lo = 0, hi = 7;
-    while (lo <= hi) {
-        int mid = (lo + hi) / 2;
+    int l = 1, r = n;
+    while (l <= r) {
+        int mid = (l + r) / 2;
         if (a[mid] == x) {
             cout << "Tim thay o vi tri " << mid;
             break;
         }
-        if (a[mid] < x) lo = mid + 1;
-        else hi = mid - 1;
+        if (a[mid] < x) l = mid + 1;
+        else r = mid - 1;
     }
     return 0;
 }
-`
+`,
+  },
+  {
+    id: 'bubble',
+    title: 'Bubble Sort (swap 3D)',
+    problem: 'Cho mảng a[1..n] gồm 6 số nguyên. Sắp xếp mảng tăng dần bằng thuật toán nổi bọt và in ra kết quả.',
+    code: `#include <iostream>
+#include <algorithm>
+using namespace std;
+
+int main() {
+    int n = 6;
+    int a[7] = {0, 29, 10, 14, 37, 13, 6}; // chỉ số 1..n
+    for (int i = 1; i <= n - 1; i++) {
+        for (int j = 1; j <= n - i; j++) {
+            if (a[j] > a[j + 1]) {
+                swap(a[j], a[j + 1]);
+            }
+        }
+    }
+    for (int i = 1; i <= n; i++) cout << a[i] << " ";
+    return 0;
+}
+`,
+  },
+  {
+    id: 'kadane',
+    title: 'Kadane (Đoạn con max)',
+    problem: 'Cho dãy 8 số nguyên gồm cả số âm và dương. Tìm tổng lớn nhất của một đoạn con liên tiếp khác rỗng.',
+    code: `#include <iostream>
+using namespace std;
+
+int main() {
+    int n = 8;
+    int a[9] = {0, -2, 5, -3, 7, -4, 6, -5, 2}; // chỉ số 1..n
+    int cur = a[1], best = a[1];
+    for (int i = 2; i <= n; i++) {
+        if (cur + a[i] > a[i]) cur = cur + a[i];
+        else cur = a[i];
+        if (cur > best) best = cur;
+    }
+    cout << "Tong lon nhat = " << best;
+    return 0;
+}
+`,
+  },
+  {
+    id: 'prefix-dp',
+    title: 'Mảng cộng dồn (Prefix)',
+    problem: 'Dựng mảng cộng dồn pre[1..n] cho dãy a[1..n] rồi tính nhanh tổng đoạn [l..r] trong O(1).',
+    code: `#include <iostream>
+using namespace std;
+
+int main() {
+    int n = 6;
+    int a[7] = {0, 3, 1, 4, 2, 5, 2}; // chỉ số 1..n
+    int pre[7] = {0};
+    for (int i = 1; i <= n; i++) {
+        pre[i] = pre[i - 1] + a[i];
+    }
+    int l = 2, r = 5;
+    int ans = pre[r] - pre[l - 1];
+    cout << "Tong [" << l << ".." << r << "] = " << ans;
+    return 0;
+}
+`,
+  },
+  {
+    id: 'fib-rec',
+    title: 'Đệ quy Fibonacci',
+    problem: 'Tính số Fibonacci thứ 4 bằng hàm đệ quy trực tiếp fib(n) = fib(n-1) + fib(n-2) và quan sát cây gọi hàm 3D.',
+    code: `#include <iostream>
+using namespace std;
+
+int fib(int n) {
+    if (n <= 1) return n;
+    return fib(n - 1) + fib(n - 2);
+}
+
+int main() {
+    int kq = fib(4);
+    cout << "fib(4) = " << kq;
+    return 0;
+}
+`,
+  },
+]
+
+export const sampleCode = codeSnippets[0].code

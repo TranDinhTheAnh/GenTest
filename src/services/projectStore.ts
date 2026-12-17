@@ -4,6 +4,7 @@ import type {
   UpdateProjectInput,
 } from '../../test-generator/shared/src/project'
 import { authService } from './authService'
+import { notifyWorkspaceUpdated } from './activityStore'
 
 function storageKey(userId: string) {
   return `testgen-projects-${userId}`
@@ -81,5 +82,6 @@ export const projectStore = {
     const user = authService.getSession()
     if (!user) throw new Error('Bạn cần đăng nhập để lưu dự án.')
     localStorage.setItem(storageKey(user.id), JSON.stringify(projects))
+    notifyWorkspaceUpdated()
   },
 }

@@ -24,14 +24,14 @@
 .project-card:focus-within {
   --app-text-primary: var(--app-feature-text);
   --app-text-secondary: var(--app-feature-muted);
-  --app-border: var(--app-feature-border);
+  --app-border: var(--app-accent-border);
   --app-surface: var(--app-feature-surface);
   --app-surface-raised: var(--app-feature-raised);
   --app-link: var(--app-feature-link);
   --app-success: var(--app-feature-success);
   --app-warning: var(--app-feature-warning);
   --app-error: var(--app-feature-error);
-  border-color: var(--app-feature-border);
+  border-color: var(--app-accent-border);
   background: var(--app-feature-surface);
 }
 

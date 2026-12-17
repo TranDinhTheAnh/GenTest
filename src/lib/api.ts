@@ -7,6 +7,7 @@ import type {
   UpdateProjectInput,
 } from '../../test-generator/shared/src/project'
 import type { CodeLanguage } from './codeFile'
+import { activityStore } from '../services/activityStore'
 import { projectStore } from '../services/projectStore'
 import type {
   SolverInput,
@@ -100,14 +101,6 @@ export type AIChatMessage = {
 export type AIChatReply = {
   html: string
   previewId: string
-}
-
-export type GeneratedTest = {
-  id: string
-  subtask: string
-  purpose: string
-  catches: string
-  input: string
 }
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '')
@@ -286,6 +279,15 @@ const savedSolverSolutions: {
 const wait = (duration: number) =>
   new Promise<void>((resolve) => window.setTimeout(resolve, duration))
 
+function summarizeStatement(statement: string, fallback: string): string {
+  const firstLine = statement
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^#+\s*/, '').trim())
+    .find(Boolean)
+  if (!firstLine) return fallback
+  return firstLine.length > 64 ? `${firstLine.slice(0, 61)}…` : firstLine
+}
+
 export const api = {
   async synthesizeTTS(text: string): Promise<Blob> {
     const cleanText = text.trim()
@@ -322,7 +324,15 @@ export const api = {
   },
 
   async createProject(input: CreateProjectInput): Promise<Project> {
-    return projectStore.create(input)
+    const project = projectStore.create(input)
+    activityStore.record({
+      tool: 'projects',
+      kind: 'created',
+      title: 'Tạo dự án mới',
+      detail: project.name,
+      projectName: project.name,
+    })
+    return project
   },
 
   async updateProject(
@@ -333,15 +343,19 @@ export const api = {
   },
 
   async duplicateProject(id: string): Promise<Project> {
-    return projectStore.duplicate(id)
+    const duplicate = projectStore.duplicate(id)
+    activityStore.record({
+      tool: 'projects',
+      kind: 'created',
+      title: 'Nhân bản dự án',
+      detail: duplicate.name,
+      projectName: duplicate.name,
+    })
+    return duplicate
   },
 
   async deleteProject(id: string): Promise<void> {
     projectStore.delete(id)
-  },
-
-  async retryProject(_id: string): Promise<Project> {
-    throw new Error('Tác vụ sinh lại test chưa được triển khai ở backend.')
   },
 
   async exportProject(id: string): Promise<Blob> {
@@ -379,7 +393,27 @@ export const api = {
     signal: AbortSignal,
   ): Promise<DebuggerAnalysis> {
     if (!input.code.trim()) throw new Error('Hãy nhập code trước khi tìm lỗi.')
-    return postAI('/api/v1/ai/debugger/analyze', input, signal)
+    const result = await postAI<DebuggerAnalysis>(
+      '/api/v1/ai/debugger/analyze',
+      input,
+      signal,
+    )
+    if (result.kind === 'findings') {
+      activityStore.record({
+        tool: 'review',
+        kind: result.issues.length > 0 ? 'issue' : 'completed',
+        title: 'Phân tích lỗi mã nguồn',
+        detail: `${result.issues.length} lỗi phát hiện · ${input.language.toUpperCase()}`,
+      })
+    } else if (result.kind === 'no-clear-findings') {
+      activityStore.record({
+        tool: 'review',
+        kind: 'completed',
+        title: 'Rà soát mã nguồn',
+        detail: `Chưa thấy lỗi rõ ràng · ${input.language.toUpperCase()}`,
+      })
+    }
+    return result
   },
 
   async chatWithAI(input: {
@@ -413,20 +447,6 @@ export const api = {
     }
   },
 
-  async analyzeProblem(statement: string): Promise<{
-    constraints: { name: string; value: string }[]
-    questions: string[]
-  }> {
-    return postAI('/api/v1/ai/problem/analyze', { statement })
-  },
-
-  async generateTests(input: {
-    statement: string
-    constraints: { name: string; value: string }[]
-  }): Promise<{ tests: GeneratedTest[] }> {
-    return postAI('/api/v1/ai/tests/generate', input)
-  },
-
   async solveProblem(
     input: SolverInput,
     signal: AbortSignal,
@@ -439,26 +459,38 @@ export const api = {
     if (statement.length > 12000) {
       throw new Error('Đề bài quá dài. Hãy rút gọn còn tối đa 12.000 ký tự.')
     }
+    let response: SolverResponse
     if (!attachment) {
-      return postAI('/api/v1/ai/solver/solve', { ...input, statement }, signal)
+      response = await postAI('/api/v1/ai/solver/solve', { ...input, statement }, signal)
+    } else {
+      if (attachment.size > 8 * 1024 * 1024) {
+        throw new Error('Tệp đính kèm vượt quá giới hạn 8 MB.')
+      }
+      const body = new FormData()
+      body.append('statement', statement)
+      body.append('language', input.language)
+      body.append('timeLimit', String(input.timeLimit))
+      body.append('memoryLimit', String(input.memoryLimit))
+      if (input.clarifications?.length) {
+        body.append('clarifications', JSON.stringify(input.clarifications))
+      }
+      body.append('attachment', attachment, attachment.name)
+      response = await postAI(
+        '/api/v1/ai/solver/solve-with-attachment',
+        body,
+        signal,
+      )
     }
-    if (attachment.size > 8 * 1024 * 1024) {
-      throw new Error('Tệp đính kèm vượt quá giới hạn 8 MB.')
-    }
-    const body = new FormData()
-    body.append('statement', statement)
-    body.append('language', input.language)
-    body.append('timeLimit', String(input.timeLimit))
-    body.append('memoryLimit', String(input.memoryLimit))
-    if (input.clarifications?.length) {
-      body.append('clarifications', JSON.stringify(input.clarifications))
-    }
-    body.append('attachment', attachment, attachment.name)
-    return postAI(
-      '/api/v1/ai/solver/solve-with-attachment',
-      body,
-      signal,
-    )
+    activityStore.record({
+      tool: 'solver',
+      kind: 'completed',
+      title: 'Giải bài toán bằng AI',
+      detail: summarizeStatement(
+        statement,
+        attachment?.name ?? 'Bài toán mới',
+      ),
+    })
+    return response
   },
 
   async generateSolverVideoScenes(
@@ -472,7 +504,18 @@ export const api = {
     input: SolverExplainerInput,
     signal: AbortSignal,
   ): Promise<{ previewId: string }> {
-    return postAI('/api/v1/ai/solver/explainer', input, signal)
+    const result = await postAI<{ previewId: string }>(
+      '/api/v1/ai/solver/explainer',
+      input,
+      signal,
+    )
+    activityStore.record({
+      tool: 'solver',
+      kind: 'completed',
+      title: 'Tạo giải thích trực quan HTML',
+      detail: summarizeStatement(input.problemStatement, 'Bài toán hiện tại'),
+    })
+    return result
   },
 
   async saveSolverSolution(input: {
@@ -490,6 +533,13 @@ export const api = {
       code: input.code,
     }
     savedSolverSolutions.push(saved)
+    activityStore.record({
+      tool: 'projects',
+      kind: 'completed',
+      title: 'Lưu lời giải vào dự án',
+      detail: project.name,
+      projectName: project.name,
+    })
     return { id: saved.id, projectName: project.name }
   },
 }

@@ -13,12 +13,12 @@
 }
 
 .solver-pdf-dialog::backdrop {
-  background: #101110;
+  background: var(--app-canvas);
 }
 
 .solver-pdf-preview {
   min-height: 100%;
-  background: #e8e7e1;
+  background: var(--app-canvas);
 }
 
 .solver-pdf-toolbar {
@@ -32,7 +32,7 @@
   gap: 20px;
   padding: 12px clamp(16px, 4vw, 48px);
   border-bottom: 1px solid var(--app-border);
-  background: #171817;
+  background: var(--app-sidebar);
 }
 
 .solver-pdf-toolbar__heading h2 {
@@ -63,7 +63,7 @@
   border: 1px solid var(--app-border);
   border-radius: var(--radius-md);
   color: var(--app-text-primary);
-  background: #222321;
+  background: var(--app-surface-raised);
   cursor: pointer;
   font: inherit;
   font-size: 0.875rem;
@@ -71,9 +71,9 @@
 }
 
 .solver-pdf-toolbar__actions .solver-pdf-print {
-  border-color: #e8e7e1;
-  color: #1a1b19;
-  background: #e8e7e1;
+  border-color: var(--app-action);
+  color: var(--app-action-text);
+  background: var(--app-action);
 }
 
 .solver-pdf-toolbar__actions button:hover:not(:disabled) {
@@ -81,7 +81,8 @@
 }
 
 .solver-pdf-toolbar__actions .solver-pdf-print:hover:not(:disabled) {
-  background: #d6d5ce;
+  border-color: var(--app-action-hover);
+  background: var(--app-action-hover);
 }
 
 .solver-pdf-toolbar__actions button:disabled {
@@ -392,9 +393,9 @@
   margin: 0;
   padding: 13px 10px 13px 0;
   overflow: visible;
-  border: 1px solid #d7d6cf;
-  background: #faf9f5;
-  color: #252621;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #0f172a;
   font-size: 14px;
   line-height: 1.55;
   tab-size: 4;
@@ -415,7 +416,7 @@
 
 .solver-pdf-code__line-number {
   padding-right: 0.8em;
-  color: #6e7069;
+  color: #64748b;
   text-align: right;
   user-select: none;
 }
@@ -427,34 +428,34 @@
 }
 
 .solver-pdf-code__token--comment {
-  color: #6e7069;
+  color: #64748b;
   font-style: italic;
 }
 
 .solver-pdf-code__token--keyword {
-  color: #665d48;
+  color: #1d4ed8;
   font-weight: 600;
 }
 
 .solver-pdf-code__token--string {
-  color: #286b4b;
+  color: #047857;
 }
 
 .solver-pdf-code__token--number {
-  color: #825913;
+  color: #b45309;
 }
 
 .solver-pdf-code__token--type {
-  color: #405548;
+  color: #0369a1;
 }
 
 .solver-pdf-code__token--identifier {
-  color: #252621;
+  color: #0f172a;
 }
 
 .solver-pdf-code__token--operator,
 .solver-pdf-code__token--delimiter {
-  color: #252621;
+  color: #0f172a;
 }
 
 @media (max-width: 700px) {

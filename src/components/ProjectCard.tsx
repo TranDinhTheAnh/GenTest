@@ -6,38 +6,40 @@ import {
   Copy,
   Download,
   Trash2,
-  RotateCcw,
 } from 'lucide-react'
-import type { Project } from '../lib/api'
+import type { Project, ProjectDifficulty } from '../lib/api'
 import './ProjectCard.css'
 
 const statusDetails = {
   draft: { label: 'Nháp', className: 'draft' },
-  running: { label: 'Đang sinh', className: 'running' },
+  running: { label: 'Đang xử lý', className: 'running' },
   verified: { label: 'Đã kiểm chứng', className: 'verified' },
   error: { label: 'Lỗi', className: 'error' },
 } as const
 
+const difficultyLabels: Record<ProjectDifficulty, string> = {
+  easy: 'Dễ',
+  medium: 'Trung bình',
+  hard: 'Khó',
+  'very-hard': 'Rất khó',
+}
+
 type ProjectCardProps = {
   project: Project
   layout: 'grid' | 'list'
-  retrying: boolean
   onOpen: () => void
   onDuplicate: () => void
   onExport: () => void
   onDelete: () => void
-  onRetry: () => void
 }
 
 export function ProjectCard({
   project,
   layout,
-  retrying,
   onOpen,
   onDuplicate,
   onExport,
   onDelete,
-  onRetry,
 }: ProjectCardProps) {
   const [menuOpen, setMenuOpen] = useState(false)
   const cardRef = useRef<HTMLElement>(null)
@@ -131,7 +133,7 @@ export function ProjectCard({
       </div>
 
       <div className="project-card__metadata">
-        {project.subtaskCount} subtask · {project.testCount} test
+        Độ khó: {difficultyLabels[project.difficulty]}
       </div>
 
       <div className="project-card__footer">
@@ -165,18 +167,6 @@ export function ProjectCard({
               <ExternalLink size={16} aria-hidden="true" />
               Mở
             </button>
-            {project.status === 'error' && (
-              <button
-                type="button"
-                role="menuitem"
-                disabled={retrying}
-                aria-label={`Thử lại ${project.name}`}
-                onClick={() => runMenuAction(onRetry)}
-              >
-                <RotateCcw size={16} aria-hidden="true" />
-                {retrying ? 'Đang thử…' : 'Thử lại'}
-              </button>
-            )}
             <button
               type="button"
               role="menuitem"

@@ -58,8 +58,8 @@ export default function AuthPage({
           </h1>
           <p>
             {mode === 'login'
-              ? 'Tiếp tục không gian làm việc và các dự án test.'
-              : 'Lưu dự án và bộ test trong không gian cá nhân.'}
+              ? 'Tiếp tục không gian làm việc và các dự án của bạn.'
+              : 'Lưu dự án và lời giải trong không gian cá nhân.'}
           </p>
         </div>
 

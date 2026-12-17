@@ -220,35 +220,6 @@ const debuggerSchema = {
   },
 } as const
 
-const problemSchema = {
-  type: 'object',
-  required: ['statement'],
-  additionalProperties: false,
-  properties: { statement: { type: 'string', minLength: 1, maxLength: 20000 } },
-} as const
-
-const generateTestsSchema = {
-  type: 'object',
-  required: ['statement', 'constraints'],
-  additionalProperties: false,
-  properties: {
-    statement: { type: 'string', minLength: 1, maxLength: 20000 },
-    constraints: {
-      type: 'array',
-      maxItems: 30,
-      items: {
-        type: 'object',
-        required: ['name', 'value'],
-        additionalProperties: false,
-        properties: {
-          name: { type: 'string', maxLength: 120 },
-          value: { type: 'string', maxLength: 500 },
-        },
-      },
-    },
-  },
-} as const
-
 function invalidUpload(message: string): AIServiceError {
   return new AIServiceError(message, 'AI_INVALID_ATTACHMENT', 400)
 }
@@ -582,17 +553,5 @@ export async function registerAIRoutes(app: FastifyInstance, service: AIService)
     '/api/v1/ai/debugger/analyze',
     { schema: { body: debuggerSchema } },
     async (request) => ({ data: await service.analyzeDebugger(request.body) }),
-  )
-
-  app.post<{ Body: Parameters<AIService['analyzeProblem']>[0] }>(
-    '/api/v1/ai/problem/analyze',
-    { schema: { body: problemSchema } },
-    async (request) => ({ data: await service.analyzeProblem(request.body) }),
-  )
-
-  app.post<{ Body: Parameters<AIService['generateTests']>[0] }>(
-    '/api/v1/ai/tests/generate',
-    { schema: { body: generateTestsSchema } },
-    async (request) => ({ data: await service.generateTests(request.body) }),
   )
 }

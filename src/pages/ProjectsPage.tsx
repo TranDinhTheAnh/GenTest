@@ -45,7 +45,7 @@ const difficultyRank: Record<ProjectDifficulty, number> = {
 const statusTabs: { id: StatusFilter; label: string }[] = [
   { id: 'all', label: 'Tất cả' },
   { id: 'draft', label: 'Nháp' },
-  { id: 'running', label: 'Đang sinh' },
+  { id: 'running', label: 'Đang xử lý' },
   { id: 'verified', label: 'Đã kiểm chứng' },
   { id: 'error', label: 'Lỗi' },
 ]
@@ -81,6 +81,8 @@ function isStatusFilter(value: string): value is StatusFilter {
 type ProjectsPageProps = {
   onOpenProject: (project: Project) => void
   onProjectCountChange: (count: number) => void
+  autoOpenCreate?: boolean
+  onAutoOpenCreateHandled?: () => void
   pendingSolution?: {
     projectName: string
     statement: string
@@ -93,6 +95,8 @@ type ProjectsPageProps = {
 function ProjectsPage({
   onOpenProject,
   onProjectCountChange,
+  autoOpenCreate,
+  onAutoOpenCreateHandled,
   pendingSolution,
   onPendingSolutionSaved,
 }: ProjectsPageProps) {
@@ -107,7 +111,7 @@ function ProjectsPage({
   const [projectView, setProjectView] = useState<ProjectView>('list')
   const [visibleCount, setVisibleCount] = useState(pageSize)
   const [dialogMode, setDialogMode] = useState<DialogMode>(() =>
-    pendingSolution ? 'create' : null,
+    pendingSolution || autoOpenCreate ? 'create' : null,
   )
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null)
   const [formError, setFormError] = useState('')
@@ -115,7 +119,6 @@ function ProjectsPage({
   const [notice, setNotice] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [pendingSaveProjectId, setPendingSaveProjectId] = useState('')
-  const [retryingIds, setRetryingIds] = useState<Set<string>>(() => new Set())
   const [newName, setNewName] = useState(() => pendingSolution?.projectName ?? '')
   const [newTags, setNewTags] = useState('')
   const searchRef = useRef<HTMLInputElement>(null)
@@ -143,6 +146,11 @@ function ProjectsPage({
       active = false
     }
   }, [retryLoadCount])
+
+  useEffect(() => {
+    if (!autoOpenCreate) return
+    onAutoOpenCreateHandled?.()
+  }, [autoOpenCreate, onAutoOpenCreateHandled])
 
   useEffect(() => {
     if (loadState === 'ready') onProjectCountChange(projects.length)
@@ -352,26 +360,6 @@ function ProjectsPage({
     }
   }
 
-  const retryProject = async (project: Project) => {
-    setActionError('')
-    setRetryingIds((current) => new Set(current).add(project.id))
-    try {
-      const retriedProject = await api.retryProject(project.id)
-      setProjects((current) =>
-        current.map((item) => (item.id === retriedProject.id ? retriedProject : item)),
-      )
-      setNotice(`Đã bắt đầu sinh lại “${project.name}”.`)
-    } catch (error: unknown) {
-      setActionError(getErrorMessage(error))
-    } finally {
-      setRetryingIds((current) => {
-        const next = new Set(current)
-        next.delete(project.id)
-        return next
-      })
-    }
-  }
-
   const clearFilters = () => {
     setQuery('')
     setDebouncedQuery('')
@@ -553,7 +541,7 @@ function ProjectsPage({
           <div className="projects-empty">
             <FolderOpen size={30} aria-hidden="true" />
             <h2>Chưa có dự án nào</h2>
-            <p>Tạo dự án đầu tiên để bắt đầu chuẩn bị bộ test cho đề bài.</p>
+            <p>Tạo dự án đầu tiên để lưu đề bài và lời giải của bạn.</p>
             <button type="button" onClick={openCreateDialog}>
               <Plus size={17} aria-hidden="true" />
               Tạo dự án đầu tiên
@@ -587,12 +575,10 @@ function ProjectsPage({
                     ...project,
                     updatedAt: formatRelativeTime(project.updatedAt),
                   }}
-                  retrying={retryingIds.has(project.id)}
                   onOpen={() => onOpenProject(project)}
                   onDuplicate={() => void duplicateProject(project)}
                   onExport={() => void exportProject(project)}
                   onDelete={() => openDeleteDialog(project)}
-                  onRetry={() => void retryProject(project)}
                 />
               ))}
             </div>
@@ -687,7 +673,7 @@ function ProjectsPage({
             <div className="projects-dialog__heading">
               <h2 id="projects-dialog-title">Xóa dự án?</h2>
               <p>
-                Dự án <strong>“{deleteTarget.name}”</strong> cùng dữ liệu và bộ test
+                Dự án <strong>“{deleteTarget.name}”</strong> cùng toàn bộ dữ liệu
                 liên quan sẽ bị xóa khỏi danh sách này. Thao tác không thể hoàn tác.
               </p>
             </div>

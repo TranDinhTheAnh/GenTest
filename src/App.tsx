@@ -1,18 +1,14 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
-  AlertCircle,
   Bell,
   BookOpen,
   Camera,
   CheckCircle2,
   ChevronDown,
   Code2,
-  FileCode2,
-  FlaskConical,
   Box,
   FolderKanban,
-  Gauge,
   KeyRound,
   Laptop,
   LayoutDashboard,
@@ -31,17 +27,19 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import AuthPage from './AuthPage'
+import OverviewHub from './OverviewHub'
 import { authService, type AuthUser } from './services/authService'
 import {
+  activityStore,
+  WORKSPACE_UPDATED_EVENT,
+  type LocalActivity,
+} from './services/activityStore'
+import {
   dashboardService,
-  type DashboardActivity,
   type DashboardOverview,
-  type DashboardRange,
-  type ProjectStatus,
-  type ProjectSummary,
 } from './services/dashboardService'
-import type { CodeLanguage } from './lib/codeFile'
-import type { SolverLanguage } from './lib/api'
+import { projectStore } from './services/projectStore'
+import type { Project, SolverLanguage } from './lib/api'
 import './App.css'
 
 type Theme = 'dark' | 'light'
@@ -56,7 +54,6 @@ type Page =
   | 'projects'
   | 'solver'
   | 'review'
-  | 'generator'
   | 'visualizer'
   | 'settings'
 type LoadState =
@@ -71,42 +68,10 @@ const dateFormat = new Intl.DateTimeFormat('vi-VN', {
   month: 'long',
 })
 
-const DashboardCharts = lazy(() => import('./DashboardCharts'))
 const ProjectsPage = lazy(() => import('./pages/ProjectsPage'))
 const SolverPage = lazy(() => import('./SolverPage'))
 const DebuggerPage = lazy(() => import('./DebuggerPage'))
-const TestGeneratorPage = lazy(() => import('./TestGeneratorPage'))
 const VisualizerPage = lazy(() => import('./pages/VisualizerPage'))
-
-const projectStatus: Record<
-  ProjectStatus,
-  { label: string; className: string }
-> = {
-  verified: { label: 'Đã kiểm chứng', className: 'status--verified' },
-  running: { label: 'Đang tạo', className: 'status--running' },
-  review: { label: 'Cần rà soát', className: 'status--review' },
-}
-
-const activityStatus: Record<
-  DashboardActivity['status'],
-  { label: string; Icon: LucideIcon; className: string }
-> = {
-  verified: {
-    label: 'Đã kiểm chứng',
-    Icon: CheckCircle2,
-    className: 'activity-icon--verified',
-  },
-  created: {
-    label: 'Đã cập nhật',
-    Icon: FileCode2,
-    className: 'activity-icon--created',
-  },
-  review: {
-    label: 'Cần rà soát',
-    Icon: AlertCircle,
-    className: 'activity-icon--review',
-  },
-}
 
 const navGroups: {
   title: string
@@ -154,13 +119,6 @@ const navGroups: {
         Icon: Code2,
         enabled: true,
         page: 'review',
-      },
-      {
-        id: 'generator',
-        label: 'Sinh test',
-        Icon: FlaskConical,
-        enabled: true,
-        page: 'generator',
       },
       {
         id: 'visualizer',
@@ -284,26 +242,6 @@ function Sidebar({
         </nav>
 
         <div className="sidebar-bottom">
-          <div className="usage-card" aria-label="Mức sử dụng">
-            <div className="usage-topline">
-              <span className="usage-icon">
-                <Gauge size={16} aria-hidden="true" />
-              </span>
-              <span className="usage-label">Lượt tạo test</span>
-              <span className="usage-count">0 / 0</span>
-            </div>
-            <div
-              className="usage-progress"
-              role="meter"
-              aria-label="Lượt tạo test"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={0}
-            >
-              <span style={{ width: '0%' }} />
-            </div>
-            <p className="usage-caption">Chưa có lượt tạo test</p>
-          </div>
           <div className="sidebar-account-wrap">
             <button
               type="button"
@@ -369,266 +307,6 @@ function Sidebar({
         </div>
       </aside>
     </>
-  )
-}
-
-function MetricCard({
-  label,
-  value,
-  note,
-  loading,
-}: {
-  label: string
-  value: string
-  note: string
-  loading: boolean
-}) {
-  return (
-    <article className="metric-card">
-      <p className="metric-label">{label}</p>
-      {loading ? (
-        <div className="skeleton metric-value-skeleton" aria-hidden="true" />
-      ) : (
-        <p className="metric-value">{value}</p>
-      )}
-      <div className="metric-note">
-        {loading ? (
-          <span className="skeleton metric-note-skeleton" aria-hidden="true" />
-        ) : (
-          <span>{note}</span>
-        )}
-      </div>
-    </article>
-  )
-}
-
-function AnalyticsSkeleton() {
-  return (
-    <>
-      <section className="chart-section" aria-hidden="true">
-        <div className="skeleton chart-skeleton" />
-      </section>
-      <section className="chart-section" aria-hidden="true">
-        <div className="skeleton distribution-skeleton" />
-      </section>
-    </>
-  )
-}
-
-function ProjectLedger({
-  projects,
-  query,
-  loading,
-}: {
-  projects?: ProjectSummary[]
-  query: string
-  loading: boolean
-}) {
-  const filteredProjects = useMemo(() => {
-    if (!projects) return []
-    const normalizedQuery = query.trim().toLocaleLowerCase('vi')
-    if (!normalizedQuery) return projects
-    return projects.filter((project) =>
-      `${project.name} ${project.code}`
-        .toLocaleLowerCase('vi')
-        .includes(normalizedQuery),
-    )
-  }, [projects, query])
-
-  return (
-    <section className="project-panel" aria-labelledby="projects-title">
-      <div className="project-panel-heading">
-        <div>
-          <h2 id="projects-title">Dự án đang theo dõi</h2>
-          <p className="project-panel-subtitle">
-            Trạng thái tạo và kiểm chứng test gần nhất
-          </p>
-        </div>
-        <span className="project-count">
-          {loading ? <span className="skeleton count-skeleton" /> : `${projects?.length ?? 0} gần đây`}
-        </span>
-      </div>
-
-      {loading ? (
-        <div className="ledger-skeleton" aria-hidden="true">
-          {Array.from({ length: 4 }, (_, index) => (
-            <div className="ledger-skeleton-row" key={index}>
-              <span className="skeleton skeleton-project" />
-              <span className="skeleton skeleton-number" />
-              <span className="skeleton skeleton-number" />
-              <span className="skeleton skeleton-status" />
-            </div>
-          ))}
-        </div>
-      ) : projects && projects.length === 0 ? (
-        <div className="empty-state">
-          <span className="empty-state-icon">
-            <FolderKanban size={21} aria-hidden="true" />
-          </span>
-          <h3>Chưa có dự án nào</h3>
-          <p>Tạo dự án đầu tiên để bắt đầu chuẩn bị bộ test.</p>
-        </div>
-      ) : filteredProjects.length === 0 ? (
-        <div className="table-empty" role="status">
-          Không tìm thấy dự án phù hợp với “{query}”.
-        </div>
-      ) : (
-        <div className="project-table-wrap">
-          <span className="table-scroll-hint" aria-hidden="true">
-            Vuốt ngang để xem đầy đủ
-          </span>
-          <div className="project-table-scroll">
-          <table className="project-table">
-            <thead>
-              <tr>
-                <th scope="col">Tên dự án</th>
-                <th scope="col" className="numeric-heading">
-                  Test sinh
-                </th>
-                <th scope="col" className="numeric-heading">
-                  Đã kiểm chứng
-                </th>
-                <th scope="col">Trạng thái</th>
-                <th scope="col">Cập nhật</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredProjects.map((project) => {
-                const status = projectStatus[project.status]
-                const completion =
-                  project.generated === 0
-                    ? 0
-                    : Math.round((project.verified / project.generated) * 100)
-                return (
-                  <tr key={project.id}>
-                    <th scope="row">
-                      <div className="project-name-cell">
-                        <span className="project-monogram" aria-hidden="true">
-                          {project.code.slice(0, 2)}
-                        </span>
-                        <span className="project-name-copy">
-                          <strong title={project.name}>{project.name}</strong>
-                          <span title={project.code}>{project.code}</span>
-                        </span>
-                      </div>
-                    </th>
-                    <td className="numeric-cell">
-                      {numberFormat.format(project.generated)}
-                    </td>
-                    <td className="verified-cell">
-                      <span className="verified-count">
-                        {numberFormat.format(project.verified)}
-                      </span>
-                      <progress
-                        className="project-progress"
-                        value={completion}
-                        max={100}
-                        aria-label={`${completion}% test đã kiểm chứng`}
-                      />
-                    </td>
-                    <td>
-                      <span className={`status-pill ${status.className}`}>
-                        <span className="status-dot" aria-hidden="true" />
-                        {status.label}
-                      </span>
-                    </td>
-                    <td className="updated-cell">{project.updatedAt}</td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-          </div>
-        </div>
-      )}
-    </section>
-  )
-}
-
-function RecentActivity({
-  activities,
-  query,
-  loading,
-}: {
-  activities?: DashboardActivity[]
-  query: string
-  loading: boolean
-}) {
-  const filteredActivities = useMemo(() => {
-    if (!activities) return []
-    const normalizedQuery = query.trim().toLocaleLowerCase('vi')
-    if (!normalizedQuery) return activities
-    return activities.filter((activity) =>
-      `${activity.title} ${activity.project}`
-        .toLocaleLowerCase('vi')
-        .includes(normalizedQuery),
-    )
-  }, [activities, query])
-
-  return (
-    <section className="activity-section" aria-labelledby="activity-title">
-      <div className="activity-heading">
-        <div>
-          <h2 id="activity-title">Hoạt động gần đây</h2>
-        </div>
-        {!loading && <span className="activity-period">Trong hôm nay</span>}
-      </div>
-
-      {loading ? (
-        <div className="activity-skeleton" aria-hidden="true">
-          {Array.from({ length: 3 }, (_, index) => (
-            <div className="activity-skeleton-row" key={index}>
-              <span className="skeleton activity-icon-skeleton" />
-              <span className="skeleton activity-line-skeleton" />
-              <span className="skeleton activity-time-skeleton" />
-            </div>
-          ))}
-        </div>
-      ) : filteredActivities.length > 0 ? (
-        <ol className="activity-list">
-          {filteredActivities.map((activity) => {
-            const state = activityStatus[activity.status]
-            const Icon = state.Icon
-            return (
-              <li key={activity.id} className="activity-row">
-                <span className={`activity-icon ${state.className}`}>
-                  <Icon size={16} strokeWidth={1.9} aria-hidden="true" />
-                </span>
-                <div className="activity-copy">
-                  <p title={activity.title}>{activity.title}</p>
-                  <span title={activity.project}>{activity.project}</span>
-                </div>
-                <span className="activity-state">{state.label}</span>
-                <time className="activity-time">{activity.time}</time>
-              </li>
-            )
-          })}
-        </ol>
-      ) : (
-        <div className="activity-empty" role="status">
-          {query.trim()
-            ? 'Không có hoạt động khớp với từ khóa này.'
-            : 'Chưa có hoạt động.'}
-        </div>
-      )}
-    </section>
-  )
-}
-
-function LoadingError({ message, onRetry }: { message: string; onRetry: () => void }) {
-  return (
-    <section className="load-error" role="alert">
-      <span className="load-error-icon">
-        <AlertCircle size={21} aria-hidden="true" />
-      </span>
-      <div>
-        <h2>Không thể tải dữ liệu Tổng quan</h2>
-        <p>{message}</p>
-      </div>
-      <button type="button" className="button button--secondary" onClick={onRetry}>
-        Thử tải lại
-      </button>
-    </section>
   )
 }
 
@@ -853,10 +531,10 @@ function SettingsPage({ user, onUserChange }: {
                 <span className="account-role-badge">{role}</span>
               </div>
               {[
-                ['Quản lý dự án', 'Tạo, sửa và kiểm tra các dự án test'],
-                ['Sinh test', 'Chạy trình sinh và xuất bộ test'],
+                ['Quản lý dự án', 'Tạo, sửa và quản lý các dự án bài toán'],
                 ['Giải bài', 'Tạo lời giải và xem phân tích'],
                 ['Tìm lỗi', 'Gửi code và xem kết quả gỡ lỗi'],
+                ['Mô phỏng 3D', 'Quan sát giải thuật và chạy thử mã C++ trong 3D'],
               ].map(([title, description]) => (
                 <div className="account-permission" key={title}>
                   <div>
@@ -884,18 +562,15 @@ function App() {
   const [loadState, setLoadState] = useState<LoadState>({ status: 'loading' })
   const [retryCount, setRetryCount] = useState(0)
   const [now] = useState(() => new Date())
-  const [range, setRange] = useState<DashboardRange>('7d')
   const [theme, setTheme] = useState<Theme>('dark')
   const [activePage, setActivePage] = useState<Page>('overview')
-  const [activeProjectTitle, setActiveProjectTitle] = useState<string>()
-  const [solverInitialProblem, setSolverInitialProblem] = useState<{
-    statement: string
-    language: CodeLanguage
-    code: string
-  }>()
+  const [openCreateProjectOnProjects, setOpenCreateProjectOnProjects] =
+    useState(false)
   const [pendingSolverSolution, setPendingSolverSolution] =
     useState<PendingSolverSolution>()
-  const [projectCount, setProjectCount] = useState(0)
+  const [projectCount, setProjectCount] = useState(() =>
+    projectStore.list().length,
+  )
   const [collapsed, setCollapsed] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [openPanel, setOpenPanel] = useState<'notifications' | 'profile' | null>(
@@ -909,37 +584,46 @@ function App() {
 
   useEffect(() => {
     const pageTitle =
-      activePage === 'generator'
-        ? 'Sinh test'
-        : activePage === 'visualizer'
-          ? 'Mô phỏng 3D'
+      activePage === 'visualizer'
+        ? 'Mô phỏng 3D'
         : activePage === 'solver'
           ? 'Giải bài'
           : activePage === 'review'
             ? 'Tìm lỗi'
-          : activePage === 'projects'
-            ? 'Dự án'
-            : activePage === 'settings'
-              ? 'Hồ sơ tài khoản'
-              : 'Tổng quan'
+            : activePage === 'projects'
+              ? 'Dự án'
+              : activePage === 'settings'
+                ? 'Hồ sơ tài khoản'
+                : 'Tổng quan'
     document.title = `TestGen — ${pageTitle}`
   }, [activePage])
 
   useEffect(() => {
+    if (!currentUser) return
     let active = true
     dashboardService
       .getOverview()
       .then((overview) => {
-        if (active) setLoadState({ status: 'ready', data: overview })
+        if (!active) return
+        setLoadState({ status: 'ready', data: overview })
+        setProjectCount(overview.totalProjectCount)
       })
       .catch((error: unknown) => {
         if (active) setLoadState({ status: 'error', message: getErrorMessage(error) })
       })
 
+    const syncWorkspace = () => {
+      const latest = dashboardService.getOverviewSync()
+      setLoadState({ status: 'ready', data: latest })
+      setProjectCount(latest.totalProjectCount)
+    }
+
+    window.addEventListener(WORKSPACE_UPDATED_EVENT, syncWorkspace)
     return () => {
       active = false
+      window.removeEventListener(WORKSPACE_UPDATED_EVENT, syncWorkspace)
     }
-  }, [retryCount])
+  }, [currentUser, retryCount])
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -965,41 +649,31 @@ function App() {
     }
   }, [mobileMenuOpen])
 
-  const metricCards = data
-    ? [
-        {
-          label: 'Dự án',
-          value: numberFormat.format(projectCount),
-          note: 'Trong không gian làm việc',
-        },
-        {
-          label: 'Bộ test đã sinh',
-          value: numberFormat.format(data.metrics.suitesGenerated),
-          note: 'Từ các bài toán mẫu',
-        },
-        {
-          label: 'Test đã kiểm chứng',
-          value: numberFormat.format(data.metrics.testsVerified),
-          note: 'Đạt tiêu chí xác minh',
-        },
-        {
-          label: 'Tỷ lệ phát hiện lời giải sai',
-          value: `${data.metrics.falseSolutionRate.toLocaleString('vi-VN')}%`,
-          note: `${numberFormat.format(data.metrics.falseSolutionsCaught)} lời giải sai · +${data.metrics.rateChange.toLocaleString('vi-VN')} điểm`,
-        },
-      ]
-    : [
-        { label: 'Dự án', value: '', note: '' },
-        { label: 'Bộ test đã sinh', value: '', note: '' },
-        { label: 'Test đã kiểm chứng', value: '', note: '' },
-        { label: 'Tỷ lệ phát hiện lời giải sai', value: '', note: '' },
-      ]
-
   const today = dateFormat.format(now)
   const motionDuration = isReducedMotion ? 0.12 : 0.18
   const retryLoading = () => {
     setLoadState({ status: 'loading' })
     setRetryCount((count) => count + 1)
+  }
+
+  const openProjectInSolver = (project: Project) => {
+    activityStore.record({
+      tool: 'solver',
+      kind: 'opened',
+      title: 'Mở dự án trong trình Giải bài',
+      detail: project.name,
+      projectName: project.name,
+    })
+    setActivePage('solver')
+  }
+
+  const openCreateProject = () => {
+    setOpenCreateProjectOnProjects(true)
+    setActivePage('projects')
+  }
+
+  const openActivityTarget = (activity: LocalActivity) => {
+    setActivePage(activity.tool)
   }
 
   if (!currentUser) {
@@ -1023,9 +697,10 @@ function App() {
         onCloseAccountMenu={() => setOpenPanel(null)}
         onNavigate={(page) => {
           setActivePage(page)
-          if (page === 'generator') {
-            setActiveProjectTitle(undefined)
-            setSolverInitialProblem(undefined)
+          if (page === 'overview') {
+            const latest = dashboardService.getOverviewSync()
+            setLoadState({ status: 'ready', data: latest })
+            setProjectCount(latest.totalProjectCount)
           }
         }}
         onLogout={() => {
@@ -1059,7 +734,7 @@ function App() {
               ref={searchRef}
               id="global-search"
               type="search"
-              placeholder="Tìm dự án, bộ test..."
+              placeholder="Tìm dự án..."
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
             />
@@ -1150,12 +825,10 @@ function App() {
           {activePage === 'projects' ? (
             <Suspense fallback={<div className="generator-loading-page">Đang mở dự án…</div>}>
               <ProjectsPage
-                onOpenProject={(project) => {
-                  setActiveProjectTitle(project.name)
-                  setSolverInitialProblem(undefined)
-                  setActivePage('generator')
-                }}
+                onOpenProject={openProjectInSolver}
                 onProjectCountChange={setProjectCount}
+                autoOpenCreate={openCreateProjectOnProjects}
+                onAutoOpenCreateHandled={() => setOpenCreateProjectOnProjects(false)}
                 pendingSolution={pendingSolverSolution}
                 onPendingSolutionSaved={() => setPendingSolverSolution(undefined)}
               />
@@ -1166,11 +839,6 @@ function App() {
             <Suspense fallback={<div className="generator-loading-page">Đang mở trình giải bài…</div>}>
               <SolverPage
                 theme={theme}
-                onUseAsSampleCode={(problem) => {
-                  setSolverInitialProblem(problem)
-                  setActiveProjectTitle(undefined)
-                  setActivePage('generator')
-                }}
                 onSaveToNewProject={(solution) => {
                   setPendingSolverSolution(solution)
                   setActivePage('projects')
@@ -1185,81 +853,23 @@ function App() {
             <Suspense fallback={<div className="generator-loading-page">Đang mở mô phỏng 3D…</div>}>
               <VisualizerPage theme={theme} />
             </Suspense>
-          ) : activePage === 'generator' ? (
-            <Suspense fallback={<div className="generator-loading-page">Đang mở trình sinh test…</div>}>
-              <TestGeneratorPage
-                key={
-                  activeProjectTitle
-                    ? `project:${activeProjectTitle}`
-                    : solverInitialProblem
-                      ? 'solver-context'
-                      : 'standalone'
-                }
-                theme={theme}
-                initialProjectTitle={activeProjectTitle}
-                initialProblem={solverInitialProblem}
-              />
-            </Suspense>
           ) : (
-          <div className="dashboard-content">
-            <div className="page-heading">
-              <div>
-                <p className="page-date">{today}</p>
-                <h1>Tổng quan</h1>
-                <p className="page-description">
-                  Tạo và kiểm chứng bộ test cho các bài toán lập trình.
-                </p>
-              </div>
-            </div>
-
-            {loadState.status === 'error' && (
-              <LoadingError
-                message={loadState.message}
-                onRetry={retryLoading}
-              />
-            )}
-
-            {loadState.status !== 'error' && (
-              <>
-                <section className="metrics-grid" aria-label="Chỉ số tổng quan">
-                  {metricCards.map((metric) => (
-                    <MetricCard
-                      key={metric.label}
-                      label={metric.label}
-                      value={metric.value}
-                      note={metric.note}
-                      loading={isLoading}
-                    />
-                  ))}
-                </section>
-
-                <div className="overview-grid" aria-busy={isLoading}>
-                  <ProjectLedger
-                    projects={data?.projects}
-                    query={searchQuery}
-                    loading={isLoading}
-                  />
-                  <aside className="analytics-column" aria-label="Phân tích bộ test">
-                    <Suspense fallback={<AnalyticsSkeleton />}>
-                      <DashboardCharts
-                        overview={data}
-                        range={range}
-                        onRangeChange={setRange}
-                        loading={isLoading}
-                      />
-                    </Suspense>
-                  </aside>
-                </div>
-
-                <RecentActivity
-                  activities={data?.activities}
-                  query={searchQuery}
-                  loading={isLoading}
-                />
-              </>
-            )}
-
-          </div>
+            <OverviewHub
+              today={today}
+              overview={data}
+              loading={isLoading}
+              errorMessage={loadState.status === 'error' ? loadState.message : undefined}
+              searchQuery={searchQuery}
+              onRetry={retryLoading}
+              onClearSearch={() => setSearchQuery('')}
+              onNavigate={(page) => {
+                setActivePage(page)
+              }}
+              onCreateProject={openCreateProject}
+              onOpenProject={openProjectInSolver}
+              onOpenActivity={openActivityTarget}
+              onClearActivities={() => activityStore.clear()}
+            />
           )}
             </motion.div>
           </AnimatePresence>

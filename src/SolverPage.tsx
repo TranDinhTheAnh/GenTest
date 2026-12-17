@@ -47,11 +47,6 @@ const stages = ['Mình đang đọc đề và chuẩn bị các bước gợi ý
 type StageStatus = 'pending' | 'active' | 'complete' | 'stopped'
 type SolverPageProps = {
   theme: 'dark' | 'light'
-  onUseAsSampleCode: (problem: {
-    statement: string
-    language: 'cpp' | 'python' | 'pascal'
-    code: string
-  }) => void
   onSaveToNewProject: (solution: {
     projectName: string
     statement: string
@@ -175,8 +170,8 @@ const solverHtmlPreviewCsp =
   "default-src 'none'; script-src 'unsafe-inline'; script-src-attr 'unsafe-inline'; script-src-elem 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
 
 const solverHtmlThemes = {
-  dark: '--bg:#101110;--fg:#F3F1EB;--mut:#B9B8B0;--line:rgba(244,243,237,.16);--card:#1B1C1B;--acc:#D5DDD5;--ok:#7FBE95;--bad:#E18880;--warn:#E1B66D;--idea-ask:#8DB7FF;--idea-guess:#E1B66D;--idea-check:#7FBE95;color-scheme:dark',
-  light: '--bg:#F1F0EB;--fg:#20211D;--mut:#50524C;--line:rgba(32,33,29,.18);--card:#FBFAF6;--acc:#405548;--ok:#286B4B;--bad:#A3433C;--warn:#825913;--idea-ask:#2457A7;--idea-guess:#855C16;--idea-check:#286648;color-scheme:light',
+  dark: '--bg:#0D1117;--fg:#F1F5F9;--mut:#94A3B8;--line:rgba(148,163,184,.2);--card:#18202B;--acc:#60A5FA;--ok:#34D399;--bad:#F87171;--warn:#FBBF24;--idea-ask:#60A5FA;--idea-guess:#FBBF24;--idea-check:#34D399;color-scheme:dark',
+  light: '--bg:#F4F6F9;--fg:#0F172A;--mut:#475569;--line:#D8E0EA;--card:#FFFFFF;--acc:#1D4ED8;--ok:#059669;--bad:#DC2626;--warn:#B45309;--idea-ask:#1D4ED8;--idea-guess:#B45309;--idea-check:#059669;color-scheme:light',
 } as const
 
 type SolverHtmlTocItem = {
@@ -525,7 +520,6 @@ function SolverCode({
 
 function SolverPage({
   theme,
-  onUseAsSampleCode,
   onSaveToNewProject,
 }: SolverPageProps) {
   const [statement, setStatement] = useState('')
@@ -882,15 +876,6 @@ function SolverPage({
     } finally {
       setIsCreatingVideo(false)
     }
-  }
-
-  const useAsSampleCode = () => {
-    if (!result) return
-    onUseAsSampleCode({
-      statement,
-      language: language === 'cpp17' ? 'cpp' : language,
-      code: result.code[language],
-    })
   }
 
   const problemTitle =
@@ -1730,14 +1715,6 @@ function SolverPage({
                     : explainerOpen && explainerPreviewId
                       ? 'Ẩn mô phỏng tương tác'
                       : 'Mô phỏng tương tác'}
-                </button>
-                <button
-                  type="button"
-                  className="solver-button solver-button--secondary"
-                  onClick={useAsSampleCode}
-                >
-                  <Code2 size={15} aria-hidden="true" />
-                  Dùng làm code mẫu cho trình sinh test
                 </button>
                 <button
                   type="button"

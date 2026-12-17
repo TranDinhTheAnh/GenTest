@@ -2,30 +2,30 @@
 name: Test Generator
 description: A precise, calm workspace for generating and verifying programming-contest tests.
 colors:
-  canvas: "#101110"
-  sidebar: "#111211"
-  surface: "#1B1C1B"
-  surface-raised: "#262726"
-  surface-border: "rgba(244,243,237,0.09)"
-  scrim: "rgba(0,0,0,0.78)"
-  text-primary: "#F3F1EB"
-  text-secondary: "#B9B8B0"
-  action: "#F0EFE9"
-  action-text: "#1A1B19"
-  link: "#D5DDD5"
-  success: "#7FBE95"
-  warning: "#E1B66D"
-  error: "#E18880"
-  feature-surface: "#F1F0EA"
-  feature-text: "#1D1E1A"
-  feature-muted: "#565852"
-  feature-success: "#286648"
-  feature-warning: "#855C16"
-  feature-error: "#A4433D"
-  light-canvas: "#F1F0EB"
-  light-surface: "#FBFAF6"
-  light-ink: "#20211D"
-  light-muted: "#50524C"
+  canvas: "#0D1117"
+  sidebar: "#131922"
+  surface: "#18202B"
+  surface-raised: "#202B3A"
+  surface-border: "rgba(148,163,184,0.16)"
+  scrim: "rgba(2,6,23,0.76)"
+  text-primary: "#F1F5F9"
+  text-secondary: "#94A3B8"
+  action: "#2563EB"
+  action-text: "#FFFFFF"
+  link: "#60A5FA"
+  success: "#34D399"
+  warning: "#FBBF24"
+  error: "#F87171"
+  feature-surface: "#1A2332"
+  feature-text: "#F1F5F9"
+  feature-muted: "#94A3B8"
+  feature-success: "#34D399"
+  feature-warning: "#FBBF24"
+  feature-error: "#F87171"
+  light-canvas: "#F4F6F9"
+  light-surface: "#FFFFFF"
+  light-ink: "#0F172A"
+  light-muted: "#475569"
 typography:
   display:
     fontFamily: "Be Vietnam Pro, Segoe UI, sans-serif"
@@ -114,38 +114,38 @@ components:
 
 ## Overview
 
-**Creative North Star: "The Quiet Workbench"**
+**Creative North Star: "Nordic Slate & Cobalt Workbench"**
 
-The interface adapts the reference's dark review-workspace mood without borrowing its brand: charcoal frames the work, while a warm ivory ledger gives the most important project information a clear focal point. Sage carries verification and links; amber and coral remain reserved for warnings and errors.
+The interface pairs a layered dark slate workbench with crisp Cobalt Blue primary actions and links. Elevated slate surfaces replace stark white-on-black contrast slabs so long desktop coding and test-verification sessions stay calm and easy on the eyes. Emerald, amber, and coral remain reserved strictly for verification verdicts (AC / TLE / WA).
 
-Typography and data presentation favor quick scanning over spectacle. The dark theme is the default, with a warm neutral light theme for alternate use. Surfaces are solid and tonal, with no gradients or decorative blur.
+Typography and data presentation favor quick scanning over spectacle. The dark theme is the default, with a crisp cool-slate light theme for daytime reading. Surfaces are solid and tonal, with no gradients or decorative blur.
 
 **Key Characteristics:**
-- Charcoal canvas and sidebar with a warm ivory project ledger.
-- Restrained sage links and verified states, with amber warnings and coral errors.
-- Compact, reduced-motion-aware transitions between workspace sections.
-- Be Vietnam Pro for interface copy; IBM Plex Mono for measured values and identifiers.
+- Layered dark slate canvas (`#0D1117`), sidebar (`#131922`), and surfaces (`#18202B` / `#1A2332`) with clear border separation.
+- Cobalt Blue (`#2563EB` dark, `#1D4ED8` light) reserved for primary actions, active navigation tint, links, and focus indicators.
+- Distinct semantic status colors: emerald for verified/AC, amber for running/warnings, and coral-red for errors/WA.
+- Be Vietnam Pro for Vietnamese interface copy; IBM Plex Mono for measured values, identifiers, and IDE-grade syntax highlighting.
 - Compact, data-forward layouts with clearly grouped actions.
 
 ## Colors
 
-Tokens use a warm-neutral, charcoal-and-ivory palette. The same role tokens feed the CSS and Tailwind configuration.
+Tokens use a cool-neutral Nordic Slate palette anchored by Cobalt Blue. The same role tokens feed the CSS, Monaco editor themes, HTML explainer preview, and Tailwind configuration.
 
 ### Role Rules
-- **Dark canvas:** #101110; the sidebar is #111211 and raised surfaces are #262726.
-- **Light canvas:** #F1F0EB; cards use #FBFAF6 with dark ink.
-- **Primary text:** #F3F1EB on dark; #20211D on light. **Secondary text:** #B9B8B0 on dark; #50524C on light.
-- **Primary action:** #F0EFE9 with dark text in the dark theme; invert to #20211D with light text in the light theme.
-- **Link and selection:** restrained sage, #D5DDD5 on dark and #405548 on light.
-- **Verified / success:** #7FBE95 on dark and #286B4B on light.
-- **Focal ledger:** warm ivory #F1F0EA with dark ink #1D1E1A; use darker sage and semantic colors within it.
-- **Warning:** #E1B66D on dark and #825913 on light. **Error:** #E18880 on dark and #A3433C on light.
+- **Dark canvas:** `#0D1117`; the sidebar is `#131922`, standard surfaces are `#18202B`, focal ledger is `#1A2332`, and raised surfaces are `#202B3A`.
+- **Light canvas:** `#F4F6F9`; the sidebar is `#EBF0F5`, cards use `#FFFFFF` with `#0F172A` ink and `#D8E0EA` borders.
+- **Primary text:** `#F1F5F9` on dark; `#0F172A` on light. **Secondary text:** `#94A3B8` on dark; `#475569` on light.
+- **Primary action:** `#2563EB` (hover `#3B82F6`) with `#FFFFFF` text in dark mode; `#1D4ED8` (hover `#1E40AF`) with `#FFFFFF` text in light mode.
+- **Active navigation:** subtle cobalt tint (`rgb(37 99 235 / 16%)` with `#93C5FD` ink on dark; `rgb(29 78 216 / 10%)` with `#1D4ED8` ink on light) so solid cobalt stays reserved for primary CTAs.
+- **Link and focus:** `#60A5FA` on dark and `#1D4ED8` on light.
+- **Verified / success (AC):** `#34D399` on dark and `#059669` on light.
+- **Warning (TLE / pending):** `#FBBF24` on dark and `#B45309` on light. **Error (WA / failure):** `#F87171` on dark and `#DC2626` on light.
 
 ### Contrast Verification
-Keep text and status labels above WCAG 2.2 AA contrast thresholds on their actual dark, light, and ivory surfaces. Status colors always accompany text or an icon; do not use color as the only signal. Shadows use a soft offset, never a colored halo.
+Keep text and status labels above WCAG 2.2 AA contrast thresholds on their actual dark and light surfaces (≥4.5:1 for body text, ≥3:1 for controls and large text). Status colors always accompany text or an icon; do not use color as the only signal. Shadows use a soft offset, never a colored halo.
 
 ### Named Rules
-**The Warm Ledger Rule.** Use the ivory surface to focus the overview's project ledger and verified metric, not as a general card color. **The Accent-as-Signal Rule.** Sage, amber, and coral identify links or state; they are not decoration.
+**The Elevated Ledger Rule.** Distinguish the overview's project ledger with tonal slate elevation and clear border framing rather than harsh white slabs on dark backgrounds. **The Accent-as-Signal Rule.** Cobalt carries actions and selection; emerald, amber, and coral carry verification state and are never decorative.
 
 ## Typography
 
@@ -173,7 +173,7 @@ The small type scale is applied consistently throughout the app. It keeps captio
 
 ## Code Editor
 
-The Monaco theme definition in `src/editor/monacoTheme.ts` uses the same charcoal, warm-neutral, and sage palette as the app. Monaco is not installed in the current scaffold, so the theme is ready for the editor surface but is not attached to a live editor. When attached, use IBM Plex Mono at 0.875rem (14px) with a 1.55 line height; code blocks use the same family and metrics.
+The Monaco theme definitions in `src/editor/monacoTheme.ts` (`testGeneratorMonacoTheme` and `testGeneratorMonacoLightTheme`) use the same Nordic Slate and Cobalt palette as the app, paired with high-legibility IDE syntax tokens (cobalt keywords, emerald strings, amber numbers, sky types, cool-slate comments). Use IBM Plex Mono at 0.875rem (14px) with a 1.55 line height; code blocks use the same family and metrics.
 
 ## Layout
 
