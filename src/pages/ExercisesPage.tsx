@@ -5,8 +5,10 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ClipboardCheck,
   Clock,
   ExternalLink,
+  FilePenLine,
   FileText,
   History,
   LayoutList,
@@ -22,17 +24,21 @@ import {
 } from 'lucide-react'
 import { GlassOptic } from '../components/GlassOptic'
 import { ExerciseAddModal } from '../components/ExerciseAddModal'
+import { ExerciseDocModal } from '../components/ExerciseDocModal'
+import { TeacherDocsPanel } from '../components/TeacherDocsPanel'
 import { isTeacher, type AuthUser } from '../services/authService'
 import {
   exerciseService,
   getGuestDoneCodes,
   setGuestDone,
   type ExerciseDifficulty,
+  type ExerciseDoc,
+  type ExerciseDocStatus,
   type ExerciseItem,
   type SolutionUnlockLog,
 } from '../services/exerciseService'
 
-type PageTab = 'list' | 'logs'
+type PageTab = 'list' | 'docs' | 'logs'
 type ViewMode = 'topic' | 'table'
 type DifficultyFilter = 'all' | ExerciseDifficulty
 type StatusFilter = 'all' | 'todo' | 'done'
@@ -48,6 +54,19 @@ function difficultyTone(difficulty: ExerciseDifficulty): 'easy' | 'medium' | 'ha
   if (difficulty === 'Dễ') return 'easy'
   if (difficulty === 'Trung bình') return 'medium'
   return 'hard'
+}
+
+function docStatusLabel(status: ExerciseDocStatus): string {
+  switch (status) {
+    case 'draft':
+      return 'Nháp'
+    case 'submitted':
+      return 'Đã gửi'
+    case 'approved':
+      return 'Đã duyệt'
+    case 'needs_revision':
+      return 'Cần sửa'
+  }
 }
 
 function formatViTimestamp(iso: string): string {
@@ -123,6 +142,8 @@ export default function ExercisesPage({
   const [actionFeedback, setActionFeedback] = useState<string | null>(null)
 
   const [addModalOpen, setAddModalOpen] = useState(false)
+  const [docModalExercise, setDocModalExercise] = useState<ExerciseItem | null>(null)
+  const [pendingDocsCount, setPendingDocsCount] = useState(0)
 
   const [logs, setLogs] = useState<SolutionUnlockLog[]>([])
   const [loadingLogs, setLoadingLogs] = useState(false)
@@ -419,6 +440,45 @@ export default function ExercisesPage({
     setActionFeedback(`Đã thêm bài tập mới ${created.code} — ${created.title}.`)
   }
 
+  const handleOpenDocEditor = (item: ExerciseItem) => {
+    if (!user) {
+      onOpenAuthModal()
+      return
+    }
+    setDocModalExercise(item)
+  }
+
+  const handleDocSaved = (doc: ExerciseDoc) => {
+    setExercises((prev) =>
+      prev.map((row) =>
+        row.code === doc.exerciseCode ? { ...row, docStatus: doc.status } : row,
+      ),
+    )
+    setActionFeedback(
+      doc.status === 'submitted'
+        ? `Đã gửi bài làm ${doc.exerciseCode} cho Giáo viên xem.`
+        : `Đã lưu nháp bài làm ${doc.exerciseCode}.`,
+    )
+  }
+
+  const handleDocReviewed = useCallback(
+    (doc: ExerciseDoc) => {
+      if (doc.userId !== user?.id) return
+      setExercises((prev) =>
+        prev.map((row) =>
+          row.code === doc.exerciseCode
+            ? {
+                ...row,
+                docStatus: doc.status,
+                done: doc.status === 'approved' ? true : row.done,
+              }
+            : row,
+        ),
+      )
+    },
+    [user?.id],
+  )
+
   const toggleTopicAccordion = (topic: string) => {
     setExpandedTopics((prev) => ({ ...prev, [topic]: !prev[topic] }))
   }
@@ -582,6 +642,30 @@ export default function ExercisesPage({
               <span>Mở đề</span>
               <ExternalLink size={13} aria-hidden="true" />
             </a>
+            <div className="exercises-doc-actions">
+              {user && item.docStatus && (
+                <span
+                  className={`exercises-doc-status exercises-doc-status--${item.docStatus}`}
+                >
+                  {docStatusLabel(item.docStatus)}
+                </span>
+              )}
+              <button
+                type="button"
+                className="exercises-doc-btn"
+                onClick={() => handleOpenDocEditor(item)}
+                title={
+                  user
+                    ? item.docStatus
+                      ? 'Sửa lời giải Markdown / LaTeX của bạn'
+                      : 'Ghi lời giải Markdown / LaTeX gửi Giáo viên'
+                    : 'Đăng nhập để ghi lời giải'
+                }
+              >
+                <FilePenLine size={13} aria-hidden="true" />
+                <span>{user && item.docStatus ? 'Sửa lời giải' : 'Ghi lời giải'}</span>
+              </button>
+            </div>
             {renderSolutionArea(item)}
             {renderDeleteControl(item)}
           </div>
@@ -661,6 +745,21 @@ export default function ExercisesPage({
             <ListChecks size={15} aria-hidden="true" />
             <span>Danh sách bài</span>
             <span className="exercises-tab-count">{totalCount}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveTab === 'docs'}
+            className={`exercises-tab${effectiveTab === 'docs' ? ' exercises-tab--active' : ''}`}
+            onClick={() => handleSwitchTab('docs')}
+          >
+            <ClipboardCheck size={15} aria-hidden="true" />
+            <span>Bài làm học sinh</span>
+            {pendingDocsCount > 0 && (
+              <span className="exercises-tab-count exercises-doc-tab-pending">
+                {pendingDocsCount}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -936,6 +1035,12 @@ export default function ExercisesPage({
             </div>
           )}
         </>
+      ) : effectiveTab === 'docs' ? (
+        <TeacherDocsPanel
+          theme={theme}
+          onPendingCountChange={setPendingDocsCount}
+          onDocReviewed={handleDocReviewed}
+        />
       ) : (
         <section className="exercises-logs-card">
           <GlassOptic tone={theme} blur={20} />
@@ -1020,6 +1125,14 @@ export default function ExercisesPage({
         existingSources={sources}
         onClose={() => setAddModalOpen(false)}
         onCreated={handleCreatedExercise}
+      />
+
+      <ExerciseDocModal
+        open={docModalExercise !== null}
+        theme={theme}
+        exercise={docModalExercise}
+        onClose={() => setDocModalExercise(null)}
+        onSaved={handleDocSaved}
       />
     </section>
   )

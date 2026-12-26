@@ -1,10 +1,15 @@
 import type {
   CreateExerciseRecordInput,
   ExerciseDifficulty,
+  ExerciseDocRecord,
+  ExerciseDocStatus,
   ExerciseRecord,
   ExerciseRepository,
+  ListExerciseDocsFilter,
   RecordSolutionUnlockInput,
+  ReviewExerciseDocInput,
   SolutionUnlockLogRecord,
+  UpsertExerciseDocInput,
 } from '../models/exercise-repository.js'
 import type { D1Client } from './d1-client.js'
 
@@ -38,6 +43,27 @@ type D1SolutionUnlockRow = {
   exercise_code: string
   exercise_title: string
   unlocked_at: string
+}
+
+type D1ExerciseDocRow = {
+  id: string
+  user_id: string
+  user_name: string
+  user_email: string
+  exercise_code: string
+  exercise_title: string
+  content: string
+  status: string
+  teacher_feedback: string
+  reviewed_by: string | null
+  reviewed_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+type D1ExerciseDocStatusRow = {
+  exercise_code: string
+  status: string
 }
 
 function normalizeDifficulty(value: string): ExerciseDifficulty {
@@ -77,6 +103,36 @@ function mapUnlockRow(row: D1SolutionUnlockRow): SolutionUnlockLogRecord {
   }
 }
 
+function normalizeDocStatus(value: string): ExerciseDocStatus {
+  if (
+    value === 'draft' ||
+    value === 'submitted' ||
+    value === 'approved' ||
+    value === 'needs_revision'
+  ) {
+    return value
+  }
+  return 'draft'
+}
+
+function mapDocRow(row: D1ExerciseDocRow): ExerciseDocRecord {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    userName: row.user_name ?? '',
+    userEmail: row.user_email ?? '',
+    exerciseCode: row.exercise_code,
+    exerciseTitle: row.exercise_title ?? '',
+    content: row.content ?? '',
+    status: normalizeDocStatus(row.status),
+    teacherFeedback: row.teacher_feedback ?? '',
+    reviewedBy: row.reviewed_by ?? null,
+    reviewedAt: row.reviewed_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS exercise_additions (
   code TEXT PRIMARY KEY,
@@ -113,9 +169,28 @@ CREATE TABLE IF NOT EXISTS exercise_solution_unlocks (
   unlocked_at TEXT NOT NULL,
   UNIQUE (user_id, exercise_code)
 );
+CREATE TABLE IF NOT EXISTS exercise_docs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  user_name TEXT NOT NULL DEFAULT '',
+  user_email TEXT NOT NULL DEFAULT '',
+  exercise_code TEXT NOT NULL,
+  exercise_title TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'submitted', 'approved', 'needs_revision')),
+  teacher_feedback TEXT NOT NULL DEFAULT '',
+  reviewed_by TEXT NULL,
+  reviewed_at TEXT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (user_id, exercise_code)
+);
 CREATE INDEX IF NOT EXISTS exercise_additions_created_at_idx ON exercise_additions (created_at);
 CREATE INDEX IF NOT EXISTS exercise_progress_user_idx ON exercise_progress (user_id);
 CREATE INDEX IF NOT EXISTS exercise_solution_unlocks_unlocked_at_idx ON exercise_solution_unlocks (unlocked_at DESC);
+CREATE INDEX IF NOT EXISTS exercise_docs_user_id_idx ON exercise_docs (user_id);
+CREATE INDEX IF NOT EXISTS exercise_docs_status_idx ON exercise_docs (status);
+CREATE INDEX IF NOT EXISTS exercise_docs_updated_at_idx ON exercise_docs (updated_at DESC);
 `
 
 export function createD1ExerciseRepository(client: D1Client): ExerciseRepository {
@@ -307,6 +382,132 @@ export function createD1ExerciseRepository(client: D1Client): ExerciseRepository
         [safeLimit],
       )
       return result.results.map(mapUnlockRow)
+    },
+
+    async getDoc(userId: string, exerciseCode: string): Promise<ExerciseDocRecord | null> {
+      await ensureSchema()
+      const result = await client.query<D1ExerciseDocRow>(
+        `SELECT id, user_id, user_name, user_email, exercise_code, exercise_title, content, status, teacher_feedback, reviewed_by, reviewed_at, created_at, updated_at
+         FROM exercise_docs
+         WHERE user_id = ? AND exercise_code = ?
+         LIMIT 1`,
+        [userId, exerciseCode.trim()],
+      )
+      const row = result.results[0]
+      return row ? mapDocRow(row) : null
+    },
+
+    async listUserDocStatuses(userId: string): Promise<Record<string, ExerciseDocStatus>> {
+      await ensureSchema()
+      const result = await client.query<D1ExerciseDocStatusRow>(
+        'SELECT exercise_code, status FROM exercise_docs WHERE user_id = ?',
+        [userId],
+      )
+      const statuses: Record<string, ExerciseDocStatus> = {}
+      for (const row of result.results) {
+        statuses[row.exercise_code] = normalizeDocStatus(row.status)
+      }
+      return statuses
+    },
+
+    async upsertDoc(input: UpsertExerciseDocInput): Promise<ExerciseDocRecord> {
+      await ensureSchema()
+      const now = new Date().toISOString()
+      const exerciseCode = input.exerciseCode.trim()
+      await client.query(
+        `INSERT INTO exercise_docs
+          (id, user_id, user_name, user_email, exercise_code, exercise_title, content, status, teacher_feedback, reviewed_by, reviewed_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', NULL, NULL, ?, ?)
+         ON CONFLICT(user_id, exercise_code) DO UPDATE SET
+           user_name = excluded.user_name,
+           user_email = excluded.user_email,
+           exercise_title = excluded.exercise_title,
+           content = excluded.content,
+           status = excluded.status,
+           updated_at = excluded.updated_at`,
+        [
+          input.id,
+          input.userId,
+          input.userName.trim(),
+          input.userEmail.trim().toLowerCase(),
+          exerciseCode,
+          input.exerciseTitle.trim(),
+          input.content,
+          input.status,
+          now,
+          now,
+        ],
+      )
+      const saved = await client.query<D1ExerciseDocRow>(
+        `SELECT id, user_id, user_name, user_email, exercise_code, exercise_title, content, status, teacher_feedback, reviewed_by, reviewed_at, created_at, updated_at
+         FROM exercise_docs
+         WHERE user_id = ? AND exercise_code = ?
+         LIMIT 1`,
+        [input.userId, exerciseCode],
+      )
+      return mapDocRow(saved.results[0])
+    },
+
+    async listAllDocs(filter?: ListExerciseDocsFilter): Promise<ExerciseDocRecord[]> {
+      await ensureSchema()
+      const conditions: string[] = []
+      const params: unknown[] = []
+      if (filter?.status) {
+        conditions.push('status = ?')
+        params.push(filter.status)
+      }
+      if (filter?.userId) {
+        conditions.push('user_id = ?')
+        params.push(filter.userId)
+      }
+      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
+      const result = await client.query<D1ExerciseDocRow>(
+        `SELECT id, user_id, user_name, user_email, exercise_code, exercise_title, content, status, teacher_feedback, reviewed_by, reviewed_at, created_at, updated_at
+         FROM exercise_docs
+         ${whereClause}
+         ORDER BY updated_at DESC`,
+        params,
+      )
+      return result.results.map(mapDocRow)
+    },
+
+    async findDocById(id: string): Promise<ExerciseDocRecord | null> {
+      await ensureSchema()
+      const result = await client.query<D1ExerciseDocRow>(
+        `SELECT id, user_id, user_name, user_email, exercise_code, exercise_title, content, status, teacher_feedback, reviewed_by, reviewed_at, created_at, updated_at
+         FROM exercise_docs
+         WHERE id = ?
+         LIMIT 1`,
+        [id],
+      )
+      const row = result.results[0]
+      return row ? mapDocRow(row) : null
+    },
+
+    async reviewDoc(
+      id: string,
+      input: ReviewExerciseDocInput,
+    ): Promise<ExerciseDocRecord | null> {
+      await ensureSchema()
+      const now = new Date().toISOString()
+      const result = await client.query(
+        `UPDATE exercise_docs
+         SET status = ?, teacher_feedback = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ?
+         WHERE id = ?`,
+        [input.status, input.teacherFeedback, input.reviewedBy.trim(), now, now, id],
+      )
+      if ((result.meta?.changes ?? 0) === 0) {
+        return null
+      }
+      const updated = await client.query<D1ExerciseDocRow>(
+        `SELECT id, user_id, user_name, user_email, exercise_code, exercise_title, content, status, teacher_feedback, reviewed_by, reviewed_at, created_at, updated_at
+         FROM exercise_docs
+         WHERE id = ?
+         LIMIT 1`,
+        [id],
+      )
+      const row = updated.results[0]
+      return row ? mapDocRow(row) : null
     },
   }
 }

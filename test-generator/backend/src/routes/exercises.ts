@@ -22,6 +22,43 @@ export async function registerExerciseRoutes(
     return { data: { logs } }
   })
 
+  // Register static/nested /docs routes BEFORE /:code/* routes
+  app.get('/api/exercises/docs', async (request) => {
+    await requireTeacher(request, authService)
+    const query = (request.query ?? {}) as { status?: string; userId?: string }
+    const docs = await exerciseService.listAllDocs({
+      status: query.status,
+      userId: query.userId,
+    })
+    return { data: { docs } }
+  })
+
+  app.patch('/api/exercises/docs/:id/review', async (request) => {
+    const teacher = await requireTeacher(request, authService)
+    const params = request.params as { id: string }
+    const body = (request.body ?? {}) as {
+      status?: unknown
+      teacherFeedback?: unknown
+    }
+    const doc = await exerciseService.reviewDoc(teacher, params.id, body)
+    return { data: { doc } }
+  })
+
+  app.get('/api/exercises/:code/doc', async (request) => {
+    const user = await requireAuth(request, authService)
+    const params = request.params as { code: string }
+    const doc = await exerciseService.getMyDoc(user, params.code)
+    return { data: { doc } }
+  })
+
+  app.put('/api/exercises/:code/doc', async (request) => {
+    const user = await requireAuth(request, authService)
+    const params = request.params as { code: string }
+    const body = (request.body ?? {}) as { content?: unknown; status?: unknown }
+    const doc = await exerciseService.saveMyDoc(user, params.code, body)
+    return { data: { doc } }
+  })
+
   app.post('/api/exercises/:code/done', async (request) => {
     const user = await requireAuth(request, authService)
     const params = request.params as { code: string }

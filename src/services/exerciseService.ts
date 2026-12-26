@@ -2,6 +2,38 @@ export type ExerciseDifficulty = 'Dễ' | 'Trung bình' | 'Khó'
 
 export type ExerciseOrigin = 'sheet' | 'custom'
 
+export type ExerciseDocStatus =
+  | 'draft'
+  | 'submitted'
+  | 'approved'
+  | 'needs_revision'
+
+export interface ExerciseDoc {
+  id: string
+  userId: string
+  userName: string
+  userEmail: string
+  exerciseCode: string
+  exerciseTitle: string
+  content: string
+  status: ExerciseDocStatus
+  teacherFeedback: string
+  reviewedBy: string | null
+  reviewedAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SaveExerciseDocInput {
+  content: string
+  status: 'draft' | 'submitted'
+}
+
+export interface ReviewExerciseDocInput {
+  status: 'approved' | 'needs_revision'
+  teacherFeedback: string
+}
+
 export interface ExerciseItem {
   code: string
   order: number
@@ -17,6 +49,7 @@ export interface ExerciseItem {
   done: boolean
   solutionUnlocked: boolean
   canViewSolution: boolean
+  docStatus?: ExerciseDocStatus
 }
 
 export interface ExerciseListResponse {
@@ -209,5 +242,58 @@ export const exerciseService = {
       },
     )
     return data.logs
+  },
+
+  async getMyDoc(code: string): Promise<ExerciseDoc | null> {
+    const data = await requestJson<{ doc: ExerciseDoc | null }>(
+      `/api/exercises/${encodeURIComponent(code)}/doc`,
+      {
+        method: 'GET',
+      },
+    )
+    return data.doc ?? null
+  },
+
+  async saveMyDoc(
+    code: string,
+    input: SaveExerciseDocInput,
+  ): Promise<ExerciseDoc> {
+    const data = await requestJson<{ doc: ExerciseDoc }>(
+      `/api/exercises/${encodeURIComponent(code)}/doc`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      },
+    )
+    return data.doc
+  },
+
+  async listDocs(filter?: {
+    status?: ExerciseDocStatus
+    userId?: string
+  }): Promise<ExerciseDoc[]> {
+    const params = new URLSearchParams()
+    if (filter?.status) params.set('status', filter.status)
+    if (filter?.userId) params.set('userId', filter.userId)
+    const query = params.toString()
+    const path = query ? `/api/exercises/docs?${query}` : '/api/exercises/docs'
+    const data = await requestJson<{ docs: ExerciseDoc[] }>(path, {
+      method: 'GET',
+    })
+    return data.docs
+  },
+
+  async reviewDoc(
+    docId: string,
+    input: ReviewExerciseDocInput,
+  ): Promise<ExerciseDoc> {
+    const data = await requestJson<{ doc: ExerciseDoc }>(
+      `/api/exercises/docs/${encodeURIComponent(docId)}/review`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      },
+    )
+    return data.doc
   },
 }

@@ -469,3 +469,265 @@ test('exercises API: guest privacy, student done & unlock isolation, RBAC, teach
     await app.close()
   }
 })
+
+test('exercise docs API: guest 401, draft/submitted lifecycle, student privacy, teacher review & auto-done on approve', async () => {
+  const sheetLoader = createExerciseSheetLoader({
+    url: 'https://example.com/exercises.csv',
+    fetchImpl: async () => new Response(SAMPLE_CSV, { status: 200 }),
+  })
+
+  const app = await createApp({
+    projectRepository: createStubProjectRepository(),
+    userRepository: createInMemoryUserRepository(),
+    exerciseRepository: createInMemoryExerciseRepository(),
+    exerciseSheetLoader: sheetLoader,
+    logger: false,
+  })
+
+  try {
+    // 1. Guest gets 401 on all doc endpoints
+    const guestGetDoc = await app.inject({ method: 'GET', url: '/api/exercises/DP01/doc' })
+    assert.equal(guestGetDoc.statusCode, 401)
+
+    const guestPutDoc = await app.inject({
+      method: 'PUT',
+      url: '/api/exercises/DP01/doc',
+      payload: { content: 'nháp', status: 'draft' },
+    })
+    assert.equal(guestPutDoc.statusCode, 401)
+
+    const guestListDocs = await app.inject({ method: 'GET', url: '/api/exercises/docs' })
+    assert.equal(guestListDocs.statusCode, 401)
+
+    const guestReviewDoc = await app.inject({
+      method: 'PATCH',
+      url: '/api/exercises/docs/fake-id/review',
+      payload: { status: 'approved', teacherFeedback: 'ok' },
+    })
+    assert.equal(guestReviewDoc.statusCode, 401)
+
+    // Register Student A and Student B
+    const sAReg = await app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: {
+        name: 'Học sinh A',
+        email: 'studenta@testgen.local',
+        password: 'Password123!',
+      },
+    })
+    assert.equal(sAReg.statusCode, 201)
+    const sACookie = extractCookie(sAReg.headers['set-cookie'])
+
+    const sBReg = await app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: {
+        name: 'Học sinh B',
+        email: 'studentb@testgen.local',
+        password: 'Password123!',
+      },
+    })
+    assert.equal(sBReg.statusCode, 201)
+    const sBCookie = extractCookie(sBReg.headers['set-cookie'])
+
+    // 2. Student A saves a draft doc
+    const draftRes = await app.inject({
+      method: 'PUT',
+      url: '/api/exercises/DP01/doc',
+      headers: { cookie: sACookie },
+      payload: {
+        content: '## Ý tưởng\nDùng quy hoạch động $O(n \\log n)$',
+        status: 'draft',
+      },
+    })
+    assert.equal(draftRes.statusCode, 200)
+    const draftDoc = draftRes.json().data.doc
+    assert.equal(draftDoc.exerciseCode, 'DP01')
+    assert.equal(draftDoc.status, 'draft')
+    assert.equal(draftDoc.content, '## Ý tưởng\nDùng quy hoạch động $O(n \\log n)$')
+    assert.equal(draftDoc.teacherFeedback, '')
+
+    const getDraftRes = await app.inject({
+      method: 'GET',
+      url: '/api/exercises/DP01/doc',
+      headers: { cookie: sACookie },
+    })
+    assert.equal(getDraftRes.statusCode, 200)
+    assert.equal(getDraftRes.json().data.doc.id, draftDoc.id)
+    assert.equal(getDraftRes.json().data.doc.status, 'draft')
+
+    const sAListDraft = await app.inject({
+      method: 'GET',
+      url: '/api/exercises',
+      headers: { cookie: sACookie },
+    })
+    const sADp01Draft = sAListDraft.json().data.exercises.find((e: { code: string }) => e.code === 'DP01')
+    assert.equal(sADp01Draft.docStatus, 'draft')
+    assert.equal(sADp01Draft.done, false)
+
+    // Student cannot self-approve
+    const badStatusRes = await app.inject({
+      method: 'PUT',
+      url: '/api/exercises/DP01/doc',
+      headers: { cookie: sACookie },
+      payload: { content: 'hack', status: 'approved' },
+    })
+    assert.equal(badStatusRes.statusCode, 400)
+
+    // 3. Student A submits doc
+    const submitRes = await app.inject({
+      method: 'PUT',
+      url: '/api/exercises/DP01/doc',
+      headers: { cookie: sACookie },
+      payload: {
+        content: '## Ý tưởng\nDùng DP + chặt nhị phân $O(n \\log n)$\n\n```cpp\nint main() {}\n```',
+        status: 'submitted',
+      },
+    })
+    assert.equal(submitRes.statusCode, 200)
+    const submittedDoc = submitRes.json().data.doc
+    assert.equal(submittedDoc.id, draftDoc.id)
+    assert.equal(submittedDoc.status, 'submitted')
+
+    const sAListSubmitted = await app.inject({
+      method: 'GET',
+      url: '/api/exercises',
+      headers: { cookie: sACookie },
+    })
+    const sADp01Submitted = sAListSubmitted
+      .json()
+      .data.exercises.find((e: { code: string }) => e.code === 'DP01')
+    assert.equal(sADp01Submitted.docStatus, 'submitted')
+
+    // 4. Privacy & RBAC: Student B cannot read Student A's doc; students get 403 on teacher endpoints
+    const sBGetDoc = await app.inject({
+      method: 'GET',
+      url: '/api/exercises/DP01/doc',
+      headers: { cookie: sBCookie },
+    })
+    assert.equal(sBGetDoc.statusCode, 200)
+    assert.equal(sBGetDoc.json().data.doc, null)
+
+    for (const cookie of [sACookie, sBCookie]) {
+      const sListDocs = await app.inject({
+        method: 'GET',
+        url: '/api/exercises/docs',
+        headers: { cookie },
+      })
+      assert.equal(sListDocs.statusCode, 403)
+      assert.equal(sListDocs.json().error.code, 'TEACHER_REQUIRED')
+
+      const sReviewDoc = await app.inject({
+        method: 'PATCH',
+        url: `/api/exercises/docs/${submittedDoc.id}/review`,
+        headers: { cookie },
+        payload: { status: 'approved', teacherFeedback: 'self' },
+      })
+      assert.equal(sReviewDoc.statusCode, 403)
+      assert.equal(sReviewDoc.json().error.code, 'TEACHER_REQUIRED')
+    }
+
+    // 5. Teacher lists submitted docs and requests revision with feedback
+    const teacherLogin = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { email: 'teacher@testgen.local', password: 'Teacher@123456' },
+    })
+    assert.equal(teacherLogin.statusCode, 200)
+    const teacherCookie = extractCookie(teacherLogin.headers['set-cookie'])
+
+    const listSubmittedRes = await app.inject({
+      method: 'GET',
+      url: '/api/exercises/docs?status=submitted',
+      headers: { cookie: teacherCookie },
+    })
+    assert.equal(listSubmittedRes.statusCode, 200)
+    const submittedDocs = listSubmittedRes.json().data.docs
+    assert.equal(submittedDocs.length, 1)
+    assert.equal(submittedDocs[0].id, submittedDoc.id)
+    assert.equal(submittedDocs[0].userEmail, 'studenta@testgen.local')
+
+    const reviseRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/exercises/docs/${submittedDoc.id}/review`,
+      headers: { cookie: teacherCookie },
+      payload: {
+        status: 'needs_revision',
+        teacherFeedback: 'Em bổ sung thêm phân tích độ phức tạp bộ nhớ nhé.',
+      },
+    })
+    assert.equal(reviseRes.statusCode, 200)
+    const revisedDoc = reviseRes.json().data.doc
+    assert.equal(revisedDoc.status, 'needs_revision')
+    assert.equal(
+      revisedDoc.teacherFeedback,
+      'Em bổ sung thêm phân tích độ phức tạp bộ nhớ nhé.',
+    )
+    assert.ok(revisedDoc.reviewedBy)
+    assert.ok(revisedDoc.reviewedAt)
+
+    const sAGetRevised = await app.inject({
+      method: 'GET',
+      url: '/api/exercises/DP01/doc',
+      headers: { cookie: sACookie },
+    })
+    assert.equal(sAGetRevised.statusCode, 200)
+    assert.equal(sAGetRevised.json().data.doc.status, 'needs_revision')
+    assert.equal(
+      sAGetRevised.json().data.doc.teacherFeedback,
+      'Em bổ sung thêm phân tích độ phức tạp bộ nhớ nhé.',
+    )
+
+    const sAListRevised = await app.inject({
+      method: 'GET',
+      url: '/api/exercises',
+      headers: { cookie: sACookie },
+    })
+    const sADp01Revised = sAListRevised
+      .json()
+      .data.exercises.find((e: { code: string }) => e.code === 'DP01')
+    assert.equal(sADp01Revised.docStatus, 'needs_revision')
+    assert.equal(sADp01Revised.done, false)
+
+    // 6. Teacher approves -> student's exercise is automatically marked done: true & docStatus: 'approved'
+    const approveRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/exercises/docs/${submittedDoc.id}/review`,
+      headers: { cookie: teacherCookie },
+      payload: {
+        status: 'approved',
+        teacherFeedback: 'Lời giải rất tốt, trình bày rõ ràng!',
+      },
+    })
+    assert.equal(approveRes.statusCode, 200)
+    assert.equal(approveRes.json().data.doc.status, 'approved')
+    assert.equal(
+      approveRes.json().data.doc.teacherFeedback,
+      'Lời giải rất tốt, trình bày rõ ràng!',
+    )
+
+    const sAListApproved = await app.inject({
+      method: 'GET',
+      url: '/api/exercises',
+      headers: { cookie: sACookie },
+    })
+    const sAApprovedData = sAListApproved.json().data
+    assert.equal(sAApprovedData.doneCount, 1)
+    const sADp01Approved = sAApprovedData.exercises.find((e: { code: string }) => e.code === 'DP01')
+    assert.equal(sADp01Approved.docStatus, 'approved')
+    assert.equal(sADp01Approved.done, true)
+
+    // Student B still unaffected
+    const sBList = await app.inject({
+      method: 'GET',
+      url: '/api/exercises',
+      headers: { cookie: sBCookie },
+    })
+    const sBDp01 = sBList.json().data.exercises.find((e: { code: string }) => e.code === 'DP01')
+    assert.equal(sBDp01.done, false)
+    assert.equal(sBDp01.docStatus, undefined)
+  } finally {
+    await app.close()
+  }
+})

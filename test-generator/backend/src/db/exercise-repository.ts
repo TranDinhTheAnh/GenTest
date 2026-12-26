@@ -2,10 +2,15 @@ import type { Pool } from 'pg'
 import type {
   CreateExerciseRecordInput,
   ExerciseDifficulty,
+  ExerciseDocRecord,
+  ExerciseDocStatus,
   ExerciseRecord,
   ExerciseRepository,
+  ListExerciseDocsFilter,
   RecordSolutionUnlockInput,
+  ReviewExerciseDocInput,
   SolutionUnlockLogRecord,
+  UpsertExerciseDocInput,
 } from '../models/exercise-repository.js'
 
 type PgExerciseAdditionRow = {
@@ -38,6 +43,27 @@ type PgSolutionUnlockRow = {
   exercise_code: string
   exercise_title: string
   unlocked_at: Date | string
+}
+
+type PgExerciseDocRow = {
+  id: string
+  user_id: string
+  user_name: string
+  user_email: string
+  exercise_code: string
+  exercise_title: string
+  content: string
+  status: string
+  teacher_feedback: string
+  reviewed_by: string | null
+  reviewed_at: Date | string | null
+  created_at: Date | string
+  updated_at: Date | string
+}
+
+type PgExerciseDocStatusRow = {
+  exercise_code: string
+  status: string
 }
 
 function toIso(value: Date | string): string {
@@ -81,6 +107,36 @@ function mapUnlockRow(row: PgSolutionUnlockRow): SolutionUnlockLogRecord {
   }
 }
 
+function normalizeDocStatus(value: string): ExerciseDocStatus {
+  if (
+    value === 'draft' ||
+    value === 'submitted' ||
+    value === 'approved' ||
+    value === 'needs_revision'
+  ) {
+    return value
+  }
+  return 'draft'
+}
+
+function mapDocRow(row: PgExerciseDocRow): ExerciseDocRecord {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    userName: row.user_name ?? '',
+    userEmail: row.user_email ?? '',
+    exerciseCode: row.exercise_code,
+    exerciseTitle: row.exercise_title ?? '',
+    content: row.content ?? '',
+    status: normalizeDocStatus(row.status),
+    teacherFeedback: row.teacher_feedback ?? '',
+    reviewedBy: row.reviewed_by ?? null,
+    reviewedAt: row.reviewed_at ? toIso(row.reviewed_at) : null,
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  }
+}
+
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS exercise_additions (
   code varchar(64) PRIMARY KEY,
@@ -117,9 +173,28 @@ CREATE TABLE IF NOT EXISTS exercise_solution_unlocks (
   unlocked_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (user_id, exercise_code)
 );
+CREATE TABLE IF NOT EXISTS exercise_docs (
+  id text PRIMARY KEY,
+  user_id text NOT NULL,
+  user_name text NOT NULL DEFAULT '',
+  user_email text NOT NULL DEFAULT '',
+  exercise_code varchar(64) NOT NULL,
+  exercise_title text NOT NULL DEFAULT '',
+  content text NOT NULL DEFAULT '',
+  status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'submitted', 'approved', 'needs_revision')),
+  teacher_feedback text NOT NULL DEFAULT '',
+  reviewed_by text NULL,
+  reviewed_at timestamptz NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (user_id, exercise_code)
+);
 CREATE INDEX IF NOT EXISTS exercise_additions_created_at_idx ON exercise_additions (created_at);
 CREATE INDEX IF NOT EXISTS exercise_progress_user_idx ON exercise_progress (user_id);
 CREATE INDEX IF NOT EXISTS exercise_solution_unlocks_unlocked_at_idx ON exercise_solution_unlocks (unlocked_at DESC);
+CREATE INDEX IF NOT EXISTS exercise_docs_user_id_idx ON exercise_docs (user_id);
+CREATE INDEX IF NOT EXISTS exercise_docs_status_idx ON exercise_docs (status);
+CREATE INDEX IF NOT EXISTS exercise_docs_updated_at_idx ON exercise_docs (updated_at DESC);
 `
 
 export function createPostgresExerciseRepository(pool: Pool): ExerciseRepository {
@@ -280,6 +355,113 @@ export function createPostgresExerciseRepository(pool: Pool): ExerciseRepository
         [safeLimit],
       )
       return result.rows.map(mapUnlockRow)
+    },
+
+    async getDoc(userId: string, exerciseCode: string): Promise<ExerciseDocRecord | null> {
+      await ensureSchema()
+      const result = await pool.query<PgExerciseDocRow>(
+        `SELECT id, user_id, user_name, user_email, exercise_code, exercise_title, content, status, teacher_feedback, reviewed_by, reviewed_at, created_at, updated_at
+         FROM exercise_docs
+         WHERE user_id = $1 AND exercise_code = $2
+         LIMIT 1`,
+        [userId, exerciseCode.trim()],
+      )
+      const row = result.rows[0]
+      return row ? mapDocRow(row) : null
+    },
+
+    async listUserDocStatuses(userId: string): Promise<Record<string, ExerciseDocStatus>> {
+      await ensureSchema()
+      const result = await pool.query<PgExerciseDocStatusRow>(
+        'SELECT exercise_code, status FROM exercise_docs WHERE user_id = $1',
+        [userId],
+      )
+      const statuses: Record<string, ExerciseDocStatus> = {}
+      for (const row of result.rows) {
+        statuses[row.exercise_code] = normalizeDocStatus(row.status)
+      }
+      return statuses
+    },
+
+    async upsertDoc(input: UpsertExerciseDocInput): Promise<ExerciseDocRecord> {
+      await ensureSchema()
+      const exerciseCode = input.exerciseCode.trim()
+      const result = await pool.query<PgExerciseDocRow>(
+        `INSERT INTO exercise_docs
+          (id, user_id, user_name, user_email, exercise_code, exercise_title, content, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (user_id, exercise_code) DO UPDATE SET
+           user_name = EXCLUDED.user_name,
+           user_email = EXCLUDED.user_email,
+           exercise_title = EXCLUDED.exercise_title,
+           content = EXCLUDED.content,
+           status = EXCLUDED.status,
+           updated_at = now()
+         RETURNING id, user_id, user_name, user_email, exercise_code, exercise_title, content, status, teacher_feedback, reviewed_by, reviewed_at, created_at, updated_at`,
+        [
+          input.id,
+          input.userId,
+          input.userName.trim(),
+          input.userEmail.trim().toLowerCase(),
+          exerciseCode,
+          input.exerciseTitle.trim(),
+          input.content,
+          input.status,
+        ],
+      )
+      return mapDocRow(result.rows[0])
+    },
+
+    async listAllDocs(filter?: ListExerciseDocsFilter): Promise<ExerciseDocRecord[]> {
+      await ensureSchema()
+      const conditions: string[] = []
+      const params: unknown[] = []
+      if (filter?.status) {
+        params.push(filter.status)
+        conditions.push(`status = $${params.length}`)
+      }
+      if (filter?.userId) {
+        params.push(filter.userId)
+        conditions.push(`user_id = $${params.length}`)
+      }
+      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
+      const result = await pool.query<PgExerciseDocRow>(
+        `SELECT id, user_id, user_name, user_email, exercise_code, exercise_title, content, status, teacher_feedback, reviewed_by, reviewed_at, created_at, updated_at
+         FROM exercise_docs
+         ${whereClause}
+         ORDER BY updated_at DESC`,
+        params,
+      )
+      return result.rows.map(mapDocRow)
+    },
+
+    async findDocById(id: string): Promise<ExerciseDocRecord | null> {
+      await ensureSchema()
+      const result = await pool.query<PgExerciseDocRow>(
+        `SELECT id, user_id, user_name, user_email, exercise_code, exercise_title, content, status, teacher_feedback, reviewed_by, reviewed_at, created_at, updated_at
+         FROM exercise_docs
+         WHERE id = $1
+         LIMIT 1`,
+        [id],
+      )
+      const row = result.rows[0]
+      return row ? mapDocRow(row) : null
+    },
+
+    async reviewDoc(
+      id: string,
+      input: ReviewExerciseDocInput,
+    ): Promise<ExerciseDocRecord | null> {
+      await ensureSchema()
+      const result = await pool.query<PgExerciseDocRow>(
+        `UPDATE exercise_docs
+         SET status = $1, teacher_feedback = $2, reviewed_by = $3, reviewed_at = now(), updated_at = now()
+         WHERE id = $4
+         RETURNING id, user_id, user_name, user_email, exercise_code, exercise_title, content, status, teacher_feedback, reviewed_by, reviewed_at, created_at, updated_at`,
+        [input.status, input.teacherFeedback, input.reviewedBy.trim(), id],
+      )
+      const row = result.rows[0]
+      return row ? mapDocRow(row) : null
     },
   }
 }

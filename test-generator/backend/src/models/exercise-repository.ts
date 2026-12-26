@@ -50,6 +50,46 @@ export interface RecordSolutionUnlockInput {
   exerciseTitle: string
 }
 
+export type ExerciseDocStatus = 'draft' | 'submitted' | 'approved' | 'needs_revision'
+
+export interface ExerciseDocRecord {
+  id: string
+  userId: string
+  userName: string
+  userEmail: string
+  exerciseCode: string
+  exerciseTitle: string
+  content: string
+  status: ExerciseDocStatus
+  teacherFeedback: string
+  reviewedBy: string | null
+  reviewedAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface UpsertExerciseDocInput {
+  id: string
+  userId: string
+  userName: string
+  userEmail: string
+  exerciseCode: string
+  exerciseTitle: string
+  content: string
+  status: 'draft' | 'submitted'
+}
+
+export interface ReviewExerciseDocInput {
+  status: 'approved' | 'needs_revision'
+  teacherFeedback: string
+  reviewedBy: string
+}
+
+export interface ListExerciseDocsFilter {
+  status?: ExerciseDocStatus
+  userId?: string
+}
+
 export interface ExerciseRepository {
   ensureSchema(): Promise<void>
   listAdditions(): Promise<ExerciseRecord[]>
@@ -63,4 +103,10 @@ export interface ExerciseRepository {
   listUnlockedCodes(userId: string): Promise<string[]>
   recordUnlock(input: RecordSolutionUnlockInput): Promise<SolutionUnlockLogRecord>
   listUnlockLogs(limit?: number): Promise<SolutionUnlockLogRecord[]>
+  getDoc(userId: string, exerciseCode: string): Promise<ExerciseDocRecord | null>
+  listUserDocStatuses(userId: string): Promise<Record<string, ExerciseDocStatus>>
+  upsertDoc(input: UpsertExerciseDocInput): Promise<ExerciseDocRecord>
+  listAllDocs(filter?: ListExerciseDocsFilter): Promise<ExerciseDocRecord[]>
+  findDocById(id: string): Promise<ExerciseDocRecord | null>
+  reviewDoc(id: string, input: ReviewExerciseDocInput): Promise<ExerciseDocRecord | null>
 }
