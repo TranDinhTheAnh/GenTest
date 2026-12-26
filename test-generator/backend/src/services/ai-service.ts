@@ -1261,6 +1261,7 @@ Chỉ nêu lỗi có căn cứ. line phải là số dòng 1-based trong code. a
         json: true,
         maxTokens: 3000,
         signal,
+        provider: solverProvider.apiKey?.trim() ? solverProvider : defaultProvider,
       })
       const result = parseJson(content)
       const conclusion = requiredText(result.conclusion, 'kết luận', 4000)
