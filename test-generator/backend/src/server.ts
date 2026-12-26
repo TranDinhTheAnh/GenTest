@@ -14,6 +14,8 @@ const db = createProjectRepositoryFromEnv()
 
 const app = await createApp({
   projectRepository: db.repository,
+  userRepository: db.userRepository,
+  exerciseRepository: db.exerciseRepository,
   corsOrigin,
 })
 

@@ -1,0 +1,213 @@
+export type ExerciseDifficulty = 'Dễ' | 'Trung bình' | 'Khó'
+
+export type ExerciseOrigin = 'sheet' | 'custom'
+
+export interface ExerciseItem {
+  code: string
+  order: number
+  topic: string
+  title: string
+  source: string
+  difficulty: ExerciseDifficulty
+  problemUrl: string
+  pdfSolutionUrl?: string
+  pdfFileName?: string
+  mainIdea?: string
+  origin: ExerciseOrigin
+  done: boolean
+  solutionUnlocked: boolean
+  canViewSolution: boolean
+}
+
+export interface ExerciseListResponse {
+  exercises: ExerciseItem[]
+  total: number
+  doneCount: number
+  topics: string[]
+  sources: string[]
+  syncedAt: string
+  isTeacher: boolean
+}
+
+export interface SolutionUnlockLog {
+  id: string
+  userId: string
+  userName: string
+  userEmail: string
+  exerciseCode: string
+  exerciseTitle: string
+  unlockedAt: string
+}
+
+export interface CreateExerciseInput {
+  code: string
+  topic: string
+  title: string
+  source: string
+  difficulty: ExerciseDifficulty
+  problemUrl: string
+  pdfSolutionUrl?: string
+  pdfFileName?: string
+  mainIdea?: string
+}
+
+export interface UnlockSolutionResponse {
+  code: string
+  pdfSolutionUrl?: string
+  pdfFileName?: string
+  mainIdea?: string
+  unlockedAt: string
+}
+
+const GUEST_DONE_STORAGE_KEY = 'testgen-exercises-guest-done'
+
+export function getGuestDoneCodes(): string[] {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return []
+    const raw = window.localStorage.getItem(GUEST_DONE_STORAGE_KEY)
+    if (!raw) return []
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return Array.from(
+      new Set(
+        parsed
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.trim())
+          .filter(Boolean),
+      ),
+    )
+  } catch {
+    return []
+  }
+}
+
+export function setGuestDone(code: string, done: boolean): string[] {
+  const normalizedCode = code.trim()
+  const current = new Set(getGuestDoneCodes())
+  if (normalizedCode) {
+    if (done) {
+      current.add(normalizedCode)
+    } else {
+      current.delete(normalizedCode)
+    }
+  }
+  const next = Array.from(current)
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(GUEST_DONE_STORAGE_KEY, JSON.stringify(next))
+    }
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+  return next
+}
+
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '')
+  .trim()
+  .replace(/\/+$/, '')
+
+function exerciseUrl(path: string): string {
+  return API_BASE_URL ? `${API_BASE_URL}${path}` : path
+}
+
+async function parseErrorMessage(response: Response): Promise<string> {
+  try {
+    const body = (await response.json()) as {
+      error?: { message?: string }
+    }
+    if (body?.error?.message) return body.error.message
+  } catch {
+    // Fallback below
+  }
+  if (response.status >= 500) {
+    return 'Không thể kết nối máy chủ bài tập.'
+  }
+  return `Yêu cầu thất bại (HTTP ${response.status}).`
+}
+
+async function requestJson<T>(
+  path: string,
+  init?: RequestInit,
+): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(exerciseUrl(path), {
+      ...init,
+      credentials: 'include',
+      headers: {
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(init?.headers ?? {}),
+      },
+    })
+  } catch {
+    throw new Error('Không thể kết nối tới máy chủ. Vui lòng thử lại sau.')
+  }
+
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response))
+  }
+
+  const envelope = (await response.json()) as { data: T }
+  return envelope.data
+}
+
+export const exerciseService = {
+  async list(options?: { refresh?: boolean }): Promise<ExerciseListResponse> {
+    const query = options?.refresh ? '?refresh=1' : ''
+    return requestJson<ExerciseListResponse>(`/api/exercises${query}`, {
+      method: 'GET',
+    })
+  },
+
+  async setDone(
+    code: string,
+    done: boolean,
+  ): Promise<{ code: string; done: boolean }> {
+    return requestJson<{ code: string; done: boolean }>(
+      `/api/exercises/${encodeURIComponent(code)}/done`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ done }),
+      },
+    )
+  },
+
+  async unlockSolution(code: string): Promise<UnlockSolutionResponse> {
+    return requestJson<UnlockSolutionResponse>(
+      `/api/exercises/${encodeURIComponent(code)}/unlock-solution`,
+      {
+        method: 'POST',
+      },
+    )
+  },
+
+  async create(input: CreateExerciseInput): Promise<ExerciseItem> {
+    const data = await requestJson<{ exercise: ExerciseItem }>(
+      '/api/exercises',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    )
+    return data.exercise
+  },
+
+  async remove(code: string): Promise<{ code: string; deleted: boolean }> {
+    return requestJson<{ code: string; deleted: boolean }>(
+      `/api/exercises/${encodeURIComponent(code)}`,
+      {
+        method: 'DELETE',
+      },
+    )
+  },
+
+  async listUnlockLogs(): Promise<SolutionUnlockLog[]> {
+    const data = await requestJson<{ logs: SolutionUnlockLog[] }>(
+      '/api/exercises/unlock-logs',
+      {
+        method: 'GET',
+      },
+    )
+    return data.logs
+  },
+}

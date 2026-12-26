@@ -1,141 +1,155 @@
+export type UserRole = 'teacher' | 'student'
+
 export interface AuthUser {
   id: string
   name: string
   email: string
-  role: string
+  role: UserRole
   organization: string
   createdAt: string
+  updatedAt: string
 }
 
-interface StoredUser extends AuthUser {
-  passwordHash: string
+export function isTeacher(user: AuthUser | null | undefined): boolean {
+  return user?.role === 'teacher'
 }
 
-const USERS_KEY = 'testgen-auth-users'
-const SESSION_KEY = 'testgen-auth-session'
+export function roleLabel(role: UserRole): string {
+  return role === 'teacher' ? 'Giáo viên' : 'Học sinh'
+}
 
-function readUsers(): StoredUser[] {
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '')
+  .trim()
+  .replace(/\/+$/, '')
+
+function authUrl(path: string): string {
+  return API_BASE_URL ? `${API_BASE_URL}${path}` : path
+}
+
+async function parseErrorMessage(response: Response): Promise<string> {
   try {
-    const value = localStorage.getItem(USERS_KEY)
-    return value ? (JSON.parse(value) as StoredUser[]) : []
+    const body = (await response.json()) as {
+      error?: { message?: string }
+    }
+    if (body?.error?.message) return body.error.message
   } catch {
-    return []
+    // Fallback below
   }
+  if (response.status >= 500) return 'Không thể kết nối máy chủ xác thực.'
+  return `Yêu cầu thất bại (HTTP ${response.status}).`
 }
 
-function writeUsers(users: StoredUser[]) {
-  localStorage.setItem(USERS_KEY, JSON.stringify(users))
-}
-
-async function hashPassword(password: string) {
-  const bytes = new TextEncoder().encode(password)
-  const digest = await crypto.subtle.digest('SHA-256', bytes)
-  return Array.from(new Uint8Array(digest))
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('')
-}
-
-function toPublicUser(user: StoredUser): AuthUser {
-  return {
-    id: user.id,
-    name: user.name,
-    email: user.email,
-    role: user.role,
-    organization: user.organization ?? '',
-    createdAt: user.createdAt,
+async function requestJson<T>(
+  path: string,
+  init?: RequestInit,
+): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(authUrl(path), {
+      ...init,
+      credentials: 'include',
+      headers: {
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(init?.headers ?? {}),
+      },
+    })
+  } catch {
+    throw new Error('Không thể kết nối tới máy chủ. Vui lòng thử lại sau.')
   }
+
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response))
+  }
+
+  const envelope = (await response.json()) as { data: T }
+  return envelope.data
 }
 
 export const authService = {
-  getSession(): AuthUser | null {
+  async getSession(): Promise<AuthUser | null> {
     try {
-      const value = localStorage.getItem(SESSION_KEY)
-      return value ? (JSON.parse(value) as AuthUser) : null
+      const response = await fetch(authUrl('/api/auth/me'), {
+        method: 'GET',
+        credentials: 'include',
+      })
+      if (!response.ok) return null
+      const envelope = (await response.json()) as {
+        data?: { user?: AuthUser | null }
+      }
+      return envelope.data?.user ?? null
     } catch {
       return null
     }
   },
 
-  async register(input: { name: string; email: string; password: string }) {
-    const name = input.name.trim()
-    const email = input.email.trim().toLowerCase()
-
-    if (name.length < 2) throw new Error('Tên phải có ít nhất 2 ký tự.')
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      throw new Error('Email không hợp lệ.')
-    }
-    if (input.password.length < 8) {
-      throw new Error('Mật khẩu phải có ít nhất 8 ký tự.')
-    }
-
-    const users = readUsers()
-    if (users.some((user) => user.email === email)) {
-      throw new Error('Email này đã được đăng ký.')
-    }
-
-    const user: StoredUser = {
-      id: crypto.randomUUID(),
-      name,
-      email,
-      role: 'Huấn luyện viên',
-      organization: '',
-      createdAt: new Date().toISOString(),
-      passwordHash: await hashPassword(input.password),
-    }
-    writeUsers([...users, user])
-
-    const publicUser = toPublicUser(user)
-    localStorage.setItem(SESSION_KEY, JSON.stringify(publicUser))
-    return publicUser
+  async login(input: { email: string; password: string }): Promise<AuthUser> {
+    const data = await requestJson<{ user: AuthUser }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    })
+    return data.user
   },
 
-  async login(input: { email: string; password: string }) {
-    const email = input.email.trim().toLowerCase()
-    const user = readUsers().find((item) => item.email === email)
-    if (!user || (await hashPassword(input.password)) !== user.passwordHash) {
-      throw new Error('Email hoặc mật khẩu không đúng.')
-    }
-
-    const publicUser = toPublicUser(user)
-    localStorage.setItem(SESSION_KEY, JSON.stringify(publicUser))
-    return publicUser
-  },
-
-  logout() {
-    localStorage.removeItem(SESSION_KEY)
-  },
-
-  updateProfile(input: {
+  async register(input: {
     name: string
     email: string
-    role: string
+    password: string
+    organization?: string
+  }): Promise<AuthUser> {
+    const data = await requestJson<{ user: AuthUser }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    })
+    return data.user
+  },
+
+  async logout(): Promise<void> {
+    try {
+      await fetch(authUrl('/api/auth/logout'), {
+        method: 'POST',
+        credentials: 'include',
+      })
+    } catch {
+      // Ignore network errors on logout.
+    }
+  },
+
+  async updateProfile(input: {
+    name: string
     organization: string
-  }): AuthUser {
-    const current = this.getSession()
-    if (!current) throw new Error('Bạn cần đăng nhập để cập nhật hồ sơ.')
+  }): Promise<AuthUser> {
+    const data = await requestJson<{ user: AuthUser }>('/api/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    })
+    return data.user
+  },
 
-    const name = input.name.trim()
-    const email = input.email.trim().toLowerCase()
-    if (name.length < 2) throw new Error('Tên phải có ít nhất 2 ký tự.')
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      throw new Error('Email không hợp lệ.')
-    }
+  async changePassword(input: {
+    currentPassword: string
+    newPassword: string
+  }): Promise<void> {
+    await requestJson<{ ok: boolean }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    })
+  },
 
-    const users = readUsers()
-    if (users.some((user) => user.id !== current.id && user.email === email)) {
-      throw new Error('Email này đã được sử dụng bởi tài khoản khác.')
-    }
+  async listUsers(): Promise<AuthUser[]> {
+    const data = await requestJson<{ users: AuthUser[] }>('/api/auth/users', {
+      method: 'GET',
+    })
+    return data.users
+  },
 
-    const updated = users.find((user) => user.id === current.id)
-    if (!updated) throw new Error('Không tìm thấy tài khoản.')
-    updated.name = name
-    updated.email = email
-    updated.role = input.role
-    updated.organization = input.organization.trim()
-    writeUsers(users)
-
-    const publicUser = toPublicUser(updated)
-    localStorage.setItem(SESSION_KEY, JSON.stringify(publicUser))
-    return publicUser
+  async updateUserRole(userId: string, role: UserRole): Promise<AuthUser> {
+    const data = await requestJson<{ user: AuthUser }>(
+      `/api/auth/users/${encodeURIComponent(userId)}/role`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ role }),
+      },
+    )
+    return data.user
   },
 }

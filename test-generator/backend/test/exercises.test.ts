@@ -1,0 +1,471 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { createApp } from '../src/app.js'
+import type { ProjectRepository } from '../src/models/project-repository.js'
+import { createInMemoryUserRepository } from '../src/services/auth-service.js'
+import { createInMemoryExerciseRepository } from '../src/services/exercise-service.js'
+import {
+  createExerciseSheetLoader,
+  normalizeDifficulty,
+  parseCsv,
+  parseExerciseSheetCsv,
+} from '../src/services/exercise-sheet.js'
+
+function createStubProjectRepository(): ProjectRepository {
+  return {
+    async list() {
+      return []
+    },
+    async findById() {
+      return null
+    },
+    async create() {
+      throw new Error('not implemented')
+    },
+    async update() {
+      return null
+    },
+    async delete() {
+      return false
+    },
+  }
+}
+
+function extractCookie(setCookie: string | string[] | undefined): string {
+  const first = Array.isArray(setCookie) ? setCookie[0] : setCookie
+  assert.ok(first, 'expected Set-Cookie header')
+  return first.split(';')[0]
+}
+
+const SAMPLE_CSV = `\uFEFFSTT,Mã bài,Chủ đề,Tên bài,Nguồn,Độ khó,PDF_ID,Link đề bài,Link PDF lời giải (GV),Tên file PDF,Ý tưởng chính
+1,DP01,"Quy hoạch động, Cơ bản","Dãy con ""tăng"" dài nhất",CSES,Dễ,pdf-1,https://cses.fi/problemset/task/1140,https://drive.google.com/file/d/sol1/view,DP01_loi_giai.pdf,"Dùng mảng dp[i], tối ưu O(n log n) bằng chặt nhị phân"
+
+2,GR02,Đồ thị,"Đường đi ngắn nhất, ""Dijkstra""",VNOJ,Khó,pdf-2,https://oj.vnoi.info/problem/dijkstra,https://drive.google.com/file/d/sol2/view,GR02_loi_giai.pdf,"Dùng hàng đợi ưu tiên min-heap
+Độ phức tạp O((V + E) log V)"
+   ,   ,   ,   ,   ,   ,   ,   ,   ,   ,
+3,BS03,Tìm kiếm nhị phân,Chặt nhị phân kết quả,Codeforces,Trung bình,pdf-3,https://codeforces.com/problemset/problem/1/A,https://drive.google.com/file/d/sol3/view,BS03_loi_giai.pdf,Kiểm tra tính đơn điệu rồi tìm kiếm trên [L, R]
+4,DP01,Trùng mã,Bài trùng lặp sẽ bị bỏ qua,Other,Dễ,pdf-4,https://example.com/dup,https://example.com/dup.pdf,dup.pdf,Dup idea
+`
+
+test('RFC-4180 CSV parser handles BOM, quoted commas, escaped quotes, multiline, empty lines, and Vietnamese', () => {
+  const rows = parseCsv(SAMPLE_CSV)
+  assert.equal(rows.length, 5) // header + 4 non-empty data rows (empty lines stripped)
+  assert.equal(rows[0][0], 'STT')
+  assert.equal(rows[0][1], 'Mã bài')
+  assert.equal(rows[1][2], 'Quy hoạch động, Cơ bản')
+  assert.equal(rows[1][3], 'Dãy con "tăng" dài nhất')
+  assert.equal(
+    rows[2][10],
+    'Dùng hàng đợi ưu tiên min-heap\nĐộ phức tạp O((V + E) log V)',
+  )
+
+  const exercises = parseExerciseSheetCsv(SAMPLE_CSV)
+  assert.equal(exercises.length, 3) // duplicate DP01 skipped
+
+  assert.deepEqual(exercises[0], {
+    code: 'DP01',
+    order: 1,
+    topic: 'Quy hoạch động, Cơ bản',
+    title: 'Dãy con "tăng" dài nhất',
+    source: 'CSES',
+    difficulty: 'Dễ',
+    problemUrl: 'https://cses.fi/problemset/task/1140',
+    pdfSolutionUrl: 'https://drive.google.com/file/d/sol1/view',
+    pdfFileName: 'DP01_loi_giai.pdf',
+    mainIdea: 'Dùng mảng dp[i], tối ưu O(n log n) bằng chặt nhị phân',
+    origin: 'sheet',
+  })
+
+  assert.equal(exercises[1].code, 'GR02')
+  assert.equal(exercises[1].difficulty, 'Khó')
+  assert.equal(exercises[1].title, 'Đường đi ngắn nhất, "Dijkstra"')
+  assert.equal(
+    exercises[1].mainIdea,
+    'Dùng hàng đợi ưu tiên min-heap\nĐộ phức tạp O((V + E) log V)',
+  )
+
+  assert.equal(exercises[2].code, 'BS03')
+  assert.equal(exercises[2].difficulty, 'Trung bình')
+
+  assert.equal(normalizeDifficulty('Dễ'), 'Dễ')
+  assert.equal(normalizeDifficulty('easy'), 'Dễ')
+  assert.equal(normalizeDifficulty('Khó'), 'Khó')
+  assert.equal(normalizeDifficulty('Hard'), 'Khó')
+  assert.equal(normalizeDifficulty('Trung bình'), 'Trung bình')
+  assert.equal(normalizeDifficulty('unknown'), 'Trung bình')
+})
+
+test('parseExerciseSheetCsv supports reordered header columns', () => {
+  const csv = [
+    'Mã bài,Tên bài,Độ khó,Chủ đề,Nguồn,Link đề bài,Link PDF lời giải (GV),Tên file PDF,Ý tưởng chính,STT',
+    'MATH01,Số nguyên tố,Dễ,Số học,CSES,https://example.com/m1,https://example.com/m1.pdf,m1.pdf,Sàng Eratosthenes,9',
+  ].join('\n')
+
+  const [item] = parseExerciseSheetCsv(csv)
+  assert.equal(item.code, 'MATH01')
+  assert.equal(item.order, 9)
+  assert.equal(item.title, 'Số nguyên tố')
+  assert.equal(item.topic, 'Số học')
+  assert.equal(item.source, 'CSES')
+  assert.equal(item.difficulty, 'Dễ')
+  assert.equal(item.problemUrl, 'https://example.com/m1')
+  assert.equal(item.pdfSolutionUrl, 'https://example.com/m1.pdf')
+  assert.equal(item.pdfFileName, 'm1.pdf')
+  assert.equal(item.mainIdea, 'Sàng Eratosthenes')
+})
+
+test('exercise sheet loader caches within TTL and refreshes on forceRefresh', async () => {
+  let fetchCount = 0
+  let currentTime = 1_000_000
+  const loader = createExerciseSheetLoader({
+    url: 'https://example.com/sheet.csv',
+    ttlMs: 180_000,
+    now: () => currentTime,
+    fetchImpl: async () => {
+      fetchCount += 1
+      return new Response(SAMPLE_CSV, { status: 200 })
+    },
+  })
+
+  const first = await loader.load()
+  assert.equal(fetchCount, 1)
+  assert.equal(first.rows.length, 3)
+
+  currentTime += 60_000
+  const second = await loader.load()
+  assert.equal(fetchCount, 1)
+  assert.equal(second.syncedAt, first.syncedAt)
+
+  currentTime += 10_000
+  const forced = await loader.load({ forceRefresh: true })
+  assert.equal(fetchCount, 2)
+  assert.notEqual(forced.syncedAt, first.syncedAt)
+
+  currentTime += 200_000
+  await loader.load()
+  assert.equal(fetchCount, 3)
+})
+
+test('exercises API: guest privacy, student done & unlock isolation, RBAC, teacher CRUD & unlock logs', async () => {
+  const sheetLoader = createExerciseSheetLoader({
+    url: 'https://example.com/exercises.csv',
+    fetchImpl: async () => new Response(SAMPLE_CSV, { status: 200 }),
+  })
+
+  const app = await createApp({
+    projectRepository: createStubProjectRepository(),
+    userRepository: createInMemoryUserRepository(),
+    exerciseRepository: createInMemoryExerciseRepository(),
+    exerciseSheetLoader: sheetLoader,
+    logger: false,
+  })
+
+  try {
+    // 1. Guest GET /api/exercises: sees exercises, solution fields strictly hidden
+    const guestRes = await app.inject({ method: 'GET', url: '/api/exercises' })
+    assert.equal(guestRes.statusCode, 200)
+    const guestData = guestRes.json().data
+    assert.equal(guestData.total, 3)
+    assert.equal(guestData.doneCount, 0)
+    assert.equal(guestData.isTeacher, false)
+    for (const ex of guestData.exercises) {
+      assert.equal(ex.pdfSolutionUrl, undefined)
+      assert.equal(ex.pdfFileName, undefined)
+      assert.equal(ex.mainIdea, undefined)
+      assert.equal(ex.canViewSolution, false)
+      assert.equal(ex.solutionUnlocked, false)
+      assert.equal(ex.done, false)
+    }
+
+    // 2. Guest gets 401 on protected endpoints
+    const guestDone = await app.inject({
+      method: 'POST',
+      url: '/api/exercises/DP01/done',
+      payload: { done: true },
+    })
+    assert.equal(guestDone.statusCode, 401)
+
+    const guestUnlock = await app.inject({
+      method: 'POST',
+      url: '/api/exercises/DP01/unlock-solution',
+    })
+    assert.equal(guestUnlock.statusCode, 401)
+
+    const guestCreate = await app.inject({
+      method: 'POST',
+      url: '/api/exercises',
+      payload: { code: 'X1', topic: 'T', title: 'T', difficulty: 'Dễ' },
+    })
+    assert.equal(guestCreate.statusCode, 401)
+
+    const guestDelete = await app.inject({
+      method: 'DELETE',
+      url: '/api/exercises/DP01',
+    })
+    assert.equal(guestDelete.statusCode, 401)
+
+    const guestLogs = await app.inject({
+      method: 'GET',
+      url: '/api/exercises/unlock-logs',
+    })
+    assert.equal(guestLogs.statusCode, 401)
+
+    // Register two students
+    const s1Reg = await app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: {
+        name: 'Học sinh Một',
+        email: 'student1@testgen.local',
+        password: 'Password123!',
+      },
+    })
+    assert.equal(s1Reg.statusCode, 201)
+    const s1Cookie = extractCookie(s1Reg.headers['set-cookie'])
+
+    const s2Reg = await app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: {
+        name: 'Học sinh Hai',
+        email: 'student2@testgen.local',
+        password: 'Password123!',
+      },
+    })
+    assert.equal(s2Reg.statusCode, 201)
+    const s2Cookie = extractCookie(s2Reg.headers['set-cookie'])
+
+    // 3. Student1 before unlock: solution fields strictly hidden
+    const s1Before = await app.inject({
+      method: 'GET',
+      url: '/api/exercises',
+      headers: { cookie: s1Cookie },
+    })
+    assert.equal(s1Before.statusCode, 200)
+    for (const ex of s1Before.json().data.exercises) {
+      assert.equal(ex.pdfSolutionUrl, undefined)
+      assert.equal(ex.pdfFileName, undefined)
+      assert.equal(ex.mainIdea, undefined)
+      assert.equal(ex.canViewSolution, false)
+      assert.equal(ex.solutionUnlocked, false)
+    }
+
+    // 4. Student1 toggles done & persists
+    const doneOn = await app.inject({
+      method: 'POST',
+      url: '/api/exercises/DP01/done',
+      headers: { cookie: s1Cookie },
+      payload: { done: true },
+    })
+    assert.equal(doneOn.statusCode, 200)
+    assert.deepEqual(doneOn.json().data, { code: 'DP01', done: true })
+
+    const s1AfterDone = await app.inject({
+      method: 'GET',
+      url: '/api/exercises',
+      headers: { cookie: s1Cookie },
+    })
+    const s1AfterDoneData = s1AfterDone.json().data
+    assert.equal(s1AfterDoneData.doneCount, 1)
+    const dp01Done = s1AfterDoneData.exercises.find((e: { code: string }) => e.code === 'DP01')
+    assert.equal(dp01Done.done, true)
+
+    const doneOff = await app.inject({
+      method: 'POST',
+      url: '/api/exercises/DP01/done',
+      headers: { cookie: s1Cookie },
+      payload: { done: false },
+    })
+    assert.equal(doneOff.statusCode, 200)
+    assert.deepEqual(doneOff.json().data, { code: 'DP01', done: false })
+
+    const s1AfterUndo = await app.inject({
+      method: 'GET',
+      url: '/api/exercises',
+      headers: { cookie: s1Cookie },
+    })
+    assert.equal(s1AfterUndo.json().data.doneCount, 0)
+
+    // 5. Student1 unlocks DP01 solution immediately (and idempotently)
+    const unlock1 = await app.inject({
+      method: 'POST',
+      url: '/api/exercises/DP01/unlock-solution',
+      headers: { cookie: s1Cookie },
+    })
+    assert.equal(unlock1.statusCode, 200)
+    const unlockBody = unlock1.json().data
+    assert.equal(unlockBody.code, 'DP01')
+    assert.equal(unlockBody.pdfSolutionUrl, 'https://drive.google.com/file/d/sol1/view')
+    assert.equal(unlockBody.pdfFileName, 'DP01_loi_giai.pdf')
+    assert.equal(
+      unlockBody.mainIdea,
+      'Dùng mảng dp[i], tối ưu O(n log n) bằng chặt nhị phân',
+    )
+    assert.ok(unlockBody.unlockedAt)
+
+    // Second unlock is idempotent
+    const unlock2 = await app.inject({
+      method: 'POST',
+      url: '/api/exercises/DP01/unlock-solution',
+      headers: { cookie: s1Cookie },
+    })
+    assert.equal(unlock2.statusCode, 200)
+    assert.equal(unlock2.json().data.unlockedAt, unlockBody.unlockedAt)
+
+    // Subsequent GET for Student1 reveals DP01 ONLY
+    const s1AfterUnlock = await app.inject({
+      method: 'GET',
+      url: '/api/exercises',
+      headers: { cookie: s1Cookie },
+    })
+    const s1Exercises = s1AfterUnlock.json().data.exercises
+    const s1Dp01 = s1Exercises.find((e: { code: string }) => e.code === 'DP01')
+    const s1Gr02 = s1Exercises.find((e: { code: string }) => e.code === 'GR02')
+    assert.equal(s1Dp01.solutionUnlocked, true)
+    assert.equal(s1Dp01.canViewSolution, true)
+    assert.equal(s1Dp01.pdfSolutionUrl, 'https://drive.google.com/file/d/sol1/view')
+    assert.equal(s1Dp01.pdfFileName, 'DP01_loi_giai.pdf')
+    assert.ok(s1Dp01.mainIdea)
+
+    assert.equal(s1Gr02.solutionUnlocked, false)
+    assert.equal(s1Gr02.canViewSolution, false)
+    assert.equal(s1Gr02.pdfSolutionUrl, undefined)
+    assert.equal(s1Gr02.pdfFileName, undefined)
+    assert.equal(s1Gr02.mainIdea, undefined)
+
+    // Student2 STILL cannot see DP01 solution
+    const s2Check = await app.inject({
+      method: 'GET',
+      url: '/api/exercises',
+      headers: { cookie: s2Cookie },
+    })
+    const s2Dp01 = s2Check.json().data.exercises.find((e: { code: string }) => e.code === 'DP01')
+    assert.equal(s2Dp01.solutionUnlocked, false)
+    assert.equal(s2Dp01.canViewSolution, false)
+    assert.equal(s2Dp01.pdfSolutionUrl, undefined)
+    assert.equal(s2Dp01.pdfFileName, undefined)
+    assert.equal(s2Dp01.mainIdea, undefined)
+
+    // 6. RBAC: student gets 403 TEACHER_REQUIRED on teacher routes
+    const sCreate = await app.inject({
+      method: 'POST',
+      url: '/api/exercises',
+      headers: { cookie: s1Cookie },
+      payload: {
+        code: 'NEW01',
+        topic: 'Số học',
+        title: 'Bài mới',
+        source: 'Tự tạo',
+        difficulty: 'Dễ',
+        problemUrl: 'https://example.com/new01',
+      },
+    })
+    assert.equal(sCreate.statusCode, 403)
+    assert.equal(sCreate.json().error.code, 'TEACHER_REQUIRED')
+
+    const sDelete = await app.inject({
+      method: 'DELETE',
+      url: '/api/exercises/BS03',
+      headers: { cookie: s1Cookie },
+    })
+    assert.equal(sDelete.statusCode, 403)
+    assert.equal(sDelete.json().error.code, 'TEACHER_REQUIRED')
+
+    const sLogs = await app.inject({
+      method: 'GET',
+      url: '/api/exercises/unlock-logs',
+      headers: { cookie: s1Cookie },
+    })
+    assert.equal(sLogs.statusCode, 403)
+    assert.equal(sLogs.json().error.code, 'TEACHER_REQUIRED')
+
+    // 7. Teacher login: sees all solution fields without unlocking
+    const teacherLogin = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { email: 'teacher@testgen.local', password: 'Teacher@123456' },
+    })
+    assert.equal(teacherLogin.statusCode, 200)
+    const teacherCookie = extractCookie(teacherLogin.headers['set-cookie'])
+
+    const teacherList = await app.inject({
+      method: 'GET',
+      url: '/api/exercises',
+      headers: { cookie: teacherCookie },
+    })
+    assert.equal(teacherList.statusCode, 200)
+    const teacherData = teacherList.json().data
+    assert.equal(teacherData.isTeacher, true)
+    assert.equal(teacherData.total, 3)
+    for (const ex of teacherData.exercises) {
+      assert.equal(ex.canViewSolution, true)
+      assert.ok(ex.pdfSolutionUrl)
+      assert.ok(ex.pdfFileName)
+      assert.ok(ex.mainIdea)
+    }
+
+    // 8. Teacher adds custom exercise (201) & deletes a sheet exercise
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/api/exercises',
+      headers: { cookie: teacherCookie },
+      payload: {
+        code: 'CUSTOM01',
+        topic: 'Cấu trúc dữ liệu',
+        title: 'Segment Tree cơ bản',
+        source: 'Tự biên soạn',
+        difficulty: 'Khó',
+        problemUrl: 'https://example.com/custom01',
+        pdfSolutionUrl: 'https://drive.google.com/file/d/custom01/view',
+        pdfFileName: 'CUSTOM01.pdf',
+        mainIdea: 'Lazy propagation cho cập nhật đoạn',
+      },
+    })
+    assert.equal(createRes.statusCode, 201)
+    assert.equal(createRes.json().data.exercise.code, 'CUSTOM01')
+    assert.equal(createRes.json().data.exercise.origin, 'custom')
+
+    const deleteSheetRes = await app.inject({
+      method: 'DELETE',
+      url: '/api/exercises/BS03',
+      headers: { cookie: teacherCookie },
+    })
+    assert.equal(deleteSheetRes.statusCode, 200)
+    assert.deepEqual(deleteSheetRes.json().data, { code: 'BS03', deleted: true })
+
+    // Re-verify GET /api/exercises reflects both changes
+    const afterCrud = await app.inject({
+      method: 'GET',
+      url: '/api/exercises',
+      headers: { cookie: teacherCookie },
+    })
+    const afterCrudData = afterCrud.json().data
+    assert.equal(afterCrudData.total, 3) // 3 sheet - 1 deleted + 1 custom
+    assert.ok(
+      afterCrudData.exercises.some(
+        (e: { code: string; origin: string }) => e.code === 'CUSTOM01' && e.origin === 'custom',
+      ),
+    )
+    assert.equal(
+      afterCrudData.exercises.some((e: { code: string }) => e.code === 'BS03'),
+      false,
+    )
+
+    // 9. Teacher checks unlock logs: sees Student1's single idempotent entry
+    const logsRes = await app.inject({
+      method: 'GET',
+      url: '/api/exercises/unlock-logs',
+      headers: { cookie: teacherCookie },
+    })
+    assert.equal(logsRes.statusCode, 200)
+    const logs = logsRes.json().data.logs
+    assert.equal(logs.length, 1)
+    assert.equal(logs[0].userName, 'Học sinh Một')
+    assert.equal(logs[0].userEmail, 'student1@testgen.local')
+    assert.equal(logs[0].exerciseCode, 'DP01')
+    assert.equal(logs[0].exerciseTitle, 'Dãy con "tăng" dài nhất')
+    assert.ok(logs[0].unlockedAt)
+  } finally {
+    await app.close()
+  }
+})

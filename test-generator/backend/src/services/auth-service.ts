@@ -1,0 +1,540 @@
+import {
+  createHmac,
+  randomBytes,
+  randomUUID,
+  scryptSync,
+  timingSafeEqual,
+} from 'node:crypto'
+import type {
+  CreateUserInput,
+  PublicUser,
+  StoredUser,
+  UpdateUserProfileInput,
+  UserRepository,
+  UserRole,
+} from '../models/user-repository.js'
+
+export const SESSION_COOKIE_NAME = 'testgen_session'
+const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7 // 7 days
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+export type AuthErrorCode =
+  | 'AUTH_REQUIRED'
+  | 'TEACHER_REQUIRED'
+  | 'INVALID_CREDENTIALS'
+  | 'EMAIL_TAKEN'
+  | 'VALIDATION_ERROR'
+  | 'USER_NOT_FOUND'
+  | 'SELF_DEMOTION_FORBIDDEN'
+
+export class AuthError extends Error {
+  readonly statusCode: number
+  readonly code: AuthErrorCode
+
+  constructor(code: AuthErrorCode, statusCode: number, message: string) {
+    super(message)
+    this.name = 'AuthError'
+    this.code = code
+    this.statusCode = statusCode
+  }
+}
+
+export function hashPassword(password: string): string {
+  const salt = randomBytes(16).toString('hex')
+  const derived = scryptSync(password, salt, 64).toString('hex')
+  return `scrypt:${salt}:${derived}`
+}
+
+export function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':')
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false
+  const [, salt, expectedHex] = parts
+  if (!salt || !expectedHex) return false
+  try {
+    const derived = scryptSync(password, salt, 64)
+    const expected = Buffer.from(expectedHex, 'hex')
+    if (derived.length !== expected.length) return false
+    return timingSafeEqual(derived, expected)
+  } catch {
+    return false
+  }
+}
+
+function toPublicUser(user: StoredUser): PublicUser {
+  const { passwordHash: _passwordHash, ...publicUser } = user
+  return publicUser
+}
+
+function resolveAuthSecret(env: NodeJS.ProcessEnv): string {
+  const configured = env.AUTH_SECRET?.trim()
+  if (configured && configured.length >= 16) return configured
+  if (env.NODE_ENV === 'production') {
+    throw new Error(
+      'Cần cấu hình AUTH_SECRET (ít nhất 16 ký tự) khi chạy môi trường production.',
+    )
+  }
+  return 'gentest-dev-session-secret-change-in-production'
+}
+
+type SessionPayload = {
+  sub: string
+  role: UserRole
+  exp: number
+}
+
+function signToken(payload: SessionPayload, secret: string): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString(
+    'base64url',
+  )
+  const signature = createHmac('sha256', secret)
+    .update(encoded)
+    .digest('base64url')
+  return `${encoded}.${signature}`
+}
+
+function verifyToken(token: string, secret: string): SessionPayload | null {
+  const parts = token.split('.')
+  if (parts.length !== 2) return null
+  const [encoded, signature] = parts
+  if (!encoded || !signature) return null
+
+  try {
+    const expected = createHmac('sha256', secret).update(encoded).digest()
+    const actual = Buffer.from(signature, 'base64url')
+    if (expected.length !== actual.length) return null
+    if (!timingSafeEqual(expected, actual)) return null
+
+    const parsed = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8'),
+    ) as Partial<SessionPayload>
+    if (
+      typeof parsed.sub !== 'string' ||
+      (parsed.role !== 'teacher' && parsed.role !== 'student') ||
+      typeof parsed.exp !== 'number'
+    ) {
+      return null
+    }
+    if (parsed.exp <= Math.floor(Date.now() / 1000)) return null
+    return {
+      sub: parsed.sub,
+      role: parsed.role,
+      exp: parsed.exp,
+    }
+  } catch {
+    return null
+  }
+}
+
+export function parseCookieHeader(
+  cookieHeader: string | undefined,
+): Record<string, string> {
+  const cookies: Record<string, string> = {}
+  if (!cookieHeader) return cookies
+  for (const part of cookieHeader.split(';')) {
+    const eqIndex = part.indexOf('=')
+    if (eqIndex <= 0) continue
+    const key = part.slice(0, eqIndex).trim()
+    const rawValue = part.slice(eqIndex + 1).trim()
+    try {
+      cookies[key] = decodeURIComponent(rawValue)
+    } catch {
+      cookies[key] = rawValue
+    }
+  }
+  return cookies
+}
+
+export function buildSessionCookie(
+  token: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'HttpOnly',
+    'Path=/',
+    'SameSite=Lax',
+    `Max-Age=${SESSION_TTL_SECONDS}`,
+  ]
+  if (env.NODE_ENV === 'production') {
+    parts.push('Secure')
+  }
+  return parts.join('; ')
+}
+
+export function buildClearSessionCookie(
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'HttpOnly',
+    'Path=/',
+    'SameSite=Lax',
+    'Max-Age=0',
+  ]
+  if (env.NODE_ENV === 'production') {
+    parts.push('Secure')
+  }
+  return parts.join('; ')
+}
+
+export function createInMemoryUserRepository(): UserRepository {
+  const byId = new Map<string, StoredUser>()
+
+  return {
+    async ensureSchema() {},
+    async findByEmail(email: string) {
+      const normalized = email.trim().toLowerCase()
+      for (const user of byId.values()) {
+        if (user.email === normalized) return { ...user }
+      }
+      return null
+    },
+    async findById(id: string) {
+      const user = byId.get(id)
+      return user ? { ...user } : null
+    },
+    async listAll() {
+      return [...byId.values()]
+        .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+        .map(toPublicUser)
+    },
+    async create(input: CreateUserInput) {
+      const now = new Date().toISOString()
+      const email = input.email.trim().toLowerCase()
+      for (const existing of byId.values()) {
+        if (existing.email === email) {
+          throw new Error('UNIQUE constraint failed: users.email')
+        }
+      }
+      const user: StoredUser = {
+        id: input.id,
+        name: input.name.trim(),
+        email,
+        passwordHash: input.passwordHash,
+        role: input.role,
+        organization: (input.organization ?? '').trim(),
+        createdAt: now,
+        updatedAt: now,
+      }
+      byId.set(user.id, user)
+      return toPublicUser(user)
+    },
+    async updateProfile(id: string, input: UpdateUserProfileInput) {
+      const user = byId.get(id)
+      if (!user) return null
+      user.name = input.name.trim()
+      user.organization = input.organization.trim()
+      user.updatedAt = new Date().toISOString()
+      return toPublicUser(user)
+    },
+    async updatePasswordHash(id: string, passwordHash: string) {
+      const user = byId.get(id)
+      if (!user) return false
+      user.passwordHash = passwordHash
+      user.updatedAt = new Date().toISOString()
+      return true
+    },
+    async updateRole(id: string, role: UserRole) {
+      const user = byId.get(id)
+      if (!user) return null
+      user.role = role
+      user.updatedAt = new Date().toISOString()
+      return toPublicUser(user)
+    },
+  }
+}
+
+export interface AuthService {
+  ensureReady(): Promise<void>
+  seedTeacherFromEnv(): Promise<void>
+  issueToken(user: PublicUser): string
+  register(input: {
+    name?: unknown
+    email?: unknown
+    password?: unknown
+    organization?: unknown
+  }): Promise<{ user: PublicUser; token: string }>
+  login(input: {
+    email?: unknown
+    password?: unknown
+  }): Promise<{ user: PublicUser; token: string }>
+  getUserFromToken(token: string | undefined): Promise<PublicUser | null>
+  updateProfile(
+    userId: string,
+    input: { name?: unknown; organization?: unknown },
+  ): Promise<PublicUser>
+  changePassword(
+    userId: string,
+    input: { currentPassword?: unknown; newPassword?: unknown },
+  ): Promise<void>
+  listUsers(): Promise<PublicUser[]>
+  updateUserRole(
+    actorId: string,
+    targetId: string,
+    role: unknown,
+  ): Promise<PublicUser>
+}
+
+export function createAuthService(
+  userRepository: UserRepository,
+  env: NodeJS.ProcessEnv = process.env,
+): AuthService {
+  const secret = resolveAuthSecret(env)
+  let readyPromise: Promise<void> | undefined
+
+  async function seedTeacherFromEnv(): Promise<void> {
+    await userRepository.ensureSchema()
+    const isProd = env.NODE_ENV === 'production'
+    const email = (
+      env.TEACHER_EMAIL?.trim() || (isProd ? '' : 'teacher@testgen.local')
+    ).toLowerCase()
+    const password =
+      env.TEACHER_PASSWORD?.trim() || (isProd ? '' : 'Teacher@123456')
+    const name = env.TEACHER_NAME?.trim() || 'Giáo viên'
+
+    if (!email || !password) return
+    if (!EMAIL_REGEX.test(email)) return
+
+    const existing = await userRepository.findByEmail(email)
+    if (existing) {
+      if (existing.role !== 'teacher') {
+        await userRepository.updateRole(existing.id, 'teacher')
+      }
+      return
+    }
+
+    await userRepository.create({
+      id: randomUUID(),
+      name,
+      email,
+      passwordHash: hashPassword(password),
+      role: 'teacher',
+      organization: '',
+    })
+  }
+
+  async function ensureReady(): Promise<void> {
+    if (!readyPromise) {
+      readyPromise = seedTeacherFromEnv().catch((error) => {
+        readyPromise = undefined
+        throw error
+      })
+    }
+    await readyPromise
+  }
+
+  function issueToken(user: PublicUser): string {
+    return signToken(
+      {
+        sub: user.id,
+        role: user.role,
+        exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
+      },
+      secret,
+    )
+  }
+
+  return {
+    ensureReady,
+    seedTeacherFromEnv,
+    issueToken,
+
+    async register(input) {
+      await ensureReady()
+      const name = typeof input.name === 'string' ? input.name.trim() : ''
+      const email =
+        typeof input.email === 'string' ? input.email.trim().toLowerCase() : ''
+      const password = typeof input.password === 'string' ? input.password : ''
+      const organization =
+        typeof input.organization === 'string' ? input.organization.trim() : ''
+
+      if (name.length < 2 || name.length > 120) {
+        throw new AuthError(
+          'VALIDATION_ERROR',
+          400,
+          'Họ và tên phải có từ 2 đến 120 ký tự.',
+        )
+      }
+      if (!EMAIL_REGEX.test(email) || email.length > 255) {
+        throw new AuthError(
+          'VALIDATION_ERROR',
+          400,
+          'Địa chỉ email không hợp lệ.',
+        )
+      }
+      if (password.length < 8 || password.length > 128) {
+        throw new AuthError(
+          'VALIDATION_ERROR',
+          400,
+          'Mật khẩu phải có từ 8 đến 128 ký tự.',
+        )
+      }
+      if (organization.length > 160) {
+        throw new AuthError(
+          'VALIDATION_ERROR',
+          400,
+          'Tên tổ chức tối đa 160 ký tự.',
+        )
+      }
+
+      const existing = await userRepository.findByEmail(email)
+      if (existing) {
+        throw new AuthError(
+          'EMAIL_TAKEN',
+          409,
+          'Email này đã được đăng ký.',
+        )
+      }
+
+      // Public registration ALWAYS creates a student account.
+      const user = await userRepository.create({
+        id: randomUUID(),
+        name,
+        email,
+        passwordHash: hashPassword(password),
+        role: 'student',
+        organization,
+      })
+
+      return { user, token: issueToken(user) }
+    },
+
+    async login(input) {
+      await ensureReady()
+      const email =
+        typeof input.email === 'string' ? input.email.trim().toLowerCase() : ''
+      const password = typeof input.password === 'string' ? input.password : ''
+
+      if (!email || !password) {
+        throw new AuthError(
+          'INVALID_CREDENTIALS',
+          401,
+          'Email hoặc mật khẩu không đúng.',
+        )
+      }
+
+      const user = await userRepository.findByEmail(email)
+      if (!user || !verifyPassword(password, user.passwordHash)) {
+        throw new AuthError(
+          'INVALID_CREDENTIALS',
+          401,
+          'Email hoặc mật khẩu không đúng.',
+        )
+      }
+
+      const publicUser = toPublicUser(user)
+      return { user: publicUser, token: issueToken(publicUser) }
+    },
+
+    async getUserFromToken(token) {
+      if (!token) return null
+      const payload = verifyToken(token, secret)
+      if (!payload) return null
+      await ensureReady()
+      const user = await userRepository.findById(payload.sub)
+      return user ? toPublicUser(user) : null
+    },
+
+    async updateProfile(userId, input) {
+      await ensureReady()
+      const name = typeof input.name === 'string' ? input.name.trim() : ''
+      const organization =
+        typeof input.organization === 'string' ? input.organization.trim() : ''
+
+      if (name.length < 2 || name.length > 120) {
+        throw new AuthError(
+          'VALIDATION_ERROR',
+          400,
+          'Họ và tên phải có từ 2 đến 120 ký tự.',
+        )
+      }
+      if (organization.length > 160) {
+        throw new AuthError(
+          'VALIDATION_ERROR',
+          400,
+          'Tên tổ chức tối đa 160 ký tự.',
+        )
+      }
+
+      const updated = await userRepository.updateProfile(userId, {
+        name,
+        organization,
+      })
+      if (!updated) {
+        throw new AuthError(
+          'USER_NOT_FOUND',
+          404,
+          'Không tìm thấy tài khoản.',
+        )
+      }
+      return updated
+    },
+
+    async changePassword(userId, input) {
+      await ensureReady()
+      const currentPassword =
+        typeof input.currentPassword === 'string' ? input.currentPassword : ''
+      const newPassword =
+        typeof input.newPassword === 'string' ? input.newPassword : ''
+
+      if (newPassword.length < 8 || newPassword.length > 128) {
+        throw new AuthError(
+          'VALIDATION_ERROR',
+          400,
+          'Mật khẩu mới phải có từ 8 đến 128 ký tự.',
+        )
+      }
+
+      const user = await userRepository.findById(userId)
+      if (!user) {
+        throw new AuthError(
+          'USER_NOT_FOUND',
+          404,
+          'Không tìm thấy tài khoản.',
+        )
+      }
+      if (!verifyPassword(currentPassword, user.passwordHash)) {
+        throw new AuthError(
+          'INVALID_CREDENTIALS',
+          401,
+          'Mật khẩu hiện tại không đúng.',
+        )
+      }
+
+      await userRepository.updatePasswordHash(userId, hashPassword(newPassword))
+    },
+
+    async listUsers() {
+      await ensureReady()
+      return userRepository.listAll()
+    },
+
+    async updateUserRole(actorId, targetId, role) {
+      await ensureReady()
+      if (role !== 'teacher' && role !== 'student') {
+        throw new AuthError(
+          'VALIDATION_ERROR',
+          400,
+          'Vai trò không hợp lệ. Chỉ chấp nhận "teacher" hoặc "student".',
+        )
+      }
+      if (actorId === targetId && role !== 'teacher') {
+        throw new AuthError(
+          'SELF_DEMOTION_FORBIDDEN',
+          400,
+          'Bạn không thể tự hạ quyền Giáo viên của chính mình.',
+        )
+      }
+
+      const updated = await userRepository.updateRole(targetId, role)
+      if (!updated) {
+        throw new AuthError(
+          'USER_NOT_FOUND',
+          404,
+          'Không tìm thấy tài khoản.',
+        )
+      }
+      return updated
+    },
+  }
+}

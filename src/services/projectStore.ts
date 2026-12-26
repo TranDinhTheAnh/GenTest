@@ -3,19 +3,75 @@ import type {
   Project,
   UpdateProjectInput,
 } from '../../test-generator/shared/src/project'
-import { authService } from './authService'
 import { notifyWorkspaceUpdated } from './activityStore'
 
-function storageKey(userId: string) {
-  return `testgen-projects-${userId}`
+const STORAGE_KEY = 'testgen-projects'
+const LEGACY_PREFIX = 'testgen-projects-'
+const LEGACY_SESSION_KEY = 'testgen-auth-session'
+
+function readLegacyArray(key: string): string | null {
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return null
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed) ? raw : null
+  } catch {
+    return null
+  }
+}
+
+function readRawProjects(): string | null {
+  try {
+    const current = localStorage.getItem(STORAGE_KEY)
+    if (current !== null) return current
+
+    const candidates: string[] = []
+    try {
+      const sessionRaw = localStorage.getItem(LEGACY_SESSION_KEY)
+      if (sessionRaw) {
+        const session = JSON.parse(sessionRaw) as { id?: unknown }
+        if (typeof session.id === 'string' && session.id) {
+          candidates.push(`${LEGACY_PREFIX}${session.id}`)
+        }
+      }
+    } catch {
+      // Bỏ qua nếu dữ liệu session cũ không hợp lệ.
+    }
+
+    candidates.push(`${LEGACY_PREFIX}local-guest`)
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i)
+      if (key && key.startsWith(LEGACY_PREFIX) && !candidates.includes(key)) {
+        candidates.push(key)
+      }
+    }
+
+    let firstValid: string | null = null
+    for (const key of candidates) {
+      const raw = readLegacyArray(key)
+      if (!raw) continue
+      if (firstValid === null) firstValid = raw
+      const parsed = JSON.parse(raw) as unknown[]
+      if (parsed.length > 0) {
+        localStorage.setItem(STORAGE_KEY, raw)
+        return raw
+      }
+    }
+
+    if (firstValid !== null) {
+      localStorage.setItem(STORAGE_KEY, firstValid)
+      return firstValid
+    }
+    return null
+  } catch {
+    return null
+  }
 }
 
 export const projectStore = {
   list(): Project[] {
-    const user = authService.getSession()
-    if (!user) return []
     try {
-      const value = localStorage.getItem(storageKey(user.id))
+      const value = readRawProjects()
       return value ? (JSON.parse(value) as Project[]) : []
     } catch {
       return []
@@ -29,8 +85,6 @@ export const projectStore = {
   },
 
   create(input: CreateProjectInput): Project {
-    const user = authService.getSession()
-    if (!user) throw new Error('Bạn cần đăng nhập để tạo dự án.')
     const project: Project = {
       id: crypto.randomUUID(),
       name: input.name,
@@ -79,9 +133,7 @@ export const projectStore = {
   },
 
   save(projects: Project[]) {
-    const user = authService.getSession()
-    if (!user) throw new Error('Bạn cần đăng nhập để lưu dự án.')
-    localStorage.setItem(storageKey(user.id), JSON.stringify(projects))
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(projects))
     notifyWorkspaceUpdated()
   },
 }

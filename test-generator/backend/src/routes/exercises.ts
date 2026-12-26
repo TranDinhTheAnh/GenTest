@@ -1,0 +1,53 @@
+import type { FastifyInstance } from 'fastify'
+import type { AuthService } from '../services/auth-service.js'
+import type { ExerciseService } from '../services/exercise-service.js'
+import { getRequestUser, requireAuth, requireTeacher } from './auth.js'
+
+export async function registerExerciseRoutes(
+  app: FastifyInstance,
+  exerciseService: ExerciseService,
+  authService: AuthService,
+) {
+  app.get('/api/exercises', async (request) => {
+    const user = await getRequestUser(request, authService)
+    const query = (request.query ?? {}) as { refresh?: string }
+    const refresh = query.refresh === '1' || query.refresh === 'true'
+    const data = await exerciseService.list({ user, refresh })
+    return { data }
+  })
+
+  app.get('/api/exercises/unlock-logs', async (request) => {
+    await requireTeacher(request, authService)
+    const logs = await exerciseService.listUnlockLogs(200)
+    return { data: { logs } }
+  })
+
+  app.post('/api/exercises/:code/done', async (request) => {
+    const user = await requireAuth(request, authService)
+    const params = request.params as { code: string }
+    const body = (request.body ?? {}) as { done?: unknown }
+    const data = await exerciseService.setDone(user, params.code, body.done)
+    return { data }
+  })
+
+  app.post('/api/exercises/:code/unlock-solution', async (request) => {
+    const user = await requireAuth(request, authService)
+    const params = request.params as { code: string }
+    const data = await exerciseService.unlockSolution(user, params.code)
+    return { data }
+  })
+
+  app.post('/api/exercises', async (request, reply) => {
+    const user = await requireTeacher(request, authService)
+    const body = (request.body ?? {}) as Record<string, unknown>
+    const exercise = await exerciseService.create(user, body)
+    return reply.code(201).send({ data: { exercise } })
+  })
+
+  app.delete('/api/exercises/:code', async (request) => {
+    const user = await requireTeacher(request, authService)
+    const params = request.params as { code: string }
+    const data = await exerciseService.remove(user, params.code)
+    return { data }
+  })
+}

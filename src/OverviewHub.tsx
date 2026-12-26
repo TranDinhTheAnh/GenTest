@@ -11,6 +11,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import type { Project } from './lib/api'
+import { GlassOptic } from './components/GlassOptic'
 import type { ActivityTool, LocalActivity } from './services/activityStore'
 import {
   formatRelativeTimestamp,
@@ -27,6 +28,7 @@ export type OverviewTargetPage =
   | 'visualizer'
 
 type OverviewHubProps = {
+  theme?: 'dark' | 'light'
   today: string
   overview?: DashboardOverview
   loading: boolean
@@ -540,6 +542,7 @@ function WorkflowShortcuts({
 }
 
 export default function OverviewHub({
+  theme = 'dark',
   today,
   overview,
   loading,
@@ -606,6 +609,7 @@ export default function OverviewHub({
                     className="tool-card"
                     onClick={() => onNavigate(tool.id)}
                   >
+                    <GlassOptic tone={theme} blur={16} liquid />
                     <div className="tool-card-top">
                       <span className="tool-card-icon" aria-hidden="true">
                         <Icon size={18} strokeWidth={1.85} />

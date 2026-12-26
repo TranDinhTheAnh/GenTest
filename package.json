@@ -38,6 +38,7 @@
     "@types/react-dom": "^19.3.0",
     "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^6.3.0",
+    "fragma-ui": "https://fragmaui.io.vn/fragma-ui-1.0.0.tgz",
     "oxlint": "^1.94.0",
     "tailwindcss": "^4.1.0",
     "typescript": "~7.0.2",

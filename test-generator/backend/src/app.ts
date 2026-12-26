@@ -2,14 +2,29 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import cors from '@fastify/cors'
 import multipart from '@fastify/multipart'
 import Fastify, { type FastifyInstance } from 'fastify'
+import type { ExerciseRepository } from './models/exercise-repository.js'
 import type { ProjectRepository } from './models/project-repository.js'
+import type { UserRepository } from './models/user-repository.js'
 import { registerAIRoutes } from './routes/ai.js'
+import { registerAuthRoutes } from './routes/auth.js'
+import { registerExerciseRoutes } from './routes/exercises.js'
 import { registerProjectRoutes } from './routes/projects.js'
 import {
   AIServiceError,
   createDeepSeekAIService,
   type AIService,
 } from './services/ai-service.js'
+import {
+  AuthError,
+  createAuthService,
+  createInMemoryUserRepository,
+} from './services/auth-service.js'
+import {
+  createExerciseService,
+  createInMemoryExerciseRepository,
+  ExerciseError,
+} from './services/exercise-service.js'
+import type { ExerciseSheetLoader } from './services/exercise-sheet.js'
 import {
   createProjectService,
   InvalidProjectInputError,
@@ -32,6 +47,9 @@ export function parseCorsOrigin(raw?: string): CorsOriginOption {
 
 type CreateAppOptions = {
   projectRepository: ProjectRepository
+  userRepository?: UserRepository
+  exerciseRepository?: ExerciseRepository
+  exerciseSheetLoader?: ExerciseSheetLoader
   aiService?: AIService
   corsOrigin?: CorsOriginOption
   logger?: boolean
@@ -39,6 +57,9 @@ type CreateAppOptions = {
 
 export async function createApp({
   projectRepository,
+  userRepository = createInMemoryUserRepository(),
+  exerciseRepository = createInMemoryExerciseRepository(),
+  exerciseSheetLoader,
   aiService = createDeepSeekAIService(),
   corsOrigin = 'http://localhost:5173',
   logger = true,
@@ -72,6 +93,26 @@ export async function createApp({
           'AI provider request failed',
         )
       }
+      return reply.code(error.statusCode).send({
+        error: {
+          code: error.code,
+          message: error.message,
+          requestId: request.id,
+        },
+      })
+    }
+
+    if (error instanceof AuthError) {
+      return reply.code(error.statusCode).send({
+        error: {
+          code: error.code,
+          message: error.message,
+          requestId: request.id,
+        },
+      })
+    }
+
+    if (error instanceof ExerciseError) {
       return reply.code(error.statusCode).send({
         error: {
           code: error.code,
@@ -138,6 +179,13 @@ export async function createApp({
     data: { service: 'gentest-backend', status: 'ok' },
   }))
   app.get('/health', async () => ({ data: { status: 'ok' } }))
+  const authService = createAuthService(userRepository)
+  await registerAuthRoutes(app, authService)
+  await registerExerciseRoutes(
+    app,
+    createExerciseService(exerciseRepository, exerciseSheetLoader),
+    authService,
+  )
   await registerProjectRoutes(app, createProjectService(projectRepository))
   await registerAIRoutes(app, aiService)
 
@@ -155,6 +203,8 @@ function getVercelApp(): Promise<FastifyInstance> {
       const db = createProjectRepositoryFromEnv()
       const app = await createApp({
         projectRepository: db.repository,
+        userRepository: db.userRepository,
+        exerciseRepository: db.exerciseRepository,
         corsOrigin: parseCorsOrigin(process.env.CORS_ORIGIN),
       })
       await app.ready()

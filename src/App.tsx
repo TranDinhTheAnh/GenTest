@@ -3,15 +3,13 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
   Bell,
   BookOpen,
-  Camera,
-  CheckCircle2,
-  ChevronDown,
   Code2,
   Box,
+  ChevronDown,
   FolderKanban,
-  KeyRound,
-  Laptop,
   LayoutDashboard,
+  ListChecks,
+  LogIn,
   LogOut,
   Menu,
   Monitor,
@@ -19,16 +17,15 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Search,
-  Settings,
-  ShieldCheck,
   Sun,
   UserRound,
   X,
   type LucideIcon,
 } from 'lucide-react'
-import AuthPage from './AuthPage'
 import OverviewHub from './OverviewHub'
-import { authService, type AuthUser } from './services/authService'
+import { GlassOptic } from './components/GlassOptic'
+import { AuthModal } from './components/AuthModal'
+import { authService, roleLabel, type AuthUser } from './services/authService'
 import {
   activityStore,
   WORKSPACE_UPDATED_EVENT,
@@ -41,6 +38,7 @@ import {
 import { projectStore } from './services/projectStore'
 import type { Project, SolverLanguage } from './lib/api'
 import './App.css'
+import './glass.css'
 
 type Theme = 'dark' | 'light'
 type PendingSolverSolution = {
@@ -52,10 +50,11 @@ type PendingSolverSolution = {
 type Page =
   | 'overview'
   | 'projects'
+  | 'exercises'
   | 'solver'
   | 'review'
   | 'visualizer'
-  | 'settings'
+  | 'account'
 type LoadState =
   | { status: 'loading' }
   | { status: 'ready'; data: DashboardOverview }
@@ -69,9 +68,11 @@ const dateFormat = new Intl.DateTimeFormat('vi-VN', {
 })
 
 const ProjectsPage = lazy(() => import('./pages/ProjectsPage'))
+const ExercisesPage = lazy(() => import('./pages/ExercisesPage'))
 const SolverPage = lazy(() => import('./SolverPage'))
 const DebuggerPage = lazy(() => import('./DebuggerPage'))
 const VisualizerPage = lazy(() => import('./pages/VisualizerPage'))
+const AccountPage = lazy(() => import('./pages/AccountPage'))
 
 const navGroups: {
   title: string
@@ -100,6 +101,13 @@ const navGroups: {
         Icon: FolderKanban,
         enabled: true,
         page: 'projects',
+      },
+      {
+        id: 'exercises',
+        label: 'Bài tập',
+        Icon: ListChecks,
+        enabled: true,
+        page: 'exercises',
       },
     ],
   },
@@ -137,33 +145,48 @@ function getErrorMessage(error: unknown) {
 }
 
 function Sidebar({
+  theme,
   collapsed,
   mobileOpen,
   activePage,
   projectCount,
-  accountMenuOpen,
+  exerciseCount,
   user,
+  accountMenuOpen,
   onToggleCollapsed,
   onCloseMobile,
+  onNavigate,
+  onOpenAuthModal,
   onToggleAccountMenu,
   onCloseAccountMenu,
-  onNavigate,
   onLogout,
 }: {
+  theme: Theme
   collapsed: boolean
   mobileOpen: boolean
   activePage: Page
   projectCount: number
+  exerciseCount: number | null
+  user: AuthUser | null
   accountMenuOpen: boolean
-  user: AuthUser
   onToggleCollapsed: () => void
   onCloseMobile: () => void
+  onNavigate: (page: Page) => void
+  onOpenAuthModal: () => void
   onToggleAccountMenu: () => void
   onCloseAccountMenu: () => void
-  onNavigate: (page: Page) => void
   onLogout: () => void
 }) {
   const isReducedMotion = useReducedMotion()
+  const initials = user
+    ? user.name
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((part) => part[0])
+        .join('')
+        .toUpperCase() || 'U'
+    : ''
 
   return (
     <>
@@ -185,6 +208,7 @@ function Sidebar({
         className={`sidebar${collapsed ? ' sidebar--collapsed' : ''}${mobileOpen ? ' sidebar--mobile-open' : ''}`}
         aria-label="Điều hướng chính"
       >
+        <GlassOptic tone={theme} blur={22} liquid />
         <div className="sidebar-brand">
           <span className="brand-mark" aria-hidden="true">
             <Monitor className="brand-logo-monitor" size={25} strokeWidth={1.8} />
@@ -211,7 +235,9 @@ function Sidebar({
                   const itemBadge =
                     id === 'projects'
                       ? numberFormat.format(projectCount)
-                      : badge
+                      : id === 'exercises' && exerciseCount !== null && exerciseCount > 0
+                        ? numberFormat.format(exerciseCount)
+                        : badge
                   return (
                     <li key={id}>
                       <button
@@ -241,324 +267,85 @@ function Sidebar({
           ))}
         </nav>
 
-        <div className="sidebar-bottom">
-          <div className="sidebar-account-wrap">
+        <div className="sidebar-auth-footer">
+          {user ? (
+            <div className="sidebar-auth-wrap">
+              <button
+                type="button"
+                className="sidebar-auth-trigger"
+                aria-expanded={accountMenuOpen}
+                aria-controls="sidebar-auth-menu"
+                onClick={onToggleAccountMenu}
+              >
+                <span className="sidebar-auth-avatar" aria-hidden="true">
+                  {initials}
+                </span>
+                <span className="sidebar-auth-copy">
+                  <strong title={user.name}>{user.name}</strong>
+                  <span className={`sidebar-role-text sidebar-role-text--${user.role}`}>
+                    {roleLabel(user.role)}
+                  </span>
+                </span>
+                <ChevronDown size={15} className="sidebar-auth-chevron" aria-hidden="true" />
+              </button>
+
+              <AnimatePresence>
+                {accountMenuOpen && (
+                  <motion.div
+                    id="sidebar-auth-menu"
+                    className="sidebar-auth-menu"
+                    initial={{ opacity: 0, y: isReducedMotion ? 0 : 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: isReducedMotion ? 0 : 6 }}
+                    transition={{ duration: isReducedMotion ? 0.1 : 0.16 }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onNavigate('account')
+                        onCloseAccountMenu()
+                        onCloseMobile()
+                      }}
+                    >
+                      <UserRound size={16} aria-hidden="true" />
+                      <span>Hồ sơ tài khoản</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onCloseAccountMenu()
+                        onCloseMobile()
+                        onLogout()
+                      }}
+                    >
+                      <LogOut size={16} aria-hidden="true" />
+                      <span>Đăng xuất</span>
+                    </button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          ) : (
             <button
               type="button"
-              className="sidebar-account"
-              aria-label={accountMenuOpen ? 'Đóng menu tài khoản' : `Mở menu tài khoản của ${user.name}`}
-              aria-expanded={accountMenuOpen}
-              aria-controls="sidebar-account-menu"
-              onClick={onToggleAccountMenu}
+              className="sidebar-login-button"
+              title="Đăng nhập"
+              onClick={() => {
+                onOpenAuthModal()
+                onCloseMobile()
+              }}
             >
-              <span className="avatar avatar--small" aria-hidden="true">
-                {user.name
-                  .split(/\s+/)
-                  .filter(Boolean)
-                  .slice(0, 2)
-                  .map((part) => part[0])
-                  .join('')
-                  .toUpperCase()
-                  .slice(0, 2)}
-              </span>
-              <span className="account-copy">
-                <strong title={user.name}>{user.name}</strong>
-                <span title={user.role}>{user.role}</span>
-              </span>
-              <ChevronDown size={15} aria-hidden="true" />
+              <LogIn size={17} aria-hidden="true" />
+              <span className="sidebar-login-label">Đăng nhập</span>
             </button>
-            <AnimatePresence>
-              {accountMenuOpen && (
-                <motion.div
-                  id="sidebar-account-menu"
-                  className="sidebar-account-menu"
-                  initial={{ opacity: 0, y: isReducedMotion ? 0 : 5 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: isReducedMotion ? 0 : 5 }}
-                  transition={{ duration: isReducedMotion ? 0.12 : 0.18 }}
-                >
-                  <button
-                    type="button"
-                    aria-current={activePage === 'settings' ? 'page' : undefined}
-                    onClick={() => {
-                      onNavigate('settings')
-                      onCloseMobile()
-                      onCloseAccountMenu()
-                    }}
-                  >
-                    <Settings size={17} strokeWidth={1.8} aria-hidden="true" />
-                    <span>Cài đặt</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onCloseAccountMenu()
-                      onCloseMobile()
-                      onLogout()
-                    }}
-                  >
-                    <LogOut size={17} strokeWidth={1.8} aria-hidden="true" />
-                    <span>Đăng xuất</span>
-                  </button>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
+          )}
         </div>
       </aside>
     </>
   )
 }
 
-function SettingsPage({ user, onUserChange }: {
-  user: AuthUser
-  onUserChange: (user: AuthUser) => void
-}) {
-  const [activeTab, setActiveTab] = useState<'profile' | 'security' | 'access'>('profile')
-  const [name, setName] = useState(user.name)
-  const [email, setEmail] = useState(user.email)
-  const [organization, setOrganization] = useState(user.organization)
-  const [role, setRole] = useState(user.role)
-  const [dirty, setDirty] = useState(false)
-  const [saved, setSaved] = useState(false)
-
-  const saveProfile = () => {
-    try {
-      const updated = authService.updateProfile({ name, email, role, organization })
-      onUserChange(updated)
-      setDirty(false)
-      setSaved(true)
-    } catch {
-      setSaved(false)
-    }
-  }
-
-  const resetProfile = () => {
-    setName(user.name)
-    setEmail(user.email)
-    setOrganization(user.organization)
-    setRole(user.role)
-    setDirty(false)
-    setSaved(false)
-  }
-
-  return (
-    <section className="account-page" aria-labelledby="settings-title">
-      <header className="account-heading">
-        <div>
-          <h1 id="settings-title">Hồ sơ tài khoản</h1>
-          <p>Quản lý thông tin cá nhân, bảo mật và quyền truy cập.</p>
-        </div>
-        {dirty && <span className="account-unsaved">Có thay đổi chưa lưu</span>}
-        {saved && !dirty && (
-          <span className="account-saved" role="status">
-            <CheckCircle2 size={15} aria-hidden="true" />
-            Đã lưu thay đổi
-          </span>
-        )}
-      </header>
-
-      <div className="account-layout">
-        <nav className="account-tabs" aria-label="Mục tài khoản">
-          <button
-            type="button"
-            className={activeTab === 'profile' ? 'account-tab account-tab--active' : 'account-tab'}
-            aria-current={activeTab === 'profile' ? 'page' : undefined}
-            onClick={() => setActiveTab('profile')}
-          >
-            <UserRound size={18} aria-hidden="true" />
-            <span>Hồ sơ</span>
-          </button>
-          <button
-            type="button"
-            className={activeTab === 'security' ? 'account-tab account-tab--active' : 'account-tab'}
-            aria-current={activeTab === 'security' ? 'page' : undefined}
-            onClick={() => setActiveTab('security')}
-          >
-            <KeyRound size={18} aria-hidden="true" />
-            <span>Bảo mật</span>
-          </button>
-          <button
-            type="button"
-            className={activeTab === 'access' ? 'account-tab account-tab--active' : 'account-tab'}
-            aria-current={activeTab === 'access' ? 'page' : undefined}
-            onClick={() => setActiveTab('access')}
-          >
-            <ShieldCheck size={18} aria-hidden="true" />
-            <span>Quyền truy cập</span>
-          </button>
-        </nav>
-
-        <div className="account-content">
-          {activeTab === 'profile' && (
-            <>
-              <section className="account-profile-card" aria-labelledby="profile-identity-title">
-                <div className="account-avatar-wrap">
-                  <span className="account-avatar" aria-hidden="true">
-                    {name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase()}
-                  </span>
-                  <button type="button" className="account-avatar-edit" aria-label="Thay đổi ảnh đại diện">
-                    <Camera size={16} aria-hidden="true" />
-                  </button>
-                </div>
-                <div>
-                  <h2 id="profile-identity-title">{name}</h2>
-                  <p>{role}</p>
-                </div>
-              </section>
-
-              <section className="account-section" aria-labelledby="personal-info-title">
-                <div className="account-section-heading">
-                  <div>
-                    <h2 id="personal-info-title">Thông tin cá nhân</h2>
-                    <p>Thông tin hiển thị trong không gian làm việc.</p>
-                  </div>
-                </div>
-                <div className="account-field-grid">
-                  <label className="account-field">
-                    <span>Họ và tên</span>
-                    <input
-                      value={name}
-                      onChange={(event) => {
-                        setName(event.target.value)
-                        setDirty(true)
-                        setSaved(false)
-                      }}
-                    />
-                  </label>
-                  <label className="account-field">
-                    <span>Vai trò</span>
-                    <select
-                      value={role}
-                      onChange={(event) => {
-                        setRole(event.target.value)
-                        setDirty(true)
-                        setSaved(false)
-                      }}
-                    >
-                      <option>Huấn luyện viên</option>
-                      <option>Người đặt đề</option>
-                      <option>Giảng viên</option>
-                      <option>Học sinh</option>
-                    </select>
-                  </label>
-                  <label className="account-field account-field--wide">
-                    <span>Email</span>
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={(event) => {
-                        setEmail(event.target.value)
-                        setDirty(true)
-                        setSaved(false)
-                      }}
-                    />
-                  </label>
-                  <label className="account-field account-field--wide">
-                    <span>Tổ chức</span>
-                    <input
-                      value={organization}
-                      onChange={(event) => {
-                        setOrganization(event.target.value)
-                        setDirty(true)
-                        setSaved(false)
-                      }}
-                    />
-                  </label>
-                </div>
-                <footer className="account-section-actions">
-                  <button type="button" className="secondary-button" onClick={resetProfile}>Hủy thay đổi</button>
-                  <button type="button" className="primary-button" onClick={saveProfile} disabled={!dirty}>
-                    Lưu thay đổi
-                  </button>
-                </footer>
-              </section>
-            </>
-          )}
-
-          {activeTab === 'security' && (
-            <>
-              <section className="account-section" aria-labelledby="password-title">
-                <div className="account-section-heading">
-                  <div>
-                    <h2 id="password-title">Mật khẩu và xác thực</h2>
-                    <p>Giữ tài khoản được bảo vệ khi truy cập từ thiết bị mới.</p>
-                  </div>
-                </div>
-                <div className="account-security-row">
-                  <div>
-                    <strong>Mật khẩu</strong>
-                    <span>Đổi lần cuối 18 ngày trước</span>
-                  </div>
-                  <button type="button" className="secondary-button">Đổi mật khẩu</button>
-                </div>
-                <div className="account-security-row">
-                  <div>
-                    <strong>Xác thực hai bước</strong>
-                    <span>Chưa bật cho tài khoản minh họa</span>
-                  </div>
-                  <button type="button" className="secondary-button">Thiết lập</button>
-                </div>
-              </section>
-
-              <section className="account-section" aria-labelledby="sessions-title">
-                <div className="account-section-heading">
-                  <div>
-                    <h2 id="sessions-title">Phiên đăng nhập</h2>
-                    <p>Các thiết bị đang truy cập tài khoản.</p>
-                  </div>
-                  <button type="button" className="account-text-action">Đăng xuất thiết bị khác</button>
-                </div>
-                <div className="account-session">
-                  <span className="account-session-icon"><Laptop size={19} aria-hidden="true" /></span>
-                  <div>
-                    <strong>Windows · Chrome</strong>
-                    <span>Thiết bị hiện tại · Hà Nội</span>
-                  </div>
-                  <span className="account-current">Đang hoạt động</span>
-                </div>
-              </section>
-            </>
-          )}
-
-          {activeTab === 'access' && (
-            <section className="account-section" aria-labelledby="access-title">
-              <div className="account-section-heading">
-                <div>
-                  <h2 id="access-title">Quyền trong không gian làm việc</h2>
-                  <p>Vai trò hiện tại xác định các thao tác bạn có thể thực hiện.</p>
-                </div>
-                <span className="account-role-badge">{role}</span>
-              </div>
-              {[
-                ['Quản lý dự án', 'Tạo, sửa và quản lý các dự án bài toán'],
-                ['Giải bài', 'Tạo lời giải và xem phân tích'],
-                ['Tìm lỗi', 'Gửi code và xem kết quả gỡ lỗi'],
-                ['Mô phỏng 3D', 'Quan sát giải thuật và chạy thử mã C++ trong 3D'],
-              ].map(([title, description]) => (
-                <div className="account-permission" key={title}>
-                  <div>
-                    <strong>{title}</strong>
-                    <span>{description}</span>
-                  </div>
-                  <span className="account-permitted">
-                    <CheckCircle2 size={16} aria-hidden="true" />
-                    Được phép
-                  </span>
-                </div>
-              ))}
-            </section>
-          )}
-        </div>
-      </div>
-    </section>
-  )
-}
-
 function App() {
-  const [currentUser, setCurrentUser] = useState<AuthUser | null>(() =>
-    authService.getSession(),
-  )
   const [loadState, setLoadState] = useState<LoadState>({ status: 'loading' })
   const [retryCount, setRetryCount] = useState(0)
   const [now] = useState(() => new Date())
@@ -571,11 +358,12 @@ function App() {
   const [projectCount, setProjectCount] = useState(() =>
     projectStore.list().length,
   )
+  const [exerciseCount, setExerciseCount] = useState<number | null>(null)
   const [collapsed, setCollapsed] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
-  const [openPanel, setOpenPanel] = useState<'notifications' | 'profile' | null>(
-    null,
-  )
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null)
+  const [authModalOpen, setAuthModalOpen] = useState(false)
+  const [openPanel, setOpenPanel] = useState<'notifications' | 'account' | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const searchRef = useRef<HTMLInputElement>(null)
   const isReducedMotion = useReducedMotion()
@@ -592,14 +380,25 @@ function App() {
             ? 'Tìm lỗi'
             : activePage === 'projects'
               ? 'Dự án'
-              : activePage === 'settings'
-                ? 'Hồ sơ tài khoản'
-                : 'Tổng quan'
+              : activePage === 'exercises'
+                ? 'Bài tập'
+                : activePage === 'account'
+                  ? 'Tài khoản'
+                  : 'Tổng quan'
     document.title = `TestGen — ${pageTitle}`
   }, [activePage])
 
   useEffect(() => {
-    if (!currentUser) return
+    let active = true
+    authService.getSession().then((user) => {
+      if (active) setCurrentUser(user)
+    })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  useEffect(() => {
     let active = true
     dashboardService
       .getOverview()
@@ -623,7 +422,7 @@ function App() {
       active = false
       window.removeEventListener(WORKSPACE_UPDATED_EVENT, syncWorkspace)
     }
-  }, [currentUser, retryCount])
+  }, [retryCount])
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -676,25 +475,19 @@ function App() {
     setActivePage(activity.tool)
   }
 
-  if (!currentUser) {
-    return <AuthPage onAuthenticated={setCurrentUser} />
-  }
-
   return (
     <div className="app-shell" data-theme={theme}>
       <Sidebar
+        theme={theme}
         collapsed={collapsed}
         mobileOpen={mobileMenuOpen}
         activePage={activePage}
         projectCount={projectCount}
-        accountMenuOpen={openPanel === 'profile'}
-        user={currentUser!}
+        exerciseCount={exerciseCount}
+        user={currentUser}
+        accountMenuOpen={openPanel === 'account'}
         onToggleCollapsed={() => setCollapsed((value) => !value)}
         onCloseMobile={() => setMobileMenuOpen(false)}
-        onToggleAccountMenu={() =>
-          setOpenPanel((current) => (current === 'profile' ? null : 'profile'))
-        }
-        onCloseAccountMenu={() => setOpenPanel(null)}
         onNavigate={(page) => {
           setActivePage(page)
           if (page === 'overview') {
@@ -703,15 +496,22 @@ function App() {
             setProjectCount(latest.totalProjectCount)
           }
         }}
+        onOpenAuthModal={() => setAuthModalOpen(true)}
+        onToggleAccountMenu={() =>
+          setOpenPanel((current) => (current === 'account' ? null : 'account'))
+        }
+        onCloseAccountMenu={() => setOpenPanel(null)}
         onLogout={() => {
-          authService.logout()
+          void authService.logout()
           setCurrentUser(null)
           setOpenPanel(null)
+          if (activePage === 'account') setActivePage('overview')
         }}
       />
 
       <div className="workspace">
         <header className="topbar">
+          <GlassOptic tone={theme} blur={20} liquid />
           <button
             type="button"
             className="icon-button mobile-menu-button"
@@ -833,8 +633,15 @@ function App() {
                 onPendingSolutionSaved={() => setPendingSolverSolution(undefined)}
               />
             </Suspense>
-          ) : activePage === 'settings' ? (
-            <SettingsPage user={currentUser} onUserChange={setCurrentUser} />
+          ) : activePage === 'exercises' ? (
+            <Suspense fallback={<div className="generator-loading-page">Đang mở bài tập…</div>}>
+              <ExercisesPage
+                user={currentUser}
+                theme={theme}
+                onOpenAuthModal={() => setAuthModalOpen(true)}
+                onExerciseCountChange={setExerciseCount}
+              />
+            </Suspense>
           ) : activePage === 'solver' ? (
             <Suspense fallback={<div className="generator-loading-page">Đang mở trình giải bài…</div>}>
               <SolverPage
@@ -849,12 +656,22 @@ function App() {
             <Suspense fallback={<div className="generator-loading-page">Đang mở công cụ tìm lỗi…</div>}>
               <DebuggerPage theme={theme} />
             </Suspense>
+          ) : activePage === 'account' ? (
+            <Suspense fallback={<div className="generator-loading-page">Đang mở tài khoản…</div>}>
+              <AccountPage
+                user={currentUser}
+                theme={theme}
+                onUserChange={setCurrentUser}
+                onOpenAuthModal={() => setAuthModalOpen(true)}
+              />
+            </Suspense>
           ) : activePage === 'visualizer' ? (
             <Suspense fallback={<div className="generator-loading-page">Đang mở mô phỏng 3D…</div>}>
               <VisualizerPage theme={theme} />
             </Suspense>
           ) : (
             <OverviewHub
+              theme={theme}
               today={today}
               overview={data}
               loading={isLoading}
@@ -875,6 +692,16 @@ function App() {
           </AnimatePresence>
         </main>
       </div>
+
+      <AuthModal
+        open={authModalOpen}
+        theme={theme}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthenticated={(user) => {
+          setCurrentUser(user)
+          setOpenPanel(null)
+        }}
+      />
     </div>
   )
 }

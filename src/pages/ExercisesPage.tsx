@@ -1,0 +1,1026 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
+import {
+  BookOpen,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  ExternalLink,
+  FileText,
+  History,
+  LayoutList,
+  Lightbulb,
+  ListChecks,
+  Lock,
+  LockOpen,
+  Plus,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Trash2,
+} from 'lucide-react'
+import { GlassOptic } from '../components/GlassOptic'
+import { ExerciseAddModal } from '../components/ExerciseAddModal'
+import { isTeacher, type AuthUser } from '../services/authService'
+import {
+  exerciseService,
+  getGuestDoneCodes,
+  setGuestDone,
+  type ExerciseDifficulty,
+  type ExerciseItem,
+  type SolutionUnlockLog,
+} from '../services/exerciseService'
+
+type PageTab = 'list' | 'logs'
+type ViewMode = 'topic' | 'table'
+type DifficultyFilter = 'all' | ExerciseDifficulty
+type StatusFilter = 'all' | 'todo' | 'done'
+
+const DIFFICULTY_OPTIONS: Array<{ value: DifficultyFilter; label: string }> = [
+  { value: 'all', label: 'Tất cả' },
+  { value: 'Dễ', label: 'Dễ' },
+  { value: 'Trung bình', label: 'Trung bình' },
+  { value: 'Khó', label: 'Khó' },
+]
+
+function difficultyTone(difficulty: ExerciseDifficulty): 'easy' | 'medium' | 'hard' {
+  if (difficulty === 'Dễ') return 'easy'
+  if (difficulty === 'Trung bình') return 'medium'
+  return 'hard'
+}
+
+function formatViTimestamp(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  return new Intl.DateTimeFormat('vi-VN', {
+    dateStyle: 'short',
+    timeStyle: 'short',
+  }).format(date)
+}
+
+function getInitials(name: string): string {
+  return (
+    name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0])
+      .join('')
+      .toUpperCase() || 'H'
+  )
+}
+
+const compareNaturalAsc = (a: string, b: string) =>
+  a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' })
+
+const compareExercisesAsc = (a: ExerciseItem, b: ExerciseItem) =>
+  compareNaturalAsc(a.topic, b.topic) ||
+  a.order - b.order ||
+  compareNaturalAsc(a.code, b.code)
+
+const sortTopicsAsc = (list: string[]) => [...list].sort(compareNaturalAsc)
+
+export default function ExercisesPage({
+  user,
+  theme,
+  onOpenAuthModal,
+  onExerciseCountChange,
+}: {
+  user: AuthUser | null
+  theme: 'dark' | 'light'
+  onOpenAuthModal: () => void
+  onExerciseCountChange?: (count: number) => void
+}) {
+  const teacher = isTeacher(user)
+  const isReducedMotion = useReducedMotion()
+
+  const [exercises, setExercises] = useState<ExerciseItem[]>([])
+  const [topics, setTopics] = useState<string[]>([])
+  const [sources, setSources] = useState<string[]>([])
+  const [syncedAt, setSyncedAt] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const [activeTab, setActiveTab] = useState<PageTab>('list')
+  const [viewMode, setViewMode] = useState<ViewMode>('topic')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [selectedTopic, setSelectedTopic] = useState('all')
+  const [selectedSource, setSelectedSource] = useState('all')
+  const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyFilter>('all')
+  const [selectedStatus, setSelectedStatus] = useState<StatusFilter>('all')
+
+  const [guestDoneCodes, setGuestDoneCodes] = useState<string[]>(() =>
+    getGuestDoneCodes(),
+  )
+  const [expandedTopics, setExpandedTopics] = useState<Record<string, boolean>>({})
+  const [expandedSolutions, setExpandedSolutions] = useState<Record<string, boolean>>({})
+  const [busyDoneCodes, setBusyDoneCodes] = useState<Record<string, boolean>>({})
+  const [unlockingCodes, setUnlockingCodes] = useState<Record<string, boolean>>({})
+  const [deletingCodes, setDeletingCodes] = useState<Record<string, boolean>>({})
+  const [confirmDeleteCode, setConfirmDeleteCode] = useState<string | null>(null)
+  const [actionFeedback, setActionFeedback] = useState<string | null>(null)
+
+  const [addModalOpen, setAddModalOpen] = useState(false)
+
+  const [logs, setLogs] = useState<SolutionUnlockLog[]>([])
+  const [loadingLogs, setLoadingLogs] = useState(false)
+  const [logsError, setLogsError] = useState<string | null>(null)
+
+  const effectiveTab: PageTab = teacher ? activeTab : 'list'
+
+  const loadExercises = useCallback(
+    async (refresh = false) => {
+      if (refresh) {
+        setRefreshing(true)
+      } else {
+        setLoading(true)
+      }
+      setError(null)
+      try {
+        const res = await exerciseService.list({ refresh })
+        const sortedTopics = sortTopicsAsc(res.topics)
+        setExercises(res.exercises)
+        setTopics(sortedTopics)
+        setSources(res.sources)
+        setSyncedAt(res.syncedAt)
+        onExerciseCountChange?.(res.total)
+        setExpandedTopics((prev) => {
+          if (Object.keys(prev).length > 0) return prev
+          const firstTopic = sortedTopics[0]
+          return firstTopic ? { [firstTopic]: true } : {}
+        })
+      } catch (err) {
+        setError(
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : 'Không thể tải danh sách bài tập.',
+        )
+      } finally {
+        setLoading(false)
+        setRefreshing(false)
+      }
+    },
+    [onExerciseCountChange],
+  )
+
+  useEffect(() => {
+    let active = true
+    const run = async () => {
+      try {
+        const res = await exerciseService.list()
+        if (!active) return
+        const sortedTopics = sortTopicsAsc(res.topics)
+        setExercises(res.exercises)
+        setTopics(sortedTopics)
+        setSources(res.sources)
+        setSyncedAt(res.syncedAt)
+        onExerciseCountChange?.(res.total)
+        setExpandedTopics((prev) => {
+          if (Object.keys(prev).length > 0) return prev
+          const firstTopic = sortedTopics[0]
+          return firstTopic ? { [firstTopic]: true } : {}
+        })
+        setError(null)
+      } catch (err) {
+        if (!active) return
+        setError(
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : 'Không thể tải danh sách bài tập.',
+        )
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+    void run()
+    return () => {
+      active = false
+    }
+  }, [user?.id, onExerciseCountChange])
+
+  const loadUnlockLogs = useCallback(async () => {
+    setLoadingLogs(true)
+    setLogsError(null)
+    try {
+      const list = await exerciseService.listUnlockLogs()
+      setLogs(list)
+    } catch (err) {
+      setLogsError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Không thể tải nhật ký xem lời giải.',
+      )
+    } finally {
+      setLoadingLogs(false)
+    }
+  }, [])
+
+  const handleSwitchTab = (tab: PageTab) => {
+    setActiveTab(tab)
+    if (tab === 'logs' && teacher) {
+      void loadUnlockLogs()
+    }
+  }
+
+  const guestDoneSet = useMemo(() => new Set(guestDoneCodes), [guestDoneCodes])
+
+  const isExerciseDone = useCallback(
+    (item: ExerciseItem) => (user ? item.done : guestDoneSet.has(item.code)),
+    [user, guestDoneSet],
+  )
+
+  const totalCount = exercises.length
+  const doneCount = useMemo(
+    () => exercises.reduce((acc, item) => acc + (isExerciseDone(item) ? 1 : 0), 0),
+    [exercises, isExerciseDone],
+  )
+  const progressPercent = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0
+
+  const filteredExercises = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase()
+    return exercises
+      .filter((item) => {
+        if (selectedTopic !== 'all' && item.topic !== selectedTopic) return false
+        if (selectedSource !== 'all' && item.source !== selectedSource) return false
+        if (selectedDifficulty !== 'all' && item.difficulty !== selectedDifficulty) return false
+        const done = isExerciseDone(item)
+        if (selectedStatus === 'done' && !done) return false
+        if (selectedStatus === 'todo' && done) return false
+        if (query) {
+          const haystack = `${item.code} ${item.title} ${item.topic} ${item.source}`.toLowerCase()
+          if (!haystack.includes(query)) return false
+        }
+        return true
+      })
+      .sort(compareExercisesAsc)
+  }, [
+    exercises,
+    searchQuery,
+    selectedTopic,
+    selectedSource,
+    selectedDifficulty,
+    selectedStatus,
+    isExerciseDone,
+  ])
+
+  const groupedByTopic = useMemo(() => {
+    const groups = new Map<string, ExerciseItem[]>()
+    for (const item of filteredExercises) {
+      const existing = groups.get(item.topic)
+      if (existing) {
+        existing.push(item)
+      } else {
+        groups.set(item.topic, [item])
+      }
+    }
+    return Array.from(groups.entries())
+      .sort(([topicA], [topicB]) => compareNaturalAsc(topicA, topicB))
+      .map(([topic, items]) => {
+        const sortedItems = [...items].sort(
+          (a, b) => a.order - b.order || compareNaturalAsc(a.code, b.code),
+        )
+        const doneInTopic = sortedItems.filter((item) => isExerciseDone(item)).length
+        return { topic, items: sortedItems, doneInTopic }
+      })
+  }, [filteredExercises, isExerciseDone])
+
+  const hasActiveFilters =
+    searchQuery.trim() !== '' ||
+    selectedTopic !== 'all' ||
+    selectedSource !== 'all' ||
+    selectedDifficulty !== 'all' ||
+    selectedStatus !== 'all'
+
+  const handleResetFilters = () => {
+    setSearchQuery('')
+    setSelectedTopic('all')
+    setSelectedSource('all')
+    setSelectedDifficulty('all')
+    setSelectedStatus('all')
+  }
+
+  const handleToggleDone = async (item: ExerciseItem) => {
+    const nextDone = !isExerciseDone(item)
+    setActionFeedback(null)
+
+    if (!user) {
+      setGuestDoneCodes(setGuestDone(item.code, nextDone))
+      return
+    }
+
+    setBusyDoneCodes((prev) => ({ ...prev, [item.code]: true }))
+    setExercises((prev) =>
+      prev.map((row) => (row.code === item.code ? { ...row, done: nextDone } : row)),
+    )
+    try {
+      await exerciseService.setDone(item.code, nextDone)
+    } catch (err) {
+      setExercises((prev) =>
+        prev.map((row) => (row.code === item.code ? { ...row, done: !nextDone } : row)),
+      )
+      setError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Không thể cập nhật trạng thái bài tập.',
+      )
+    } finally {
+      setBusyDoneCodes((prev) => {
+        const next = { ...prev }
+        delete next[item.code]
+        return next
+      })
+    }
+  }
+
+  const handleRequestSolution = async (item: ExerciseItem) => {
+    if (!user) {
+      onOpenAuthModal()
+      return
+    }
+
+    setUnlockingCodes((prev) => ({ ...prev, [item.code]: true }))
+    setError(null)
+    try {
+      const unlocked = await exerciseService.unlockSolution(item.code)
+      setExercises((prev) =>
+        prev.map((row) =>
+          row.code === item.code
+            ? {
+                ...row,
+                solutionUnlocked: true,
+                canViewSolution: true,
+                pdfSolutionUrl: unlocked.pdfSolutionUrl,
+                pdfFileName: unlocked.pdfFileName,
+                mainIdea: unlocked.mainIdea,
+              }
+            : row,
+        ),
+      )
+      setExpandedSolutions((prev) => ({ ...prev, [item.code]: true }))
+      setActionFeedback(`Đã mở khóa lời giải cho bài ${item.code}.`)
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Không thể mở khóa lời giải.',
+      )
+    } finally {
+      setUnlockingCodes((prev) => {
+        const next = { ...prev }
+        delete next[item.code]
+        return next
+      })
+    }
+  }
+
+  const handleDeleteExercise = async (item: ExerciseItem) => {
+    setDeletingCodes((prev) => ({ ...prev, [item.code]: true }))
+    setError(null)
+    try {
+      await exerciseService.remove(item.code)
+      setExercises((prev) => {
+        const next = prev.filter((row) => row.code !== item.code)
+        onExerciseCountChange?.(next.length)
+        return next
+      })
+      setConfirmDeleteCode(null)
+      setActionFeedback(`Đã xóa bài ${item.code}.`)
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Không thể xóa bài tập.',
+      )
+    } finally {
+      setDeletingCodes((prev) => {
+        const next = { ...prev }
+        delete next[item.code]
+        return next
+      })
+    }
+  }
+
+  const handleCreatedExercise = (created: ExerciseItem) => {
+    setExercises((prev) => {
+      const filtered = prev.filter((item) => item.code !== created.code)
+      const next = [created, ...filtered]
+      onExerciseCountChange?.(next.length)
+      return next
+    })
+    setTopics((prev) =>
+      prev.includes(created.topic) ? prev : [...prev, created.topic].sort(),
+    )
+    setSources((prev) =>
+      prev.includes(created.source) ? prev : [...prev, created.source].sort(),
+    )
+    setExpandedTopics((prev) => ({ ...prev, [created.topic]: true }))
+    setActionFeedback(`Đã thêm bài tập mới ${created.code} — ${created.title}.`)
+  }
+
+  const toggleTopicAccordion = (topic: string) => {
+    setExpandedTopics((prev) => ({ ...prev, [topic]: !prev[topic] }))
+  }
+
+  const toggleSolutionDetails = (code: string) => {
+    setExpandedSolutions((prev) => ({ ...prev, [code]: !prev[code] }))
+  }
+
+  const renderSolutionArea = (item: ExerciseItem, compact = false) => {
+    const canView = teacher || item.solutionUnlocked || item.canViewSolution
+    const isExpanded = Boolean(expandedSolutions[item.code])
+    const isUnlocking = Boolean(unlockingCodes[item.code])
+    const hasPdf = Boolean(item.pdfSolutionUrl?.trim())
+    const hasIdea = Boolean(item.mainIdea?.trim())
+
+    if (!canView) {
+      return (
+        <button
+          type="button"
+          className={`exercises-solution-lock${compact ? ' exercises-solution-lock--compact' : ''}`}
+          disabled={isUnlocking}
+          onClick={() => void handleRequestSolution(item)}
+          title={user ? 'Mở khóa lời giải và ghi nhật ký cho Giáo viên' : 'Đăng nhập để xem lời giải'}
+        >
+          <Lock size={13} aria-hidden="true" />
+          <span>{isUnlocking ? 'Đang mở…' : 'Xin xem lời giải'}</span>
+        </button>
+      )
+    }
+
+    return (
+      <div className="exercises-solution-unlocked">
+        <div className="exercises-solution-actions">
+          {hasPdf ? (
+            <a
+              href={item.pdfSolutionUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="exercises-pdf-link"
+              title={item.pdfFileName || 'Mở PDF lời giải'}
+            >
+              <FileText size={13} aria-hidden="true" />
+              <span>PDF lời giải</span>
+            </a>
+          ) : (
+            <span className="exercises-solution-empty">
+              <LockOpen size={12} aria-hidden="true" />
+              <span>Chưa có PDF</span>
+            </span>
+          )}
+          {hasIdea && (
+            <button
+              type="button"
+              className={`exercises-idea-toggle${isExpanded ? ' exercises-idea-toggle--active' : ''}`}
+              aria-expanded={isExpanded}
+              onClick={() => toggleSolutionDetails(item.code)}
+            >
+              <Lightbulb size={13} aria-hidden="true" />
+              <span>{isExpanded ? 'Ẩn ý tưởng' : 'Ý tưởng chính'}</span>
+            </button>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  const renderDeleteControl = (item: ExerciseItem) => {
+    if (!teacher) return null
+    const isDeleting = Boolean(deletingCodes[item.code])
+    const confirming = confirmDeleteCode === item.code
+
+    if (confirming) {
+      return (
+        <div className="exercises-delete-confirm">
+          <button
+            type="button"
+            className="exercises-delete-yes"
+            disabled={isDeleting}
+            onClick={() => void handleDeleteExercise(item)}
+          >
+            {isDeleting ? 'Đang xóa…' : 'Xác nhận'}
+          </button>
+          <button
+            type="button"
+            className="exercises-delete-no"
+            disabled={isDeleting}
+            onClick={() => setConfirmDeleteCode(null)}
+          >
+            Hủy
+          </button>
+        </div>
+      )
+    }
+
+    return (
+      <button
+        type="button"
+        className="exercises-delete-btn"
+        aria-label={`Xóa bài ${item.code}`}
+        title={`Xóa bài ${item.code}`}
+        onClick={() => setConfirmDeleteCode(item.code)}
+      >
+        <Trash2 size={14} aria-hidden="true" />
+      </button>
+    )
+  }
+
+  const renderExerciseRow = (item: ExerciseItem, showTopic = false) => {
+    const done = isExerciseDone(item)
+    const isBusy = Boolean(busyDoneCodes[item.code])
+    const canView = teacher || item.solutionUnlocked || item.canViewSolution
+    const ideaExpanded = canView && Boolean(item.mainIdea?.trim()) && Boolean(expandedSolutions[item.code])
+
+    return (
+      <article
+        key={item.code}
+        className={`exercises-item${done ? ' exercises-item--done' : ''}`}
+      >
+        <div className="exercises-item-main">
+          <button
+            type="button"
+            className={`exercises-check${done ? ' exercises-check--checked' : ''}`}
+            aria-label={done ? `Đánh dấu chưa làm ${item.code}` : `Đánh dấu đã làm ${item.code}`}
+            aria-pressed={done}
+            disabled={isBusy}
+            onClick={() => void handleToggleDone(item)}
+          >
+            {done && <Check size={13} strokeWidth={2.8} aria-hidden="true" />}
+          </button>
+
+          <div className="exercises-item-content">
+            <div className="exercises-item-top">
+              <span className="exercises-code">{item.code}</span>
+              <span className="exercises-title">{item.title}</span>
+              {item.origin === 'custom' && (
+                <span className="exercises-new-badge">
+                  <Sparkles size={11} aria-hidden="true" />
+                  <span>Mới</span>
+                </span>
+              )}
+            </div>
+
+            <div className="exercises-item-meta">
+              {showTopic && <span className="exercises-topic-tag">{item.topic}</span>}
+              <span className="exercises-source-tag">{item.source}</span>
+              <span
+                className={`exercises-difficulty exercises-difficulty--${difficultyTone(item.difficulty)}`}
+              >
+                {item.difficulty}
+              </span>
+            </div>
+          </div>
+
+          <div className="exercises-item-actions">
+            <a
+              href={item.problemUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="exercises-open-link"
+            >
+              <span>Mở đề</span>
+              <ExternalLink size={13} aria-hidden="true" />
+            </a>
+            {renderSolutionArea(item)}
+            {renderDeleteControl(item)}
+          </div>
+        </div>
+
+        <AnimatePresence initial={false}>
+          {ideaExpanded && (
+            <motion.div
+              className="exercises-idea-panel"
+              initial={isReducedMotion ? false : { opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={isReducedMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
+              transition={{ duration: isReducedMotion ? 0.08 : 0.18 }}
+            >
+              <div className="exercises-idea-inner">
+                <div className="exercises-idea-label">
+                  <Lightbulb size={13} aria-hidden="true" />
+                  <span>Ý tưởng chính</span>
+                </div>
+                <p>{item.mainIdea}</p>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </article>
+    )
+  }
+
+  return (
+    <section className="exercises-page" aria-labelledby="exercises-page-title">
+      <header className="page-heading exercises-header">
+        <div>
+          <h1 id="exercises-page-title">Bài tập</h1>
+          <p className="page-description">
+            Kho bài tập luyện thi theo chủ đề, theo dõi tiến độ làm bài và mở khóa lời giải.
+          </p>
+        </div>
+
+        <div className="exercises-header-actions">
+          {teacher && (
+            <>
+              <button
+                type="button"
+                className="button button--secondary exercises-refresh-btn"
+                disabled={refreshing || loading}
+                onClick={() => void loadExercises(true)}
+              >
+                <RefreshCw
+                  size={15}
+                  className={refreshing ? 'exercises-spin' : undefined}
+                  aria-hidden="true"
+                />
+                <span>{refreshing ? 'Đang đồng bộ…' : 'Làm mới từ Sheet'}</span>
+              </button>
+              <button
+                type="button"
+                className="button button--primary"
+                onClick={() => setAddModalOpen(true)}
+              >
+                <Plus size={16} aria-hidden="true" />
+                <span>Thêm bài tập</span>
+              </button>
+            </>
+          )}
+        </div>
+      </header>
+
+      {teacher && (
+        <div className="exercises-tabs" role="tablist" aria-label="Quản lý bài tập">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveTab === 'list'}
+            className={`exercises-tab${effectiveTab === 'list' ? ' exercises-tab--active' : ''}`}
+            onClick={() => handleSwitchTab('list')}
+          >
+            <ListChecks size={15} aria-hidden="true" />
+            <span>Danh sách bài</span>
+            <span className="exercises-tab-count">{totalCount}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveTab === 'logs'}
+            className={`exercises-tab${effectiveTab === 'logs' ? ' exercises-tab--active' : ''}`}
+            onClick={() => handleSwitchTab('logs')}
+          >
+            <History size={15} aria-hidden="true" />
+            <span>Nhật ký xem lời giải</span>
+          </button>
+        </div>
+      )}
+
+      {error && (
+        <div className="exercises-alert exercises-alert--error" role="alert">
+          <span>{error}</span>
+          <button
+            type="button"
+            className="exercises-alert-dismiss"
+            onClick={() => setError(null)}
+          >
+            Đóng
+          </button>
+        </div>
+      )}
+
+      {actionFeedback && (
+        <div className="exercises-alert exercises-alert--success" role="status">
+          <span>{actionFeedback}</span>
+          <button
+            type="button"
+            className="exercises-alert-dismiss"
+            onClick={() => setActionFeedback(null)}
+          >
+            Đóng
+          </button>
+        </div>
+      )}
+
+      {effectiveTab === 'list' ? (
+        <>
+          <div className="exercises-progress-card">
+            <GlassOptic tone={theme} blur={20} liquid />
+            <div className="exercises-progress-head">
+              <div className="exercises-progress-stats">
+                <span className="exercises-progress-label">Tiến độ hoàn thành</span>
+                <strong className="exercises-progress-value">
+                  Đã làm {doneCount} / {totalCount} bài
+                </strong>
+                {!user && (
+                  <span className="exercises-guest-note">
+                    Lưu tạm trên trình duyệt ·{' '}
+                    <button
+                      type="button"
+                      className="exercises-inline-link"
+                      onClick={onOpenAuthModal}
+                    >
+                      Đăng nhập để đồng bộ
+                    </button>
+                  </span>
+                )}
+              </div>
+              <div className="exercises-progress-right">
+                <span className="exercises-progress-pct">{progressPercent}%</span>
+                {syncedAt && (
+                  <span className="exercises-sync-time">
+                    <Clock size={12} aria-hidden="true" />
+                    <span>Cập nhật {formatViTimestamp(syncedAt)}</span>
+                  </span>
+                )}
+              </div>
+            </div>
+            <div
+              className="exercises-progress-track"
+              role="progressbar"
+              aria-valuenow={progressPercent}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <motion.div
+                className="exercises-progress-fill"
+                initial={false}
+                animate={{ width: `${progressPercent}%` }}
+                transition={{ duration: isReducedMotion ? 0.1 : 0.45, ease: 'easeOut' }}
+              />
+            </div>
+          </div>
+
+          <div className="exercises-toolbar">
+            <GlassOptic tone={theme} blur={18} />
+            <div className="exercises-toolbar-row">
+              <label className="exercises-search">
+                <Search size={15} aria-hidden="true" />
+                <input
+                  type="search"
+                  placeholder="Tìm mã bài, tên bài hoặc chủ đề…"
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                />
+              </label>
+
+              <select
+                className="exercises-select"
+                aria-label="Lọc theo chủ đề"
+                value={selectedTopic}
+                onChange={(event) => setSelectedTopic(event.target.value)}
+              >
+                <option value="all">Tất cả chủ đề</option>
+                {topics.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                className="exercises-select"
+                aria-label="Lọc theo nguồn"
+                value={selectedSource}
+                onChange={(event) => setSelectedSource(event.target.value)}
+              >
+                <option value="all">Tất cả nguồn</option>
+                {sources.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                className="exercises-select"
+                aria-label="Lọc theo trạng thái"
+                value={selectedStatus}
+                onChange={(event) =>
+                  setSelectedStatus(event.target.value as StatusFilter)
+                }
+              >
+                <option value="all">Mọi trạng thái</option>
+                <option value="todo">Chưa làm</option>
+                <option value="done">Đã làm</option>
+              </select>
+            </div>
+
+            <div className="exercises-toolbar-row exercises-toolbar-row--secondary">
+              <div className="exercises-filter-pills" role="group" aria-label="Lọc theo độ khó">
+                {DIFFICULTY_OPTIONS.map((option) => {
+                  const active = selectedDifficulty === option.value
+                  const tone =
+                    option.value === 'all' ? 'all' : difficultyTone(option.value)
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      className={`exercises-filter-pill exercises-filter-pill--${tone}${active ? ' exercises-filter-pill--active' : ''}`}
+                      onClick={() => setSelectedDifficulty(option.value)}
+                    >
+                      {option.label}
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div className="exercises-toolbar-right">
+                <span className="exercises-result-count">
+                  {filteredExercises.length} kết quả
+                </span>
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    className="exercises-reset-btn"
+                    onClick={handleResetFilters}
+                  >
+                    Đặt lại
+                  </button>
+                )}
+                <div className="exercises-view-toggle" role="group" aria-label="Chế độ hiển thị">
+                  <button
+                    type="button"
+                    className={`exercises-view-btn${viewMode === 'topic' ? ' exercises-view-btn--active' : ''}`}
+                    onClick={() => setViewMode('topic')}
+                  >
+                    <BookOpen size={14} aria-hidden="true" />
+                    <span>Theo chủ đề</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`exercises-view-btn${viewMode === 'table' ? ' exercises-view-btn--active' : ''}`}
+                    onClick={() => setViewMode('table')}
+                  >
+                    <LayoutList size={14} aria-hidden="true" />
+                    <span>Bảng phẳng</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {loading ? (
+            <div className="exercises-empty-card">
+              <GlassOptic tone={theme} blur={18} />
+              <RefreshCw size={22} className="exercises-spin" aria-hidden="true" />
+              <p>Đang tải danh sách bài tập…</p>
+            </div>
+          ) : filteredExercises.length === 0 ? (
+            <div className="exercises-empty-card">
+              <GlassOptic tone={theme} blur={18} />
+              <Search size={24} aria-hidden="true" />
+              <h3>Không tìm thấy bài tập phù hợp</h3>
+              <p>Thử thay đổi từ khóa tìm kiếm hoặc đặt lại bộ lọc.</p>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  className="button button--secondary"
+                  onClick={handleResetFilters}
+                >
+                  Đặt lại bộ lọc
+                </button>
+              )}
+            </div>
+          ) : viewMode === 'topic' ? (
+            <div className="exercises-groups">
+              {groupedByTopic.map(({ topic, items, doneInTopic }) => {
+                const isOpen = hasActiveFilters || Boolean(expandedTopics[topic])
+                const groupPct =
+                  items.length > 0 ? Math.round((doneInTopic / items.length) * 100) : 0
+                return (
+                  <section key={topic} className="exercises-group">
+                    <GlassOptic tone={theme} blur={18} />
+                    <button
+                      type="button"
+                      className="exercises-group-header"
+                      aria-expanded={isOpen}
+                      onClick={() => toggleTopicAccordion(topic)}
+                    >
+                      <span className="exercises-group-chevron" aria-hidden="true">
+                        {isOpen ? <ChevronDown size={17} /> : <ChevronRight size={17} />}
+                      </span>
+                      <span className="exercises-group-title">{topic}</span>
+                      <span className="exercises-group-meta">
+                        <span className="exercises-group-count">
+                          {doneInTopic}/{items.length} bài
+                        </span>
+                        <span className="exercises-group-bar" aria-hidden="true">
+                          <span style={{ width: `${groupPct}%` }} />
+                        </span>
+                      </span>
+                    </button>
+
+                    <AnimatePresence initial={false}>
+                      {isOpen && (
+                        <motion.div
+                          className="exercises-group-body"
+                          initial={isReducedMotion ? false : { opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: 'auto' }}
+                          exit={isReducedMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                          transition={{ duration: isReducedMotion ? 0.08 : 0.2 }}
+                        >
+                          {items.map((item) => renderExerciseRow(item, false))}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </section>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="exercises-table-card">
+              <GlassOptic tone={theme} blur={18} />
+              <div className="exercises-table-list">
+                {filteredExercises.map((item) => renderExerciseRow(item, true))}
+              </div>
+            </div>
+          )}
+        </>
+      ) : (
+        <section className="exercises-logs-card">
+          <GlassOptic tone={theme} blur={20} />
+          <div className="exercises-logs-head">
+            <div>
+              <h2>Nhật ký xem lời giải</h2>
+              <p>Ghi nhận học sinh đã mở khóa PDF lời giải hoặc ý tưởng chính.</p>
+            </div>
+            <button
+              type="button"
+              className="button button--secondary"
+              disabled={loadingLogs}
+              onClick={() => void loadUnlockLogs()}
+            >
+              <RefreshCw
+                size={14}
+                className={loadingLogs ? 'exercises-spin' : undefined}
+                aria-hidden="true"
+              />
+              <span>Tải lại</span>
+            </button>
+          </div>
+
+          {logsError && (
+            <p className="auth-error" role="alert">
+              {logsError}
+            </p>
+          )}
+
+          {loadingLogs ? (
+            <p className="exercises-logs-empty">Đang tải nhật ký…</p>
+          ) : logs.length === 0 ? (
+            <div className="exercises-logs-empty">
+              <History size={22} aria-hidden="true" />
+              <p>Chưa có học sinh nào mở khóa lời giải.</p>
+            </div>
+          ) : (
+            <div className="exercises-logs-table-wrap">
+              <table className="exercises-logs-table">
+                <thead>
+                  <tr>
+                    <th>Học sinh</th>
+                    <th>Email</th>
+                    <th>Bài tập</th>
+                    <th>Thời gian mở</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {logs.map((entry) => (
+                    <tr key={entry.id}>
+                      <td>
+                        <div className="exercises-log-user">
+                          <span className="exercises-log-avatar" aria-hidden="true">
+                            {getInitials(entry.userName)}
+                          </span>
+                          <strong>{entry.userName}</strong>
+                        </div>
+                      </td>
+                      <td className="exercises-log-email">{entry.userEmail}</td>
+                      <td>
+                        <div className="exercises-log-exercise">
+                          <span className="exercises-code">{entry.exerciseCode}</span>
+                          <span>{entry.exerciseTitle}</span>
+                        </div>
+                      </td>
+                      <td className="exercises-log-time">
+                        {formatViTimestamp(entry.unlockedAt)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      <ExerciseAddModal
+        open={addModalOpen}
+        theme={theme}
+        existingTopics={topics}
+        existingSources={sources}
+        onClose={() => setAddModalOpen(false)}
+        onCreated={handleCreatedExercise}
+      />
+    </section>
+  )
+}
