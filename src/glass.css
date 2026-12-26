@@ -2993,8 +2993,8 @@
 .exrev-preview blockquote {
   margin: 0.85em 0;
   padding: 8px 14px;
-  border-left: 3px solid var(--app-link);
-  border-radius: 0 10px 10px 0;
+  border: 1px solid var(--app-accent-border);
+  border-radius: 10px;
   color: var(--text-secondary);
   background: var(--app-accent-soft);
 }
