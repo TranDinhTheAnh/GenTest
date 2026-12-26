@@ -8,7 +8,19 @@
       content="Không gian tạo và kiểm chứng bộ test cho bài toán lập trình."
     />
     <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg" />
-    <meta name="theme-color" content="#071d24" />
+    <meta name="theme-color" content="#e4eefb" />
+    <script>
+      try {
+        var saved = localStorage.getItem('testgen:theme');
+        var theme = saved === 'dark' || saved === 'light' ? saved : 'light';
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.style.colorScheme = theme;
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) {
+          meta.setAttribute('content', theme === 'dark' ? '#040814' : '#e4eefb');
+        }
+      } catch (e) {}
+    </script>
     <title>TestGen — Tổng quan</title>
   </head>
   <body>

@@ -1781,15 +1781,27 @@
 }
 
 .exercises-item:hover {
-  background: rgb(255 255 255 / 4%);
+  background: rgb(125 211 252 / 8%);
 }
 
 .app-shell[data-theme='light'] .exercises-item:hover {
-  background: rgb(255 255 255 / 50%);
+  background: rgb(37 99 235 / 9%);
 }
 
 .exercises-item--done {
-  background: color-mix(in srgb, var(--app-success) 5%, transparent);
+  background: rgb(34 197 94 / 12%);
+}
+
+.exercises-item--done:hover {
+  background: rgb(34 197 94 / 18%);
+}
+
+.app-shell[data-theme='light'] .exercises-item--done {
+  background: rgb(34 197 94 / 16%);
+}
+
+.app-shell[data-theme='light'] .exercises-item--done:hover {
+  background: rgb(34 197 94 / 24%);
 }
 
 .exercises-item-main {
@@ -1876,6 +1888,33 @@
 
 .exercises-item--done .exercises-title {
   color: var(--text-secondary);
+}
+
+.exercises-title--link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+  transition: color 150ms ease;
+}
+
+.exercises-title--link:hover,
+.exercises-title--link:focus-visible {
+  color: var(--app-link);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.exercises-title-icon {
+  flex-shrink: 0;
+  opacity: 0.52;
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+
+.exercises-title--link:hover .exercises-title-icon,
+.exercises-title--link:focus-visible .exercises-title-icon {
+  opacity: 1;
+  transform: translate(1px, -1px);
 }
 
 .exercises-new-badge {
@@ -1976,7 +2015,6 @@
   gap: 8px;
 }
 
-.exercises-open-link,
 .exercises-solution-lock,
 .exercises-pdf-link,
 .exercises-idea-toggle {
@@ -1996,20 +2034,6 @@
     border-color 150ms ease,
     background-color 150ms ease,
     color 150ms ease;
-}
-
-.exercises-open-link {
-  color: var(--text-primary);
-  background: rgb(255 255 255 / 7%);
-}
-
-.app-shell[data-theme='light'] .exercises-open-link {
-  background: rgb(255 255 255 / 74%);
-}
-
-.exercises-open-link:hover {
-  border-color: var(--app-accent-border);
-  color: var(--app-link);
 }
 
 .exercises-solution-lock {

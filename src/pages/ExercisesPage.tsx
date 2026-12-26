@@ -611,8 +611,20 @@ export default function ExercisesPage({
 
           <div className="exercises-item-content">
             <div className="exercises-item-top">
-              <span className="exercises-code">{item.code}</span>
-              <span className="exercises-title">{item.title}</span>
+              {item.problemUrl?.trim() ? (
+                <a
+                  href={item.problemUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="exercises-title exercises-title--link"
+                  title={`Mở đề bài ${item.title}`}
+                >
+                  <span>{item.title}</span>
+                  <ExternalLink size={13} className="exercises-title-icon" aria-hidden="true" />
+                </a>
+              ) : (
+                <span className="exercises-title">{item.title}</span>
+              )}
               {item.origin === 'custom' && (
                 <span className="exercises-new-badge">
                   <Sparkles size={11} aria-hidden="true" />
@@ -633,15 +645,6 @@ export default function ExercisesPage({
           </div>
 
           <div className="exercises-item-actions">
-            <a
-              href={item.problemUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="exercises-open-link"
-            >
-              <span>Mở đề</span>
-              <ExternalLink size={13} aria-hidden="true" />
-            </a>
             <div className="exercises-doc-actions">
               {user && item.docStatus && (
                 <span
@@ -856,7 +859,7 @@ export default function ExercisesPage({
                 <Search size={15} aria-hidden="true" />
                 <input
                   type="search"
-                  placeholder="Tìm mã bài, tên bài hoặc chủ đề…"
+                  placeholder="Tìm tên bài, chủ đề hoặc nguồn…"
                   value={searchQuery}
                   onChange={(event) => setSearchQuery(event.target.value)}
                 />

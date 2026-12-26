@@ -41,6 +41,18 @@ import './App.css'
 import './glass.css'
 
 type Theme = 'dark' | 'light'
+
+const THEME_STORAGE_KEY = 'testgen:theme'
+
+function getInitialTheme(): Theme {
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY)
+    if (saved === 'dark' || saved === 'light') return saved
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'light'
+}
 type PendingSolverSolution = {
   projectName: string
   statement: string
@@ -349,7 +361,7 @@ function App() {
   const [loadState, setLoadState] = useState<LoadState>({ status: 'loading' })
   const [retryCount, setRetryCount] = useState(0)
   const [now] = useState(() => new Date())
-  const [theme, setTheme] = useState<Theme>('dark')
+  const [theme, setTheme] = useState<Theme>(getInitialTheme)
   const [activePage, setActivePage] = useState<Page>('overview')
   const [openCreateProjectOnProjects, setOpenCreateProjectOnProjects] =
     useState(false)
@@ -369,6 +381,23 @@ function App() {
   const isReducedMotion = useReducedMotion()
   const isLoading = loadState.status === 'loading'
   const data = loadState.status === 'ready' ? loadState.data : undefined
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme)
+    } catch {
+      // Ignore storage access errors
+    }
+    document.documentElement.dataset.theme = theme
+    document.documentElement.style.colorScheme = theme
+    const metaThemeColor = document.querySelector('meta[name="theme-color"]')
+    if (metaThemeColor) {
+      metaThemeColor.setAttribute(
+        'content',
+        theme === 'dark' ? '#040814' : '#e4eefb',
+      )
+    }
+  }, [theme])
 
   useEffect(() => {
     const pageTitle =
