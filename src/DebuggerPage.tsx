@@ -41,7 +41,6 @@ import {
   type DebuggerAnalysis,
   type DebuggerConfidence,
   type DebuggerIssue,
-  type DebuggerSample,
   type DebuggerTestCase,
 } from './lib/api'
 import {
@@ -142,12 +141,87 @@ function replaceUnique(
   source: string,
   search: string,
   replacement: string,
+  preferredLine?: number,
 ): string | null {
-  const firstMatch = source.indexOf(search)
-  if (firstMatch < 0 || source.indexOf(search, firstMatch + search.length) >= 0) {
+  if (!search) return null
+
+  const lineIndexOf = (offset: number) =>
+    source.slice(0, offset).split('\n').length
+
+  // 1. Exact match (pick unique or closest to preferredLine)
+  const exactMatches: number[] = []
+  let cursor = 0
+  while (cursor <= source.length) {
+    const idx = source.indexOf(search, cursor)
+    if (idx < 0) break
+    exactMatches.push(idx)
+    cursor = idx + Math.max(1, search.length)
+  }
+  if (exactMatches.length === 1) {
+    const idx = exactMatches[0]
+    return `${source.slice(0, idx)}${replacement}${source.slice(idx + search.length)}`
+  }
+  if (exactMatches.length > 1 && preferredLine !== undefined) {
+    const best = exactMatches.reduce((a, b) =>
+      Math.abs(lineIndexOf(a) - preferredLine) <=
+      Math.abs(lineIndexOf(b) - preferredLine)
+        ? a
+        : b,
+    )
+    return `${source.slice(0, best)}${replacement}${source.slice(best + search.length)}`
+  }
+
+  // 2. Line-by-line trimmed match (tolerates CRLF/LF and indentation mismatches)
+  const newline = source.includes('\r\n') ? '\r\n' : '\n'
+  const srcLines = source.split(/\r?\n/)
+  const searchLines = search.replace(/^\r?\n|\r?\n$/g, '').split(/\r?\n/)
+  if (searchLines.length === 0 || searchLines.every((l) => l.trim() === '')) {
     return null
   }
-  return `${source.slice(0, firstMatch)}${replacement}${source.slice(firstMatch + search.length)}`
+  const trimmedSearch = searchLines.map((l) => l.trim())
+  const candidates: number[] = []
+  for (let i = 0; i <= srcLines.length - trimmedSearch.length; i++) {
+    let ok = true
+    for (let j = 0; j < trimmedSearch.length; j++) {
+      if (srcLines[i + j].trim() !== trimmedSearch[j]) {
+        ok = false
+        break
+      }
+    }
+    if (ok) candidates.push(i)
+  }
+  if (candidates.length === 0) return null
+  if (candidates.length > 1 && preferredLine === undefined) return null
+
+  const startLine =
+    candidates.length === 1
+      ? candidates[0]
+      : candidates.reduce((a, b) =>
+          Math.abs(a + 1 - preferredLine!) <= Math.abs(b + 1 - preferredLine!)
+            ? a
+            : b,
+        )
+
+  const baseIndent = srcLines[startLine].match(/^[ \t]*/)![0]
+  const rawRepLines = replacement.replace(/^\r?\n|\r?\n$/g, '').split(/\r?\n/)
+  const repMinIndent = rawRepLines
+    .filter((l) => l.trim().length > 0)
+    .reduce<number>((min, l) => {
+      const len = l.match(/^[ \t]*/)![0].length
+      return Math.min(min, len)
+    }, Infinity)
+  const normalizedRep = rawRepLines.map((l) => {
+    if (l.trim().length === 0) return ''
+    const stripped = Number.isFinite(repMinIndent) ? l.slice(repMinIndent) : l
+    return `${baseIndent}${stripped}`
+  })
+
+  const nextLines = [
+    ...srcLines.slice(0, startLine),
+    ...normalizedRep,
+    ...srcLines.slice(startLine + trimmedSearch.length),
+  ]
+  return nextLines.join(newline)
 }
 
 function sameInput(left: RunInput, right: RunInput) {
@@ -234,7 +308,6 @@ function DebuggerPage({ theme }: { theme: Theme }) {
   const [failedTests, setFailedTests] = useState<FailedTestDraft[]>([
     { id: 0, input: '', expected: '', actual: '' },
   ])
-  const [sampleLoading, setSampleLoading] = useState(false)
   const [runStatus, setRunStatus] = useState<RunStatus>('idle')
   const [runError, setRunError] = useState<string | null>(null)
   const [analysis, setAnalysis] = useState<DebuggerAnalysis | null>(null)
@@ -397,49 +470,6 @@ function DebuggerPage({ theme }: { theme: Theme }) {
     [currentInput, problemAttachment],
   )
 
-  const handleTryExample = useCallback(async () => {
-    setSampleLoading(true)
-    setRunError(null)
-    try {
-      const sample: DebuggerSample = await api.getDebuggerSample()
-      const sampleInput: RunInput = {
-        code: sample.code,
-        language: sample.language,
-        statement: sample.statement,
-        failedTests: sample.failedTests.map((test) => ({ ...test })),
-        attachmentKey: null,
-      }
-      if (statementPreviewUrlRef.current) {
-        URL.revokeObjectURL(statementPreviewUrlRef.current)
-        statementPreviewUrlRef.current = null
-      }
-      setProblemAttachment(null)
-      setStatementAttachmentError('')
-      setCode(sample.code)
-      setLanguage(sample.language)
-      setStatement(sample.statement)
-      setFailedTests(
-        sample.failedTests.map((test) => ({
-          ...test,
-          id: nextFailedTestIdRef.current++,
-        })),
-      )
-      setAnalysis(null)
-      setAnalyzedInput(null)
-      setSelectedIssueId(null)
-      setAppliedFixes({})
-      setFixErrors({})
-      setRunStatus('idle')
-      setActiveMobileTab('code')
-      await runAnalysis(sampleInput)
-    } catch (error: unknown) {
-      setRunError(getErrorMessage(error))
-      setRunStatus('error')
-    } finally {
-      setSampleLoading(false)
-    }
-  }, [runAnalysis])
-
   const navigateToIssue = useCallback(
     (issueId: string, destination: MobileTab = 'code') => {
       const issue = resolvedIssuesRef.current.find(
@@ -509,8 +539,8 @@ function DebuggerPage({ theme }: { theme: Theme }) {
           isWholeLine: true,
           className:
             issue.id === selectedIssueId
-              ? `debugger-line--${issue.confidence} debugger-line--selected`
-              : undefined,
+              ? `debugger-line debugger-line--${issue.confidence} debugger-line--selected`
+              : `debugger-line debugger-line--${issue.confidence}`,
           glyphMarginClassName: `debugger-glyph debugger-glyph--${issue.confidence}`,
           minimap: {
             color: markerColors[issue.confidence],
@@ -693,9 +723,12 @@ function DebuggerPage({ theme }: { theme: Theme }) {
 
   const handleFix = (issue: DebuggerIssue) => {
     const isApplied = appliedFixes[issue.id]
+    const locatedLine =
+      locatedIssues.find((candidate) => candidate?.id === issue.id)?.line ??
+      issue.line
     const nextCode = isApplied
-      ? replaceUnique(code, issue.fix.after, issue.fix.before)
-      : replaceUnique(code, issue.fix.before, issue.fix.after)
+      ? replaceUnique(code, issue.fix.after, issue.fix.before, locatedLine)
+      : replaceUnique(code, issue.fix.before, issue.fix.after, locatedLine)
     if (nextCode === null) {
       setFixErrors((current) => ({
         ...current,
@@ -1301,17 +1334,9 @@ function DebuggerPage({ theme }: { theme: Theme }) {
                   type="button"
                   className="debugger-button debugger-button--primary"
                   onClick={() => void runAnalysis()}
-                  disabled={isEmpty || sampleLoading}
+                  disabled={isEmpty}
                 >
-                  {sampleLoading ? (
-                    <LoaderCircle
-                      size={16}
-                      className="debugger-spinner"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <Play size={15} fill="currentColor" aria-hidden="true" />
-                  )}
+                  <Play size={15} fill="currentColor" aria-hidden="true" />
                   Tìm lỗi
                 </button>
               )}
@@ -1350,7 +1375,7 @@ function DebuggerPage({ theme }: { theme: Theme }) {
           {activeInputSection === 'code' && isEmpty && (
             <div className="debugger-empty-code" role="note">
               <Code2 size={15} aria-hidden="true" />
-              Dán code vào editor hoặc thử ví dụ có sẵn.
+              Dán code vào editor để bắt đầu tìm lỗi.
             </div>
           )}
 
@@ -1496,30 +1521,9 @@ function DebuggerPage({ theme }: { theme: Theme }) {
                     </span>
                     <h3>Chưa có code để phân tích</h3>
                     <p>
-                      Dán lời giải vào editor hoặc tải ví dụ có đủ ba lỗi và
-                      test minh họa.
+                      Dán lời giải vào editor rồi bấm Tìm lỗi để bắt đầu phân
+                      tích.
                     </p>
-                    <button
-                      type="button"
-                      className="debugger-button debugger-button--primary"
-                      onClick={() => void handleTryExample()}
-                      disabled={sampleLoading}
-                    >
-                      {sampleLoading ? (
-                        <LoaderCircle
-                          size={16}
-                          className="debugger-spinner"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <Play
-                          size={15}
-                          fill="currentColor"
-                          aria-hidden="true"
-                        />
-                      )}
-                      Thử với ví dụ
-                    </button>
                   </div>
                 )}
 
@@ -1609,10 +1613,18 @@ function DebuggerPage({ theme }: { theme: Theme }) {
                         const line = currentIssue?.line ?? issue.line
                         const isApplied = Boolean(appliedFixes[issue.id])
                         const canApply = isApplied
-                          ? replaceUnique(code, issue.fix.after, issue.fix.before) !==
-                            null
-                          : replaceUnique(code, issue.fix.before, issue.fix.after) !==
-                            null
+                          ? replaceUnique(
+                              code,
+                              issue.fix.after,
+                              issue.fix.before,
+                              line,
+                            ) !== null
+                          : replaceUnique(
+                              code,
+                              issue.fix.before,
+                              issue.fix.after,
+                              line,
+                            ) !== null
                         const ConfidenceIcon =
                           confidenceIcons[issue.confidence]
                         return (

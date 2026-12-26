@@ -93,7 +93,17 @@ function getInitials(name: string): string {
 const compareNaturalAsc = (a: string, b: string) =>
   a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' })
 
+const DIFFICULTY_RANK: Record<ExerciseDifficulty, number> = {
+  'Dễ': 0,
+  'Trung bình': 1,
+  'Khó': 2,
+}
+
+const compareDifficultyAsc = (a: ExerciseItem, b: ExerciseItem) =>
+  (DIFFICULTY_RANK[a.difficulty] ?? 99) - (DIFFICULTY_RANK[b.difficulty] ?? 99)
+
 const compareExercisesAsc = (a: ExerciseItem, b: ExerciseItem) =>
+  compareDifficultyAsc(a, b) ||
   compareNaturalAsc(a.topic, b.topic) ||
   a.order - b.order ||
   compareNaturalAsc(a.code, b.code)
@@ -106,6 +116,7 @@ export default function ExercisesPage({
   initialTopic,
   initialTab,
   onInitialPresetConsumed,
+  onRouteParamsChange,
   onOpenAuthModal,
   onExerciseCountChange,
 }: {
@@ -114,6 +125,7 @@ export default function ExercisesPage({
   initialTopic?: string | null
   initialTab?: 'list' | 'docs' | 'logs' | null
   onInitialPresetConsumed?: () => void
+  onRouteParamsChange?: (params: { tab: PageTab; topic: string }) => void
   onOpenAuthModal: () => void
   onExerciseCountChange?: (count: number) => void
 }) {
@@ -129,7 +141,7 @@ export default function ExercisesPage({
   const [error, setError] = useState<string | null>(null)
 
   const [activeTab, setActiveTab] = useState<PageTab>(() =>
-    initialTab && (initialTab === 'list' || teacher) ? initialTab : 'list',
+    initialTab ?? 'list',
   )
   const [viewMode, setViewMode] = useState<ViewMode>('topic')
   const [searchQuery, setSearchQuery] = useState('')
@@ -182,11 +194,6 @@ export default function ExercisesPage({
         setSources(res.sources)
         setSyncedAt(res.syncedAt)
         onExerciseCountChange?.(res.total)
-        setExpandedTopics((prev) => {
-          if (Object.keys(prev).length > 0) return prev
-          const firstTopic = sortedTopics[0]
-          return firstTopic ? { [firstTopic]: true } : {}
-        })
       } catch (err) {
         setError(
           err instanceof Error && err.message.trim()
@@ -213,11 +220,6 @@ export default function ExercisesPage({
         setSources(res.sources)
         setSyncedAt(res.syncedAt)
         onExerciseCountChange?.(res.total)
-        setExpandedTopics((prev) => {
-          if (Object.keys(prev).length > 0) return prev
-          const firstTopic = sortedTopics[0]
-          return firstTopic ? { [firstTopic]: true } : {}
-        })
         setError(null)
       } catch (err) {
         if (!active) return
@@ -255,9 +257,15 @@ export default function ExercisesPage({
 
   const handleSwitchTab = (tab: PageTab) => {
     setActiveTab(tab)
+    onRouteParamsChange?.({ tab, topic: selectedTopic })
     if (tab === 'logs' && teacher) {
       void loadUnlockLogs()
     }
+  }
+
+  const handleSelectTopic = (topic: string) => {
+    setSelectedTopic(topic)
+    onRouteParamsChange?.({ tab: effectiveTab, topic })
   }
 
   const guestDoneSet = useMemo(() => new Set(guestDoneCodes), [guestDoneCodes])
@@ -315,7 +323,10 @@ export default function ExercisesPage({
       .sort(([topicA], [topicB]) => compareNaturalAsc(topicA, topicB))
       .map(([topic, items]) => {
         const sortedItems = [...items].sort(
-          (a, b) => a.order - b.order || compareNaturalAsc(a.code, b.code),
+          (a, b) =>
+            compareDifficultyAsc(a, b) ||
+            a.order - b.order ||
+            compareNaturalAsc(a.code, b.code),
         )
         const doneInTopic = sortedItems.filter((item) => isExerciseDone(item)).length
         return { topic, items: sortedItems, doneInTopic }
@@ -331,7 +342,7 @@ export default function ExercisesPage({
 
   const handleResetFilters = () => {
     setSearchQuery('')
-    setSelectedTopic('all')
+    handleSelectTopic('all')
     setSelectedSource('all')
     setSelectedDifficulty('all')
     setSelectedStatus('all')
@@ -884,7 +895,7 @@ export default function ExercisesPage({
                 className="exercises-select"
                 aria-label="Lọc theo chủ đề"
                 value={selectedTopic}
-                onChange={(event) => setSelectedTopic(event.target.value)}
+                onChange={(event) => handleSelectTopic(event.target.value)}
               >
                 <option value="all">Tất cả chủ đề</option>
                 {topics.map((item) => (
@@ -1009,20 +1020,35 @@ export default function ExercisesPage({
                     <GlassOptic tone={theme} blur={18} />
                     <button
                       type="button"
-                      className="exercises-group-header"
+                      className={`exercises-group-header${groupPct >= 100 ? ' exercises-group-header--complete' : ''}`}
                       aria-expanded={isOpen}
                       onClick={() => toggleTopicAccordion(topic)}
                     >
+                      {groupPct > 0 && (
+                        <span
+                          className={`exercises-group-water${groupPct >= 100 ? ' exercises-group-water--complete' : ''}`}
+                          style={{ width: `${groupPct}%` }}
+                          aria-hidden="true"
+                        >
+                          <span className="exercises-group-water-surface" />
+                          {groupPct < 100 && (
+                            <span className="exercises-group-water-wave" />
+                          )}
+                          <span className="exercises-group-bubble exercises-group-bubble--1" />
+                          <span className="exercises-group-bubble exercises-group-bubble--2" />
+                          <span className="exercises-group-bubble exercises-group-bubble--3" />
+                          <span className="exercises-group-bubble exercises-group-bubble--4" />
+                          <span className="exercises-group-bubble exercises-group-bubble--5" />
+                          <span className="exercises-group-bubble exercises-group-bubble--6" />
+                        </span>
+                      )}
                       <span className="exercises-group-chevron" aria-hidden="true">
                         {isOpen ? <ChevronDown size={17} /> : <ChevronRight size={17} />}
                       </span>
                       <span className="exercises-group-title">{topic}</span>
                       <span className="exercises-group-meta">
                         <span className="exercises-group-count">
-                          {doneInTopic}/{items.length} bài
-                        </span>
-                        <span className="exercises-group-bar" aria-hidden="true">
-                          <span style={{ width: `${groupPct}%` }} />
+                          {doneInTopic}/{items.length} bài · {groupPct}%
                         </span>
                       </span>
                     </button>

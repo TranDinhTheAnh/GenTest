@@ -23,6 +23,12 @@ import OverviewHub from './OverviewHub'
 import { GlassOptic } from './components/GlassOptic'
 import { DuskRelay } from './components/DuskRelay'
 import { AuthModal } from './components/AuthModal'
+import {
+  navigateTo,
+  parseLocation,
+  type ExercisesTab,
+  type Page,
+} from './lib/router'
 import { authService, roleLabel, type AuthUser } from './services/authService'
 import './App.css'
 import './glass.css'
@@ -40,13 +46,6 @@ function getInitialTheme(): Theme {
   }
   return 'light'
 }
-type Page =
-  | 'overview'
-  | 'exercises'
-  | 'solver'
-  | 'review'
-  | 'visualizer'
-  | 'account'
 
 const numberFormat = new Intl.NumberFormat('vi-VN')
 const dateFormat = new Intl.DateTimeFormat('vi-VN', {
@@ -319,12 +318,21 @@ function Sidebar({
 function App() {
   const [now] = useState(() => new Date())
   const [theme, setTheme] = useState<Theme>(getInitialTheme)
-  const [activePage, setActivePage] = useState<Page>('overview')
+  const [initialRoute] = useState(() => parseLocation())
+  const [activePage, setActivePage] = useState<Page>(initialRoute.page)
   const [exerciseCount, setExerciseCount] = useState<number | null>(null)
   const [exercisePreset, setExercisePreset] = useState<{
     topic?: string
-    tab?: 'list' | 'docs'
-  } | null>(null)
+    tab?: ExercisesTab
+  } | null>(() =>
+    initialRoute.page === 'exercises' &&
+    (initialRoute.exercisesTopic || initialRoute.exercisesTab)
+      ? {
+          topic: initialRoute.exercisesTopic,
+          tab: initialRoute.exercisesTab,
+        }
+      : null,
+  )
   const [collapsed, setCollapsed] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null)
@@ -333,6 +341,52 @@ function App() {
   const [searchQuery, setSearchQuery] = useState('')
   const searchRef = useRef<HTMLInputElement>(null)
   const isReducedMotion = useReducedMotion()
+
+  const handleNavigate = (
+    page: Page,
+    options?: { replace?: boolean; tab?: ExercisesTab | null; topic?: string | null },
+  ) => {
+    navigateTo(page, options)
+    setActivePage(page)
+    if (page === 'exercises') {
+      setExercisePreset(
+        options?.tab || options?.topic
+          ? {
+              tab: options.tab ?? undefined,
+              topic: options.topic ?? undefined,
+            }
+          : null,
+      )
+    } else {
+      setExercisePreset(null)
+    }
+  }
+
+  useEffect(() => {
+    if (!initialRoute.matched) {
+      navigateTo('overview', { replace: true })
+    }
+  }, [initialRoute.matched])
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const next = parseLocation()
+      if (!next.matched) {
+        navigateTo('overview', { replace: true })
+      }
+      setActivePage(next.page)
+      if (next.page === 'exercises') {
+        setExercisePreset({
+          tab: next.exercisesTab,
+          topic: next.exercisesTopic,
+        })
+      } else {
+        setExercisePreset(null)
+      }
+    }
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
 
   useEffect(() => {
     try {
@@ -417,7 +471,7 @@ function App() {
         onToggleCollapsed={() => setCollapsed((value) => !value)}
         onCloseMobile={() => setMobileMenuOpen(false)}
         onNavigate={(page) => {
-          setActivePage(page)
+          handleNavigate(page)
         }}
         onOpenAuthModal={() => setAuthModalOpen(true)}
         onToggleAccountMenu={() =>
@@ -428,7 +482,7 @@ function App() {
           void authService.logout()
           setCurrentUser(null)
           setOpenPanel(null)
-          if (activePage === 'account') setActivePage('overview')
+          if (activePage === 'account') handleNavigate('overview', { replace: true })
         }}
       />
 
@@ -549,6 +603,11 @@ function App() {
                 initialTopic={exercisePreset?.topic}
                 initialTab={exercisePreset?.tab}
                 onInitialPresetConsumed={() => setExercisePreset(null)}
+                onRouteParamsChange={({ tab, topic }) => {
+                  if (activePage === 'exercises') {
+                    navigateTo('exercises', { replace: true, tab, topic })
+                  }
+                }}
                 onOpenAuthModal={() => setAuthModalOpen(true)}
                 onExerciseCountChange={setExerciseCount}
               />
@@ -581,12 +640,14 @@ function App() {
               user={currentUser}
               searchQuery={searchQuery}
               onNavigate={(page) => {
-                setActivePage(page)
+                handleNavigate(page)
               }}
               onOpenAuthModal={() => setAuthModalOpen(true)}
               onOpenExercisesWithFilter={(opts) => {
-                setExercisePreset(opts)
-                setActivePage('exercises')
+                handleNavigate('exercises', {
+                  topic: opts.topic,
+                  tab: opts.tab,
+                })
               }}
               onExerciseCountChange={setExerciseCount}
             />

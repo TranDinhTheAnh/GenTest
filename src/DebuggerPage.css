@@ -1197,8 +1197,14 @@
   outline-offset: 3px;
 }
 
+.monaco-editor .debugger-line {
+  background-color: rgb(239 68 68 / 14%) !important;
+  box-shadow: inset 3px 0 0 rgb(239 68 68 / 78%);
+}
+
 .monaco-editor .debugger-line--selected {
-  background-color: color-mix(in srgb, var(--app-link) 12%, transparent) !important;
+  background-color: rgb(239 68 68 / 25%) !important;
+  box-shadow: inset 3px 0 0 #ef4444;
 }
 
 .monaco-editor .debugger-glyph {

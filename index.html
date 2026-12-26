@@ -11,6 +11,15 @@
     <meta name="theme-color" content="#e4eefb" />
     <script>
       try {
+        var params = new URLSearchParams(window.location.search);
+        var redirectPath = params.get('p');
+        if (redirectPath) {
+          var base = window.location.pathname.indexOf('/GenTest/') === 0 ? '/GenTest' : '';
+          var normalized = redirectPath.charAt(0) === '/' ? redirectPath : '/' + redirectPath;
+          window.history.replaceState(null, '', base + normalized + window.location.hash);
+        }
+      } catch (e) {}
+      try {
         var saved = localStorage.getItem('testgen:theme');
         var theme = saved === 'dark' || saved === 'light' ? saved : 'light';
         document.documentElement.dataset.theme = theme;
