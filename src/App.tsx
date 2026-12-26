@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+﻿import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
   Bell,
@@ -22,7 +22,6 @@ import {
 import OverviewHub from './OverviewHub'
 import { GlassOptic } from './components/GlassOptic'
 import { DuskRelay } from './components/DuskRelay'
-import { BeaconRail } from './components/BeaconRail'
 import { AuthModal } from './components/AuthModal'
 import { authService, roleLabel, type AuthUser } from './services/authService'
 import './App.css'
@@ -596,19 +595,6 @@ function App() {
           </AnimatePresence>
         </main>
       </div>
-
-      <BeaconRail
-        theme={theme}
-        activePage={activePage}
-        onNavigate={setActivePage}
-        onOpenExercisesWithFilter={(opts) => {
-          setExercisePreset(opts)
-          setActivePage('exercises')
-        }}
-        onToggleTheme={() =>
-          setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
-        }
-      />
 
       <AuthModal
         open={authModalOpen}

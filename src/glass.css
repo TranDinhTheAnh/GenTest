@@ -5074,3 +5074,87 @@
     transition: none !important;
   }
 }
+
+
+/* ---------- 18. Compact Overview + Animated Leaderboard Podium ---------- */
+.ov-page { gap: 16px; }
+.ov-hero { padding: 16px 20px; gap: 14px; }
+.ov-hero-greeting { font-size: clamp(1.25rem, 2vw, 1.55rem); }
+.ov-kpi-grid { gap: 12px; }
+.ov-kpi-card { padding: 11px 14px; gap: 11px; border-radius: 14px; }
+.ov-kpi-icon { width: 34px; height: 34px; border-radius: 10px; }
+.ov-kpi-value { font-size: 1.2rem; }
+.ov-charts-grid { gap: 14px; }
+.ov-card { padding: 14px 16px; gap: 10px; border-radius: 16px; }
+.ov-card-head h2 { font-size: 0.98rem; }
+.ov-orb { width: 116px; height: 116px; }
+.ov-orb-label strong { font-size: 1.5rem; }
+.ov-orb-wrap { padding: 2px 0; gap: 14px; }
+.ov-heatmap { gap: 4px; }
+.ov-heat-cell { min-height: 12px; }
+
+.ov-lb-card { padding: 16px 20px 18px; }
+.ov-lb-card .ov-card-head h2 { display: inline-flex; align-items: center; gap: 7px; }
+.ov-lb-trophy { color: #f59e0b; animation: ovTrophyWiggle 3.2s ease-in-out infinite; transform-origin: 50% 90%; }
+.ov-lb-live {
+  display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px;
+  border: 1px solid var(--app-accent-border); border-radius: 999px;
+  color: var(--app-link); background: var(--app-accent-soft); font-size: 0.72rem; font-weight: 600;
+}
+.ov-lb-layout { display: grid; grid-template-columns: minmax(280px, 0.9fr) minmax(0, 1.1fr); align-items: end; gap: 22px; }
+.ov-podium { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; gap: 10px; min-height: 190px; }
+.ov-podium-slot { position: relative; display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0; }
+.ov-podium-slot--empty { visibility: hidden; }
+.ov-podium-crown { color: #fbbf24; filter: drop-shadow(0 2px 6px rgb(251 191 36 / 55%)); animation: ovCrownFloat 2.4s ease-in-out infinite; }
+.ov-podium-avatar {
+  display: inline-flex; width: 42px; height: 42px; align-items: center; justify-content: center;
+  border: 2px solid var(--app-accent-border); border-radius: 50%; color: var(--app-link);
+  background: var(--app-accent-soft); font-size: 0.82rem; font-weight: 700;
+}
+.ov-podium-slot--1 .ov-podium-avatar {
+  width: 52px; height: 52px; border-color: #fbbf24; color: #92400e;
+  background: linear-gradient(135deg, #fde68a, #fbbf24);
+  animation: ovGoldGlow 2.6s ease-in-out infinite;
+}
+.ov-podium-slot--2 .ov-podium-avatar { border-color: #cbd5e1; color: #334155; background: linear-gradient(135deg, #f1f5f9, #cbd5e1); }
+.ov-podium-slot--3 .ov-podium-avatar { border-color: #fb923c; color: #7c2d12; background: linear-gradient(135deg, #fed7aa, #fb923c); }
+.ov-podium-slot--me .ov-podium-avatar { box-shadow: 0 0 0 3px var(--app-accent-border); }
+.ov-podium-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-size: 0.82rem; }
+.ov-podium-level { color: var(--text-muted); font-size: 0.7rem; }
+.ov-podium-block {
+  position: relative; display: flex; width: 100%; flex-direction: column; align-items: center; justify-content: flex-start;
+  gap: 1px; padding-top: 6px; overflow: hidden; border: 1px solid var(--panel-border); border-bottom: 0;
+  border-radius: 12px 12px 0 0; color: #fff;
+}
+.ov-podium-block::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(110deg, transparent 30%, rgb(255 255 255 / 38%) 50%, transparent 70%);
+  transform: translateX(-120%); animation: ovShine 3.8s ease-in-out infinite;
+}
+.ov-podium-slot--1 .ov-podium-block { background: linear-gradient(180deg, #fbbf24, #d97706); }
+.ov-podium-slot--2 .ov-podium-block { background: linear-gradient(180deg, #94a3b8, #64748b); }
+.ov-podium-slot--3 .ov-podium-block { background: linear-gradient(180deg, #fb923c, #c2410c); }
+.ov-podium-rank { font-size: 1.15rem; font-weight: 800; line-height: 1; }
+.ov-podium-score { font-size: 0.72rem; font-weight: 600; opacity: 0.95; }
+
+.ov-lb-list--compact { gap: 6px; margin: 0; padding: 0; list-style: none; }
+.ov-lb-list--compact .ov-lb-row { padding: 7px 11px; }
+.ov-lb-meter { display: block; height: 5px; overflow: hidden; border-radius: 999px; background: rgb(148 163 184 / 22%); }
+.ov-lb-meter i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #38bdf8, #6366f1); }
+.ov-lb-score { display: inline-flex; align-items: center; gap: 4px; }
+
+.ov-lb-spark { position: absolute; z-index: 1; width: 6px; height: 6px; border-radius: 50%; background: #fbbf24; opacity: 0; pointer-events: none; animation: ovTwinkle 3.4s ease-in-out infinite; }
+.ov-lb-spark--a { top: 22%; left: 14%; }
+.ov-lb-spark--b { top: 38%; left: 30%; animation-delay: 1.1s; background: #38bdf8; }
+.ov-lb-spark--c { top: 16%; left: 24%; animation-delay: 2.1s; background: #a78bfa; }
+
+@keyframes ovCrownFloat { 0%,100% { transform: translateY(0) rotate(-4deg); } 50% { transform: translateY(-4px) rotate(4deg); } }
+@keyframes ovGoldGlow { 0%,100% { box-shadow: 0 0 0 0 rgb(251 191 36 / 45%); } 50% { box-shadow: 0 0 0 8px rgb(251 191 36 / 0%); } }
+@keyframes ovShine { 0%,55% { transform: translateX(-120%); } 100% { transform: translateX(120%); } }
+@keyframes ovTwinkle { 0%,100% { opacity: 0; transform: scale(0.4); } 50% { opacity: 0.9; transform: scale(1.4); } }
+@keyframes ovTrophyWiggle { 0%,80%,100% { transform: rotate(0); } 86% { transform: rotate(-14deg); } 92% { transform: rotate(12deg); } }
+
+@media (max-width: 900px) { .ov-lb-layout { grid-template-columns: minmax(0, 1fr); } }
+@media (prefers-reduced-motion: reduce) {
+  .ov-lb-trophy, .ov-podium-crown, .ov-podium-slot--1 .ov-podium-avatar, .ov-podium-block::after, .ov-lb-spark { animation: none !important; }
+}

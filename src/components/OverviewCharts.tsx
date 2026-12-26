@@ -1,4 +1,4 @@
-import {
+﻿import {
   useEffect,
   useId,
   useMemo,
@@ -279,7 +279,7 @@ export function DifficultyDonutCard({
       </header>
 
       <div className="ov-donut-layout">
-        <div className="ov-chart-box" style={{ height: 200 }}>
+        <div className="ov-chart-box" style={{ height: 150 }}>
           <ResponsiveContainer width="100%" height="100%">
             <PieChart>
               <Pie
@@ -408,7 +408,7 @@ export function ActivityRhythmCard({
         </div>
       </header>
 
-      <div className="ov-chart-box" style={{ height: 200 }}>
+      <div className="ov-chart-box" style={{ height: 150 }}>
         <ResponsiveContainer width="100%" height="100%">
           <AreaChart
             data={recent14}

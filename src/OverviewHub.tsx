@@ -1,20 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+﻿import { useCallback, useEffect, useMemo, useState } from 'react'
 import { motion, useReducedMotion } from 'framer-motion'
 import {
   AlertCircle,
-  ArrowRight,
   Award,
   Calendar,
   CheckCircle2,
-  ClipboardList,
-  ExternalLink,
-  FilePenLine,
   Flame,
   GraduationCap,
   LogIn,
   RefreshCw,
   Sparkles,
-  Trophy,
   UserRound,
 } from 'lucide-react'
 import { GlassOptic } from './components/GlassOptic'
@@ -23,10 +18,9 @@ import {
   ActivityRhythmCard,
   AnimatedNumber,
   DifficultyDonutCard,
-  DocStatusCard,
   LiquidProgressOrb,
-  TopicProgressCard,
 } from './components/OverviewCharts'
+import { LeaderboardPodium } from './components/LeaderboardPodium'
 import { TeacherOverviewPanel } from './components/TeacherOverviewPanel'
 import { isTeacher, type AuthUser } from './services/authService'
 import {
@@ -112,33 +106,10 @@ function getLevelInfo(doneCount: number): {
   }
 }
 
-function getInitials(name: string): string {
-  return (
-    name
-      .split(/\s+/)
-      .filter(Boolean)
-      .slice(0, 2)
-      .map((part) => part[0])
-      .join('')
-      .toUpperCase() || 'H'
-  )
-}
-
-function compareNaturalAsc(a: string, b: string): number {
-  return a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' })
-}
-
-function difficultyRank(diff: ExerciseItem['difficulty']): number {
-  if (diff === 'Dễ') return 0
-  if (diff === 'Trung bình') return 1
-  return 2
-}
-
 export default function OverviewHub({
   theme,
   today,
   user,
-  searchQuery,
   onNavigate,
   onOpenAuthModal,
   onOpenExercisesWithFilter,
@@ -231,57 +202,6 @@ export default function OverviewHub({
     totalExercises > 0 ? Math.round((doneCount / totalExercises) * 100) : 0
 
   const levelInfo = useMemo(() => getLevelInfo(doneCount), [doneCount])
-
-  const suggestedExercises = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase()
-    const todo = exercises.filter((item) => {
-      if (isDone(item)) return false
-      if (!query) return true
-      return `${item.title} ${item.topic} ${item.source} ${item.code}`
-        .toLowerCase()
-        .includes(query)
-    })
-
-    const topicProgress = new Map<string, { done: number; total: number }>()
-    for (const item of exercises) {
-      const cur = topicProgress.get(item.topic) ?? { done: 0, total: 0 }
-      cur.total += 1
-      if (isDone(item)) cur.done += 1
-      topicProgress.set(item.topic, cur)
-    }
-
-    const sorted = [...todo].sort((a, b) => {
-      const progA = topicProgress.get(a.topic)
-      const progB = topicProgress.get(b.topic)
-      const activeA = progA && progA.done > 0 && progA.done < progA.total ? 0 : 1
-      const activeB = progB && progB.done > 0 && progB.done < progB.total ? 0 : 1
-      if (activeA !== activeB) return activeA - activeB
-
-      const diffDiff = difficultyRank(a.difficulty) - difficultyRank(b.difficulty)
-      if (diffDiff !== 0) return diffDiff
-
-      return (
-        compareNaturalAsc(a.topic, b.topic) ||
-        a.order - b.order ||
-        compareNaturalAsc(a.title, b.title)
-      )
-    })
-
-    return sorted.slice(0, 3)
-  }, [exercises, isDone, searchQuery])
-
-  const handleOpenDocByCode = (code: string) => {
-    if (!user) {
-      onOpenAuthModal()
-      return
-    }
-    const found = exercises.find((item) => item.code === code)
-    if (found) {
-      setDocModalExercise(found)
-    } else {
-      onOpenExercisesWithFilter({ tab: 'list' })
-    }
-  }
 
   const pendingOrRevisionCount =
     stats.docBreakdown.submitted + stats.docBreakdown.needsRevision
@@ -442,6 +362,13 @@ export default function OverviewHub({
         />
       ) : (
         <>
+          <LeaderboardPodium
+            theme={theme}
+            entries={stats.leaderboard}
+            signedIn={Boolean(user)}
+            onOpenAuthModal={onOpenAuthModal}
+          />
+
           {/* 4 KPI Cards */}
           <div className="ov-kpi-grid">
             <article className="ov-kpi-card">
@@ -527,161 +454,8 @@ export default function OverviewHub({
               streak={stats.streak}
             />
 
-            <TopicProgressCard
-              theme={theme}
-              exercises={exercises}
-              isDone={isDone}
-              onSelectTopic={(topic) => onOpenExercisesWithFilter({ topic })}
-            />
-
-            <DocStatusCard
-              theme={theme}
-              docBreakdown={stats.docBreakdown}
-              onOpenDocByCode={handleOpenDocByCode}
-            />
           </div>
 
-          {/* Bottom 2-Column Grid */}
-          <div className="ov-bottom-grid">
-            <section className="ov-card">
-              <GlassOptic tone={theme} blur={20} />
-              <div className="ov-card-head">
-                <div>
-                  <h2>Gợi ý 3 bài nên làm tiếp</h2>
-                  <p>Ưu tiên chủ đề đang học dở, từ Dễ đến Trung bình</p>
-                </div>
-                <button
-                  type="button"
-                  className="button button--secondary"
-                  onClick={() => onNavigate('exercises')}
-                >
-                  <ClipboardList size={14} aria-hidden="true" />
-                  <span>Kho bài tập</span>
-                </button>
-              </div>
-
-              {suggestedExercises.length === 0 ? (
-                <p className="ov-empty-text">
-                  Bạn đã hoàn thành tất cả bài tập phù hợp! Tuyệt vời!
-                </p>
-              ) : (
-                <ul className="ov-next-list">
-                  {suggestedExercises.map((item) => (
-                    <li key={item.code} className="ov-next-item">
-                      <div className="ov-next-info">
-                        {item.problemUrl?.trim() ? (
-                          <a
-                            href={item.problemUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="ov-next-title exercises-title--link"
-                            title={`Mở đề bài ${item.title}`}
-                          >
-                            <span>{item.title}</span>
-                            <ExternalLink
-                              size={13}
-                              className="exercises-title-icon"
-                              aria-hidden="true"
-                            />
-                          </a>
-                        ) : (
-                          <span className="ov-next-title">{item.title}</span>
-                        )}
-                        <div className="ov-next-meta">
-                          <span className="exercises-topic-tag">{item.topic}</span>
-                          <span className="exercises-source-tag">{item.source}</span>
-                          <span
-                            className={`exercises-difficulty exercises-difficulty--${
-                              item.difficulty === 'Dễ'
-                                ? 'easy'
-                                : item.difficulty === 'Trung bình'
-                                  ? 'medium'
-                                  : 'hard'
-                            }`}
-                          >
-                            {item.difficulty}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="ov-next-actions">
-                        <button
-                          type="button"
-                          className="exercises-doc-btn"
-                          onClick={() => {
-                            if (!user) {
-                              onOpenAuthModal()
-                              return
-                            }
-                            setDocModalExercise(item)
-                          }}
-                        >
-                          <FilePenLine size={13} aria-hidden="true" />
-                          <span>Ghi lời giải</span>
-                        </button>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-
-            <section className="ov-card">
-              <GlassOptic tone={theme} blur={20} />
-              <div className="ov-card-head">
-                <div>
-                  <h2>Bảng xếp hạng lớp</h2>
-                  <p>Điểm = bài đã làm × 10 + lời giải đã duyệt × 15</p>
-                </div>
-                <Trophy size={18} className="ov-lb-trophy" aria-hidden="true" />
-              </div>
-
-              {!user ? (
-                <div className="ov-lb-guest">
-                  <p>Đăng nhập để xem thứ hạng của bạn trong lớp.</p>
-                  <button
-                    type="button"
-                    className="button button--primary"
-                    onClick={onOpenAuthModal}
-                  >
-                    <span>Đăng nhập ngay</span>
-                    <ArrowRight size={15} aria-hidden="true" />
-                  </button>
-                </div>
-              ) : stats.leaderboard.length === 0 ? (
-                <p className="ov-empty-text">Chưa có dữ liệu xếp hạng.</p>
-              ) : (
-                <ol className="ov-lb-list">
-                  {stats.leaderboard.map((entry) => (
-                    <li
-                      key={`${entry.rank}-${entry.name}`}
-                      className={`ov-lb-row${entry.isCurrentUser ? ' ov-lb-row--me' : ''}`}
-                    >
-                      <span
-                        className={`ov-lb-rank${
-                          entry.rank <= 3 ? ` ov-lb-medal--${entry.rank}` : ''
-                        }`}
-                      >
-                        {entry.rank}
-                      </span>
-                      <span className="ov-lb-avatar" aria-hidden="true">
-                        {getInitials(entry.name)}
-                      </span>
-                      <div className="ov-lb-info">
-                        <strong>
-                          {entry.name}
-                          {entry.isCurrentUser ? ' (Bạn)' : ''}
-                        </strong>
-                        <span>
-                          {entry.level} · {entry.doneCount} bài · {entry.approvedDocs} lời giải duyệt
-                        </span>
-                      </div>
-                      <span className="ov-lb-score">{entry.score}đ</span>
-                    </li>
-                  ))}
-                </ol>
-              )}
-            </section>
-          </div>
         </>
       )}
 
