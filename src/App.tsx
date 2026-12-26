@@ -188,7 +188,7 @@ function Sidebar({
             <Monitor className="brand-logo-monitor" size={25} strokeWidth={1.8} />
             <Code2 className="brand-logo-code" size={12} strokeWidth={2.2} />
           </span>
-          <span className="brand-name" title="TestGen">TestGen</span>
+          <span className="brand-name" title="CodeBase">CodeBase</span>
           <button
             type="button"
             className="icon-button sidebar-collapse"
@@ -365,7 +365,7 @@ function App() {
               : activePage === 'account'
                 ? 'Tài khoản'
                 : 'Tổng quan'
-    document.title = `TestGen — ${pageTitle}`
+    document.title = `CodeBase — ${pageTitle}`
   }, [activePage])
 
   useEffect(() => {

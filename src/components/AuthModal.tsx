@@ -92,7 +92,7 @@ export function AuthModal({
             <div className="auth-modal-header">
               <div>
                 <h2 id="auth-modal-title">
-                  {mode === 'login' ? 'Đăng nhập TestGen' : 'Tạo tài khoản Học sinh'}
+                  {mode === 'login' ? 'Đăng nhập CodeBase' : 'Tạo tài khoản Học sinh'}
                 </h2>
                 <p>
                   {mode === 'login'
