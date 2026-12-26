@@ -16,6 +16,12 @@ export async function registerExerciseRoutes(
     return { data }
   })
 
+  app.get('/api/exercises/overview-stats', async (request) => {
+    const user = await getRequestUser(request, authService)
+    const data = await exerciseService.getOverviewStats(user)
+    return { data }
+  })
+
   app.get('/api/exercises/unlock-logs', async (request) => {
     await requireTeacher(request, authService)
     const logs = await exerciseService.listUnlockLogs(200)

@@ -66,6 +66,22 @@ type D1ExerciseDocStatusRow = {
   status: string
 }
 
+type D1UserDoneProgressRow = {
+  exercise_code: string
+  updated_at: string
+}
+
+type D1AllDoneProgressRow = {
+  user_id: string
+  exercise_code: string
+  updated_at: string
+}
+
+type D1StudentRow = {
+  id: string
+  name: string
+}
+
 function normalizeDifficulty(value: string): ExerciseDifficulty {
   if (value === 'Dễ' || value === 'Khó' || value === 'Trung bình') {
     return value
@@ -508,6 +524,57 @@ export function createD1ExerciseRepository(client: D1Client): ExerciseRepository
       )
       const row = updated.results[0]
       return row ? mapDocRow(row) : null
+    },
+
+    async listUserDoneProgress(
+      userId: string,
+    ): Promise<Array<{ exerciseCode: string; updatedAt: string }>> {
+      await ensureSchema()
+      const result = await client.query<D1UserDoneProgressRow>(
+        'SELECT exercise_code, updated_at FROM exercise_progress WHERE user_id = ? AND done = 1',
+        [userId],
+      )
+      return result.results.map((row) => ({
+        exerciseCode: row.exercise_code,
+        updatedAt: row.updated_at,
+      }))
+    },
+
+    async listUserDocs(userId: string): Promise<ExerciseDocRecord[]> {
+      await ensureSchema()
+      const result = await client.query<D1ExerciseDocRow>(
+        `SELECT id, user_id, user_name, user_email, exercise_code, exercise_title, content, status, teacher_feedback, reviewed_by, reviewed_at, created_at, updated_at
+         FROM exercise_docs
+         WHERE user_id = ?
+         ORDER BY updated_at DESC`,
+        [userId],
+      )
+      return result.results.map(mapDocRow)
+    },
+
+    async listAllDoneProgress(): Promise<
+      Array<{ userId: string; exerciseCode: string; updatedAt: string }>
+    > {
+      await ensureSchema()
+      const result = await client.query<D1AllDoneProgressRow>(
+        'SELECT user_id, exercise_code, updated_at FROM exercise_progress WHERE done = 1',
+      )
+      return result.results.map((row) => ({
+        userId: row.user_id,
+        exerciseCode: row.exercise_code,
+        updatedAt: row.updated_at,
+      }))
+    },
+
+    async listStudents(): Promise<Array<{ id: string; name: string }>> {
+      await ensureSchema()
+      const result = await client.query<D1StudentRow>(
+        "SELECT id, name FROM users WHERE role = 'student' ORDER BY name ASC",
+      )
+      return result.results.map((row) => ({
+        id: row.id,
+        name: row.name,
+      }))
     },
   }
 }

@@ -731,3 +731,267 @@ test('exercise docs API: guest 401, draft/submitted lifecycle, student privacy, 
     await app.close()
   }
 })
+
+test('overview-stats API: guest zeros, student streak/docs/leaderboard without email, teacher classOverview', async () => {
+  const sheetLoader = createExerciseSheetLoader({
+    url: 'https://example.com/exercises.csv',
+    fetchImpl: async () => new Response(SAMPLE_CSV, { status: 200 }),
+  })
+
+  const exerciseRepository = createInMemoryExerciseRepository({
+    seedStudents: [],
+  })
+
+  const app = await createApp({
+    projectRepository: createStubProjectRepository(),
+    userRepository: createInMemoryUserRepository(),
+    exerciseRepository,
+    exerciseSheetLoader: sheetLoader,
+    logger: false,
+  })
+
+  try {
+    // 1. Guest: HTTP 200, 28 zero days, zero streak/docs, empty leaderboard, no classOverview
+    const guestRes = await app.inject({
+      method: 'GET',
+      url: '/api/exercises/overview-stats',
+    })
+    assert.equal(guestRes.statusCode, 200)
+    const guestStats = guestRes.json().data
+    assert.equal(guestStats.dailyActivity.length, 28)
+    for (const point of guestStats.dailyActivity) {
+      assert.equal(point.doneCount, 0)
+      assert.equal(point.docCount, 0)
+      assert.equal(point.total, 0)
+    }
+    assert.deepEqual(guestStats.streak, {
+      current: 0,
+      longest: 0,
+      activeToday: false,
+    })
+    assert.deepEqual(guestStats.docBreakdown, {
+      draft: 0,
+      submitted: 0,
+      approved: 0,
+      needsRevision: 0,
+      needsRevisionItems: [],
+    })
+    assert.deepEqual(guestStats.leaderboard, [])
+    assert.equal('classOverview' in guestStats, false)
+
+    // Register two students
+    const s1Reg = await app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: {
+        name: 'Bảo Nam',
+        email: 'baonam@testgen.local',
+        password: 'Password123!',
+      },
+    })
+    assert.equal(s1Reg.statusCode, 201)
+    const s1User = s1Reg.json().data.user
+    const s1Cookie = extractCookie(s1Reg.headers['set-cookie'])
+
+    const s2Reg = await app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: {
+        name: 'Minh Anh',
+        email: 'minhanh@testgen.local',
+        password: 'Password123!',
+      },
+    })
+    assert.equal(s2Reg.statusCode, 201)
+    const s2User = s2Reg.json().data.user
+    const s2Cookie = extractCookie(s2Reg.headers['set-cookie'])
+
+    // Student 1 marks DP01 done, submits GR02 (will be marked needs_revision), submits BS03 (will be approved)
+    await app.inject({
+      method: 'POST',
+      url: '/api/exercises/DP01/done',
+      headers: { cookie: s1Cookie },
+      payload: { done: true },
+    })
+
+    const s1Gr02DocRes = await app.inject({
+      method: 'PUT',
+      url: '/api/exercises/GR02/doc',
+      headers: { cookie: s1Cookie },
+      payload: { content: 'Bài GR02 cần sửa', status: 'submitted' },
+    })
+    const s1Gr02DocId = s1Gr02DocRes.json().data.doc.id
+
+    const s1Bs03DocRes = await app.inject({
+      method: 'PUT',
+      url: '/api/exercises/BS03/doc',
+      headers: { cookie: s1Cookie },
+      payload: { content: 'Bài BS03 rất tốt', status: 'submitted' },
+    })
+    const s1Bs03DocId = s1Bs03DocRes.json().data.doc.id
+
+    // Student 2 submits DP01 (stays pending for Teacher classOverview)
+    const s2Dp01DocRes = await app.inject({
+      method: 'PUT',
+      url: '/api/exercises/DP01/doc',
+      headers: { cookie: s2Cookie },
+      payload: { content: 'Bài DP01 chờ duyệt', status: 'submitted' },
+    })
+    const s2Dp01DocId = s2Dp01DocRes.json().data.doc.id
+
+    // Teacher logs in and reviews Student 1's docs
+    const teacherLogin = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { email: 'teacher@testgen.local', password: 'Teacher@123456' },
+    })
+    assert.equal(teacherLogin.statusCode, 200)
+    const teacherCookie = extractCookie(teacherLogin.headers['set-cookie'])
+
+    await app.inject({
+      method: 'PATCH',
+      url: `/api/exercises/docs/${s1Gr02DocId}/review`,
+      headers: { cookie: teacherCookie },
+      payload: {
+        status: 'needs_revision',
+        teacherFeedback: 'Kiểm tra lại điều kiện biên của Dijkstra.',
+      },
+    })
+
+    await app.inject({
+      method: 'PATCH',
+      url: `/api/exercises/docs/${s1Bs03DocId}/review`,
+      headers: { cookie: teacherCookie },
+      payload: {
+        status: 'approved',
+        teacherFeedback: 'Đạt yêu cầu!',
+      },
+    })
+
+    // 2. Student 1 overview stats: 28 days, streak >= 1, docBreakdown accurate, no email in leaderboard, no classOverview
+    const s1StatsRes = await app.inject({
+      method: 'GET',
+      url: '/api/exercises/overview-stats',
+      headers: { cookie: s1Cookie },
+    })
+    assert.equal(s1StatsRes.statusCode, 200)
+    const s1Stats = s1StatsRes.json().data
+    assert.equal(s1Stats.dailyActivity.length, 28)
+    assert.ok(s1Stats.streak.current >= 1)
+    assert.equal(s1Stats.streak.activeToday, true)
+    assert.equal(s1Stats.docBreakdown.needsRevision, 1)
+    assert.equal(s1Stats.docBreakdown.approved, 1)
+    assert.equal(s1Stats.docBreakdown.submitted, 0)
+    assert.equal(s1Stats.docBreakdown.draft, 0)
+    assert.equal(s1Stats.docBreakdown.needsRevisionItems.length, 1)
+    assert.equal(s1Stats.docBreakdown.needsRevisionItems[0].exerciseCode, 'GR02')
+    assert.equal(
+      s1Stats.docBreakdown.needsRevisionItems[0].teacherFeedback,
+      'Kiểm tra lại điều kiện biên của Dijkstra.',
+    )
+
+    assert.ok(s1Stats.leaderboard.length >= 1)
+    for (const entry of s1Stats.leaderboard) {
+      assert.equal('email' in entry, false)
+    }
+    const s1LbEntry = s1Stats.leaderboard.find((e: { isCurrentUser: boolean }) => e.isCurrentUser)
+    assert.ok(s1LbEntry)
+    assert.equal(s1LbEntry.doneCount, 2) // DP01 manual + BS03 auto-done on approve
+    assert.equal(s1LbEntry.approvedDocs, 1)
+    assert.equal(s1LbEntry.score, 2 * 10 + 1 * 15)
+    assert.equal('classOverview' in s1Stats, false)
+
+    // Verify in-memory repository also has no email leakage when seeded explicitly
+    const seededRepo = createInMemoryExerciseRepository({
+      seedStudents: [
+        { id: s1User.id, name: s1User.name },
+        { id: s2User.id, name: s2User.name },
+      ],
+    })
+    await seededRepo.setDone(s1User.id, 'DP01', true)
+    await seededRepo.setDone(s1User.id, 'BS03', true)
+    const s1Gr02 = await seededRepo.upsertDoc({
+      id: s1Gr02DocId,
+      userId: s1User.id,
+      userName: s1User.name,
+      userEmail: s1User.email,
+      exerciseCode: 'GR02',
+      exerciseTitle: 'Đường đi ngắn nhất, "Dijkstra"',
+      content: 'Bài GR02 cần sửa',
+      status: 'submitted',
+    })
+    await seededRepo.reviewDoc(s1Gr02.id, {
+      status: 'needs_revision',
+      teacherFeedback: 'Sửa lại',
+      reviewedBy: 'Teacher',
+    })
+    const s1Bs03 = await seededRepo.upsertDoc({
+      id: s1Bs03DocId,
+      userId: s1User.id,
+      userName: s1User.name,
+      userEmail: s1User.email,
+      exerciseCode: 'BS03',
+      exerciseTitle: 'Chặt nhị phân kết quả',
+      content: 'Bài BS03 rất tốt',
+      status: 'submitted',
+    })
+    await seededRepo.reviewDoc(s1Bs03.id, {
+      status: 'approved',
+      teacherFeedback: 'Tốt',
+      reviewedBy: 'Teacher',
+    })
+    await seededRepo.upsertDoc({
+      id: s2Dp01DocId,
+      userId: s2User.id,
+      userName: s2User.name,
+      userEmail: s2User.email,
+      exerciseCode: 'DP01',
+      exerciseTitle: 'Dãy con "tăng" dài nhất',
+      content: 'Bài DP01 chờ duyệt',
+      status: 'submitted',
+    })
+
+    const teacherApp = await createApp({
+      projectRepository: createStubProjectRepository(),
+      userRepository: createInMemoryUserRepository(),
+      exerciseRepository: seededRepo,
+      exerciseSheetLoader: sheetLoader,
+      logger: false,
+    })
+
+    try {
+      const tLogin = await teacherApp.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { email: 'teacher@testgen.local', password: 'Teacher@123456' },
+      })
+      const tCookie = extractCookie(tLogin.headers['set-cookie'])
+
+      // 3. Teacher overview stats: includes classOverview with accurate counts, 14-day activity, no emails
+      const teacherStatsRes = await teacherApp.inject({
+        method: 'GET',
+        url: '/api/exercises/overview-stats',
+        headers: { cookie: tCookie },
+      })
+      assert.equal(teacherStatsRes.statusCode, 200)
+      const teacherStats = teacherStatsRes.json().data
+      assert.ok(teacherStats.classOverview)
+      const co = teacherStats.classOverview
+      assert.equal(co.totalStudents, 2)
+      assert.equal(co.pendingReviewCount, 1)
+      assert.equal(co.students.length, 2)
+      for (const st of co.students) {
+        assert.equal('email' in st, false)
+      }
+      assert.equal(co.classDailyActivity.length, 14)
+      assert.equal(co.recentPendingDocs.length, 1)
+      assert.equal(co.recentPendingDocs[0].exerciseCode, 'DP01')
+      assert.equal(co.recentPendingDocs[0].userName, 'Minh Anh')
+      assert.equal('email' in co.recentPendingDocs[0], false)
+    } finally {
+      await teacherApp.close()
+    }
+  } finally {
+    await app.close()
+  }
+})

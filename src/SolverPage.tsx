@@ -23,7 +23,6 @@ import {
   MessageCircle,
   Paperclip,
   RotateCcw,
-  Save,
   Sparkles,
   Square,
   Unlock,
@@ -47,12 +46,6 @@ const stages = ['Mình đang đọc đề và chuẩn bị các bước gợi ý
 type StageStatus = 'pending' | 'active' | 'complete' | 'stopped'
 type SolverPageProps = {
   theme: 'dark' | 'light'
-  onSaveToNewProject: (solution: {
-    projectName: string
-    statement: string
-    language: SolverLanguage
-    code: string
-  }) => void
 }
 
 function getErrorMessage(error: unknown) {
@@ -518,10 +511,7 @@ function SolverCode({
   )
 }
 
-function SolverPage({
-  theme,
-  onSaveToNewProject,
-}: SolverPageProps) {
+function SolverPage({ theme }: SolverPageProps) {
   const [statement, setStatement] = useState('')
   const [problemAttachment, setProblemAttachment] = useState<{
     file: File
@@ -1715,21 +1705,6 @@ function SolverPage({
                     : explainerOpen && explainerPreviewId
                       ? 'Ẩn mô phỏng tương tác'
                       : 'Mô phỏng tương tác'}
-                </button>
-                <button
-                  type="button"
-                  className="solver-button solver-button--secondary"
-                  onClick={() =>
-                    onSaveToNewProject({
-                      projectName: suggestedProjectName,
-                      statement,
-                      language,
-                      code: result.code[language],
-                    })
-                  }
-                >
-                  <Save size={15} aria-hidden="true" />
-                  Lưu vào dự án
                 </button>
                 <button
                   type="button"

@@ -86,6 +86,190 @@ export interface CreateExerciseInput {
   mainIdea?: unknown
 }
 
+export interface DailyActivityPoint {
+  date: string
+  label: string
+  doneCount: number
+  docCount: number
+  total: number
+}
+
+export interface StreakSummary {
+  current: number
+  longest: number
+  activeToday: boolean
+}
+
+export interface RevisionDocAlert {
+  id: string
+  exerciseCode: string
+  exerciseTitle: string
+  teacherFeedback: string
+  updatedAt: string
+}
+
+export interface DocBreakdownSummary {
+  draft: number
+  submitted: number
+  approved: number
+  needsRevision: number
+  needsRevisionItems: RevisionDocAlert[]
+}
+
+export interface LeaderboardEntry {
+  rank: number
+  name: string
+  doneCount: number
+  approvedDocs: number
+  score: number
+  level: string
+  isCurrentUser: boolean
+}
+
+export interface TeacherStudentProgress {
+  userId: string
+  name: string
+  doneCount: number
+  approvedDocs: number
+  submittedDocs: number
+  needsRevisionDocs: number
+  score: number
+}
+
+export interface TeacherPendingDocItem {
+  id: string
+  userName: string
+  exerciseCode: string
+  exerciseTitle: string
+  updatedAt: string
+}
+
+export interface TeacherClassOverview {
+  totalStudents: number
+  avgDoneCount: number
+  pendingReviewCount: number
+  activeLast7Days: number
+  students: TeacherStudentProgress[]
+  classDailyActivity: DailyActivityPoint[]
+  recentPendingDocs: TeacherPendingDocItem[]
+}
+
+export interface ExerciseOverviewStats {
+  dailyActivity: DailyActivityPoint[]
+  streak: StreakSummary
+  docBreakdown: DocBreakdownSummary
+  leaderboard: LeaderboardEntry[]
+  classOverview?: TeacherClassOverview
+}
+
+const VN_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Ho_Chi_Minh',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+})
+
+function toVnDateKey(input: string | Date): string | null {
+  const date = typeof input === 'string' ? new Date(input) : input
+  if (Number.isNaN(date.getTime())) return null
+  return VN_DATE_FORMATTER.format(date)
+}
+
+function dateKeyToLabel(dateKey: string): string {
+  const [, month, day] = dateKey.split('-')
+  return `${day}/${month}`
+}
+
+function dateKeyToUtcMs(dateKey: string): number {
+  const [year, month, day] = dateKey.split('-').map(Number)
+  return Date.UTC(year, month - 1, day)
+}
+
+function shiftDateKey(baseDateKey: string, deltaDays: number): string {
+  const ms = dateKeyToUtcMs(baseDateKey) + deltaDays * 86_400_000
+  const date = new Date(ms)
+  const y = date.getUTCFullYear()
+  const m = String(date.getUTCMonth() + 1).padStart(2, '0')
+  const d = String(date.getUTCDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+function buildDateWindow(days: number, nowDate = new Date()): string[] {
+  const todayKey = toVnDateKey(nowDate) ?? '1970-01-01'
+  const keys: string[] = []
+  for (let i = -(days - 1); i <= 0; i += 1) {
+    keys.push(shiftDateKey(todayKey, i))
+  }
+  return keys
+}
+
+function buildDailyActivity(
+  dateKeys: string[],
+  doneDates: string[],
+  docDates: string[],
+): DailyActivityPoint[] {
+  const doneCounts = new Map<string, number>()
+  const docCounts = new Map<string, number>()
+
+  for (const key of doneDates) {
+    doneCounts.set(key, (doneCounts.get(key) ?? 0) + 1)
+  }
+  for (const key of docDates) {
+    docCounts.set(key, (docCounts.get(key) ?? 0) + 1)
+  }
+
+  return dateKeys.map((date) => {
+    const doneCount = doneCounts.get(date) ?? 0
+    const docCount = docCounts.get(date) ?? 0
+    return {
+      date,
+      label: dateKeyToLabel(date),
+      doneCount,
+      docCount,
+      total: doneCount + docCount,
+    }
+  })
+}
+
+function computeStreak(activeDateKeys: Set<string>, nowDate = new Date()): StreakSummary {
+  const todayKey = toVnDateKey(nowDate) ?? '1970-01-01'
+  const activeToday = activeDateKeys.has(todayKey)
+
+  let current = 0
+  let cursor = activeToday ? todayKey : shiftDateKey(todayKey, -1)
+  if (activeDateKeys.has(cursor)) {
+    while (activeDateKeys.has(cursor)) {
+      current += 1
+      cursor = shiftDateKey(cursor, -1)
+    }
+  }
+
+  const sorted = [...activeDateKeys].sort()
+  let longest = 0
+  let run = 0
+  let prevMs: number | null = null
+  for (const key of sorted) {
+    const ms = dateKeyToUtcMs(key)
+    if (prevMs !== null && ms - prevMs === 86_400_000) {
+      run += 1
+    } else {
+      run = 1
+    }
+    if (run > longest) longest = run
+    prevMs = ms
+  }
+
+  return { current, longest, activeToday }
+}
+
+function resolveLevel(doneCount: number): string {
+  if (doneCount >= 100) return 'Chinh phục'
+  if (doneCount >= 50) return 'Cao thủ'
+  if (doneCount >= 20) return 'Bứt tốc'
+  if (doneCount >= 5) return 'Luyện công'
+  return 'Khởi động'
+}
+
 export interface SaveExerciseDocInput {
   content?: unknown
   status?: unknown
@@ -122,12 +306,15 @@ function isValidOptionalUrl(value: string): boolean {
   }
 }
 
-export function createInMemoryExerciseRepository(): ExerciseRepository {
+export function createInMemoryExerciseRepository(options?: {
+  seedStudents?: Array<{ id: string; name: string }>
+}): ExerciseRepository {
   const additions = new Map<string, ExerciseRecord>()
   const deletedCodes = new Set<string>()
-  const progressByUser = new Map<string, Set<string>>()
+  const progressByUser = new Map<string, Map<string, string>>()
   const unlocksByKey = new Map<string, SolutionUnlockLogRecord>()
   const docsByKey = new Map<string, ExerciseDocRecord>()
+  const seedStudents = options?.seedStudents ?? []
 
   const unlockKey = (userId: string, exerciseCode: string) =>
     `${userId}::${exerciseCode}`
@@ -179,22 +366,65 @@ export function createInMemoryExerciseRepository(): ExerciseRepository {
     },
 
     async listDoneCodes(userId: string) {
-      const set = progressByUser.get(userId)
-      return set ? [...set] : []
+      const map = progressByUser.get(userId)
+      return map ? [...map.keys()] : []
     },
 
     async setDone(userId: string, exerciseCode: string, done: boolean) {
-      let set = progressByUser.get(userId)
-      if (!set) {
-        set = new Set<string>()
-        progressByUser.set(userId, set)
+      let map = progressByUser.get(userId)
+      if (!map) {
+        map = new Map<string, string>()
+        progressByUser.set(userId, map)
       }
       const code = exerciseCode.trim()
       if (done) {
-        set.add(code)
+        map.set(code, new Date().toISOString())
       } else {
-        set.delete(code)
+        map.delete(code)
       }
+    },
+
+    async listUserDoneProgress(userId: string) {
+      const map = progressByUser.get(userId)
+      if (!map) return []
+      return [...map.entries()].map(([exerciseCode, updatedAt]) => ({
+        exerciseCode,
+        updatedAt,
+      }))
+    },
+
+    async listUserDocs(userId: string) {
+      return [...docsByKey.values()]
+        .filter((doc) => doc.userId === userId)
+        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+        .map((doc) => ({ ...doc }))
+    },
+
+    async listAllDoneProgress() {
+      const rows: Array<{ userId: string; exerciseCode: string; updatedAt: string }> = []
+      for (const [userId, map] of progressByUser.entries()) {
+        for (const [exerciseCode, updatedAt] of map.entries()) {
+          rows.push({ userId, exerciseCode, updatedAt })
+        }
+      }
+      return rows
+    },
+
+    async listStudents() {
+      if (seedStudents.length > 0) {
+        return seedStudents
+          .map((s) => ({ id: s.id, name: s.name }))
+          .sort((a, b) => a.name.localeCompare(b.name, 'vi'))
+      }
+      const inferred = new Map<string, string>()
+      for (const doc of docsByKey.values()) {
+        if (!inferred.has(doc.userId)) {
+          inferred.set(doc.userId, doc.userName)
+        }
+      }
+      return [...inferred.entries()]
+        .map(([id, name]) => ({ id, name }))
+        .sort((a, b) => a.name.localeCompare(b.name, 'vi'))
     },
 
     async listUnlockedCodes(userId: string) {
@@ -363,6 +593,7 @@ export interface ExerciseService {
     docId: string,
     input: ReviewDocInput,
   ): Promise<ExerciseDocRecord>
+  getOverviewStats(user: PublicUser | null): Promise<ExerciseOverviewStats>
 }
 
 function mergeExercises(
@@ -853,6 +1084,224 @@ export function createExerciseService(
       }
 
       return updated
+    },
+
+    async getOverviewStats(user) {
+      await ensureReady()
+      const now = new Date()
+      const last28Days = buildDateWindow(28, now)
+
+      if (!user) {
+        return {
+          dailyActivity: buildDailyActivity(last28Days, [], []),
+          streak: { current: 0, longest: 0, activeToday: false },
+          docBreakdown: {
+            draft: 0,
+            submitted: 0,
+            approved: 0,
+            needsRevision: 0,
+            needsRevisionItems: [],
+          },
+          leaderboard: [],
+        }
+      }
+
+      const [userProgress, userDocs, students, allDoneProgress, allApprovedDocs] =
+        await Promise.all([
+          repository.listUserDoneProgress(user.id),
+          repository.listUserDocs(user.id),
+          repository.listStudents(),
+          repository.listAllDoneProgress(),
+          repository.listAllDocs({ status: 'approved' }),
+        ])
+
+      const doneDateKeys = userProgress
+        .map((row) => toVnDateKey(row.updatedAt))
+        .filter((k): k is string => k !== null)
+      const docDateKeys = userDocs
+        .map((doc) => toVnDateKey(doc.updatedAt))
+        .filter((k): k is string => k !== null)
+
+      const dailyActivity = buildDailyActivity(last28Days, doneDateKeys, docDateKeys)
+      const activeDates = new Set<string>([...doneDateKeys, ...docDateKeys])
+      const streak = computeStreak(activeDates, now)
+
+      let draft = 0
+      let submitted = 0
+      let approved = 0
+      let needsRevision = 0
+      const needsRevisionItems: RevisionDocAlert[] = []
+      for (const doc of userDocs) {
+        if (doc.status === 'draft') draft += 1
+        else if (doc.status === 'submitted') submitted += 1
+        else if (doc.status === 'approved') approved += 1
+        else if (doc.status === 'needs_revision') {
+          needsRevision += 1
+          needsRevisionItems.push({
+            id: doc.id,
+            exerciseCode: doc.exerciseCode,
+            exerciseTitle: doc.exerciseTitle,
+            teacherFeedback: doc.teacherFeedback,
+            updatedAt: doc.updatedAt,
+          })
+        }
+      }
+
+      const doneCountByUser = new Map<string, number>()
+      for (const row of allDoneProgress) {
+        doneCountByUser.set(row.userId, (doneCountByUser.get(row.userId) ?? 0) + 1)
+      }
+      const approvedCountByUser = new Map<string, number>()
+      for (const doc of allApprovedDocs) {
+        approvedCountByUser.set(
+          doc.userId,
+          (approvedCountByUser.get(doc.userId) ?? 0) + 1,
+        )
+      }
+
+      const rankedStudents = students
+        .map((student) => {
+          const doneCount = doneCountByUser.get(student.id) ?? 0
+          const approvedDocs = approvedCountByUser.get(student.id) ?? 0
+          const score = doneCount * 10 + approvedDocs * 15
+          return {
+            id: student.id,
+            name: student.name,
+            doneCount,
+            approvedDocs,
+            score,
+          }
+        })
+        .sort((a, b) => {
+          if (b.score !== a.score) return b.score - a.score
+          if (b.doneCount !== a.doneCount) return b.doneCount - a.doneCount
+          if (b.approvedDocs !== a.approvedDocs) return b.approvedDocs - a.approvedDocs
+          return a.name.localeCompare(b.name, 'vi')
+        })
+
+      // Leaderboard NEVER exposes student emails
+      const leaderboard: LeaderboardEntry[] = rankedStudents
+        .slice(0, 10)
+        .map((entry, idx) => ({
+          rank: idx + 1,
+          name: entry.name,
+          doneCount: entry.doneCount,
+          approvedDocs: entry.approvedDocs,
+          score: entry.score,
+          level: resolveLevel(entry.doneCount),
+          isCurrentUser: entry.id === user.id,
+        }))
+
+      const result: ExerciseOverviewStats = {
+        dailyActivity,
+        streak,
+        docBreakdown: {
+          draft,
+          submitted,
+          approved,
+          needsRevision,
+          needsRevisionItems,
+        },
+        leaderboard,
+      }
+
+      if (user.role === 'teacher') {
+        const allDocs = await repository.listAllDocs()
+        const studentIdSet = new Set(students.map((s) => s.id))
+        const submittedCountByUser = new Map<string, number>()
+        const needsRevCountByUser = new Map<string, number>()
+        const pendingDocs: ExerciseDocRecord[] = []
+
+        for (const doc of allDocs) {
+          if (doc.status === 'submitted') {
+            pendingDocs.push(doc)
+            submittedCountByUser.set(
+              doc.userId,
+              (submittedCountByUser.get(doc.userId) ?? 0) + 1,
+            )
+          } else if (doc.status === 'needs_revision') {
+            needsRevCountByUser.set(
+              doc.userId,
+              (needsRevCountByUser.get(doc.userId) ?? 0) + 1,
+            )
+          }
+        }
+
+        const studentProgressList: TeacherStudentProgress[] = rankedStudents.map(
+          (entry) => ({
+            userId: entry.id,
+            name: entry.name,
+            doneCount: entry.doneCount,
+            approvedDocs: entry.approvedDocs,
+            submittedDocs: submittedCountByUser.get(entry.id) ?? 0,
+            needsRevisionDocs: needsRevCountByUser.get(entry.id) ?? 0,
+            score: entry.score,
+          }),
+        )
+
+        const totalStudents = students.length
+        const totalDoneSum = studentProgressList.reduce(
+          (acc, s) => acc + s.doneCount,
+          0,
+        )
+        const avgDoneCount =
+          totalStudents > 0
+            ? Math.round((totalDoneSum / totalStudents) * 10) / 10
+            : 0
+
+        const last7DaysSet = new Set(buildDateWindow(7, now))
+        const activeStudents7d = new Set<string>()
+        const last14Days = buildDateWindow(14, now)
+
+        const classDoneDates: string[] = []
+        for (const row of allDoneProgress) {
+          const dk = toVnDateKey(row.updatedAt)
+          if (!dk) continue
+          if (studentIdSet.has(row.userId)) {
+            classDoneDates.push(dk)
+            if (last7DaysSet.has(dk)) activeStudents7d.add(row.userId)
+          }
+        }
+
+        const classDocDates: string[] = []
+        for (const doc of allDocs) {
+          const dk = toVnDateKey(doc.updatedAt)
+          if (!dk) continue
+          if (studentIdSet.has(doc.userId)) {
+            classDocDates.push(dk)
+            if (last7DaysSet.has(dk)) activeStudents7d.add(doc.userId)
+          }
+        }
+
+        const classDailyActivity = buildDailyActivity(
+          last14Days,
+          classDoneDates,
+          classDocDates,
+        )
+
+        const recentPendingDocs: TeacherPendingDocItem[] = pendingDocs
+          .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+          .slice(0, 6)
+          .map((doc) => ({
+            id: doc.id,
+            userName: doc.userName,
+            exerciseCode: doc.exerciseCode,
+            exerciseTitle: doc.exerciseTitle,
+            updatedAt: doc.updatedAt,
+          }))
+
+        result.classOverview = {
+          totalStudents,
+          avgDoneCount,
+          pendingReviewCount: pendingDocs.length,
+          activeLast7Days: activeStudents7d.size,
+          students: studentProgressList,
+          classDailyActivity,
+          recentPendingDocs,
+        }
+      }
+
+      return result
     },
   }
 }

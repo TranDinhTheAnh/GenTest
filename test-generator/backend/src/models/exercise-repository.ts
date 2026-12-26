@@ -109,4 +109,8 @@ export interface ExerciseRepository {
   listAllDocs(filter?: ListExerciseDocsFilter): Promise<ExerciseDocRecord[]>
   findDocById(id: string): Promise<ExerciseDocRecord | null>
   reviewDoc(id: string, input: ReviewExerciseDocInput): Promise<ExerciseDocRecord | null>
+  listUserDoneProgress(userId: string): Promise<Array<{ exerciseCode: string; updatedAt: string }>>
+  listUserDocs(userId: string): Promise<ExerciseDocRecord[]>
+  listAllDoneProgress(): Promise<Array<{ userId: string; exerciseCode: string; updatedAt: string }>>
+  listStudents(): Promise<Array<{ id: string; name: string }>>
 }

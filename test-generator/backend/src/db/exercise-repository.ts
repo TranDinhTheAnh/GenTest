@@ -66,6 +66,22 @@ type PgExerciseDocStatusRow = {
   status: string
 }
 
+type PgUserDoneProgressRow = {
+  exercise_code: string
+  updated_at: Date | string
+}
+
+type PgAllDoneProgressRow = {
+  user_id: string
+  exercise_code: string
+  updated_at: Date | string
+}
+
+type PgStudentRow = {
+  id: string
+  name: string
+}
+
 function toIso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString()
 }
@@ -462,6 +478,57 @@ export function createPostgresExerciseRepository(pool: Pool): ExerciseRepository
       )
       const row = result.rows[0]
       return row ? mapDocRow(row) : null
+    },
+
+    async listUserDoneProgress(
+      userId: string,
+    ): Promise<Array<{ exerciseCode: string; updatedAt: string }>> {
+      await ensureSchema()
+      const result = await pool.query<PgUserDoneProgressRow>(
+        'SELECT exercise_code, updated_at FROM exercise_progress WHERE user_id = $1 AND done = TRUE',
+        [userId],
+      )
+      return result.rows.map((row) => ({
+        exerciseCode: row.exercise_code,
+        updatedAt: toIso(row.updated_at),
+      }))
+    },
+
+    async listUserDocs(userId: string): Promise<ExerciseDocRecord[]> {
+      await ensureSchema()
+      const result = await pool.query<PgExerciseDocRow>(
+        `SELECT id, user_id, user_name, user_email, exercise_code, exercise_title, content, status, teacher_feedback, reviewed_by, reviewed_at, created_at, updated_at
+         FROM exercise_docs
+         WHERE user_id = $1
+         ORDER BY updated_at DESC`,
+        [userId],
+      )
+      return result.rows.map(mapDocRow)
+    },
+
+    async listAllDoneProgress(): Promise<
+      Array<{ userId: string; exerciseCode: string; updatedAt: string }>
+    > {
+      await ensureSchema()
+      const result = await pool.query<PgAllDoneProgressRow>(
+        'SELECT user_id, exercise_code, updated_at FROM exercise_progress WHERE done = TRUE',
+      )
+      return result.rows.map((row) => ({
+        userId: row.user_id,
+        exerciseCode: row.exercise_code,
+        updatedAt: toIso(row.updated_at),
+      }))
+    },
+
+    async listStudents(): Promise<Array<{ id: string; name: string }>> {
+      await ensureSchema()
+      const result = await pool.query<PgStudentRow>(
+        "SELECT id, name FROM users WHERE role = 'student' ORDER BY name ASC",
+      )
+      return result.rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+      }))
     },
   }
 }

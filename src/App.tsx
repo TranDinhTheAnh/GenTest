@@ -6,37 +6,25 @@ import {
   Code2,
   Box,
   ChevronDown,
-  FolderKanban,
   LayoutDashboard,
   ListChecks,
   LogIn,
   LogOut,
   Menu,
   Monitor,
-  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
-  Sun,
   UserRound,
   X,
   type LucideIcon,
 } from 'lucide-react'
 import OverviewHub from './OverviewHub'
 import { GlassOptic } from './components/GlassOptic'
+import { DuskRelay } from './components/DuskRelay'
+import { BeaconRail } from './components/BeaconRail'
 import { AuthModal } from './components/AuthModal'
 import { authService, roleLabel, type AuthUser } from './services/authService'
-import {
-  activityStore,
-  WORKSPACE_UPDATED_EVENT,
-  type LocalActivity,
-} from './services/activityStore'
-import {
-  dashboardService,
-  type DashboardOverview,
-} from './services/dashboardService'
-import { projectStore } from './services/projectStore'
-import type { Project, SolverLanguage } from './lib/api'
 import './App.css'
 import './glass.css'
 
@@ -53,24 +41,13 @@ function getInitialTheme(): Theme {
   }
   return 'light'
 }
-type PendingSolverSolution = {
-  projectName: string
-  statement: string
-  language: SolverLanguage
-  code: string
-}
 type Page =
   | 'overview'
-  | 'projects'
   | 'exercises'
   | 'solver'
   | 'review'
   | 'visualizer'
   | 'account'
-type LoadState =
-  | { status: 'loading' }
-  | { status: 'ready'; data: DashboardOverview }
-  | { status: 'error'; message: string }
 
 const numberFormat = new Intl.NumberFormat('vi-VN')
 const dateFormat = new Intl.DateTimeFormat('vi-VN', {
@@ -79,7 +56,6 @@ const dateFormat = new Intl.DateTimeFormat('vi-VN', {
   month: 'long',
 })
 
-const ProjectsPage = lazy(() => import('./pages/ProjectsPage'))
 const ExercisesPage = lazy(() => import('./pages/ExercisesPage'))
 const SolverPage = lazy(() => import('./SolverPage'))
 const DebuggerPage = lazy(() => import('./DebuggerPage'))
@@ -106,13 +82,6 @@ const navGroups: {
         Icon: LayoutDashboard,
         enabled: true,
         page: 'overview',
-      },
-      {
-        id: 'projects',
-        label: 'Dự án',
-        Icon: FolderKanban,
-        enabled: true,
-        page: 'projects',
       },
       {
         id: 'exercises',
@@ -151,17 +120,11 @@ const navGroups: {
   },
 ]
 
-function getErrorMessage(error: unknown) {
-  if (error instanceof Error && error.message.trim()) return error.message
-  return 'Đã có lỗi khi tải dữ liệu tổng quan.'
-}
-
 function Sidebar({
   theme,
   collapsed,
   mobileOpen,
   activePage,
-  projectCount,
   exerciseCount,
   user,
   accountMenuOpen,
@@ -177,7 +140,6 @@ function Sidebar({
   collapsed: boolean
   mobileOpen: boolean
   activePage: Page
-  projectCount: number
   exerciseCount: number | null
   user: AuthUser | null
   accountMenuOpen: boolean
@@ -245,11 +207,9 @@ function Sidebar({
               <ul>
                 {group.items.map(({ id, label, Icon, badge, enabled, page }) => {
                   const itemBadge =
-                    id === 'projects'
-                      ? numberFormat.format(projectCount)
-                      : id === 'exercises' && exerciseCount !== null && exerciseCount > 0
-                        ? numberFormat.format(exerciseCount)
-                        : badge
+                    id === 'exercises' && exerciseCount !== null && exerciseCount > 0
+                      ? numberFormat.format(exerciseCount)
+                      : badge
                   return (
                     <li key={id}>
                       <button
@@ -358,19 +318,14 @@ function Sidebar({
 }
 
 function App() {
-  const [loadState, setLoadState] = useState<LoadState>({ status: 'loading' })
-  const [retryCount, setRetryCount] = useState(0)
   const [now] = useState(() => new Date())
   const [theme, setTheme] = useState<Theme>(getInitialTheme)
   const [activePage, setActivePage] = useState<Page>('overview')
-  const [openCreateProjectOnProjects, setOpenCreateProjectOnProjects] =
-    useState(false)
-  const [pendingSolverSolution, setPendingSolverSolution] =
-    useState<PendingSolverSolution>()
-  const [projectCount, setProjectCount] = useState(() =>
-    projectStore.list().length,
-  )
   const [exerciseCount, setExerciseCount] = useState<number | null>(null)
+  const [exercisePreset, setExercisePreset] = useState<{
+    topic?: string
+    tab?: 'list' | 'docs'
+  } | null>(null)
   const [collapsed, setCollapsed] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null)
@@ -379,8 +334,6 @@ function App() {
   const [searchQuery, setSearchQuery] = useState('')
   const searchRef = useRef<HTMLInputElement>(null)
   const isReducedMotion = useReducedMotion()
-  const isLoading = loadState.status === 'loading'
-  const data = loadState.status === 'ready' ? loadState.data : undefined
 
   useEffect(() => {
     try {
@@ -407,13 +360,11 @@ function App() {
           ? 'Giải bài'
           : activePage === 'review'
             ? 'Tìm lỗi'
-            : activePage === 'projects'
-              ? 'Dự án'
-              : activePage === 'exercises'
-                ? 'Bài tập'
-                : activePage === 'account'
-                  ? 'Tài khoản'
-                  : 'Tổng quan'
+            : activePage === 'exercises'
+              ? 'Bài tập'
+              : activePage === 'account'
+                ? 'Tài khoản'
+                : 'Tổng quan'
     document.title = `TestGen — ${pageTitle}`
   }, [activePage])
 
@@ -426,32 +377,6 @@ function App() {
       active = false
     }
   }, [])
-
-  useEffect(() => {
-    let active = true
-    dashboardService
-      .getOverview()
-      .then((overview) => {
-        if (!active) return
-        setLoadState({ status: 'ready', data: overview })
-        setProjectCount(overview.totalProjectCount)
-      })
-      .catch((error: unknown) => {
-        if (active) setLoadState({ status: 'error', message: getErrorMessage(error) })
-      })
-
-    const syncWorkspace = () => {
-      const latest = dashboardService.getOverviewSync()
-      setLoadState({ status: 'ready', data: latest })
-      setProjectCount(latest.totalProjectCount)
-    }
-
-    window.addEventListener(WORKSPACE_UPDATED_EVENT, syncWorkspace)
-    return () => {
-      active = false
-      window.removeEventListener(WORKSPACE_UPDATED_EVENT, syncWorkspace)
-    }
-  }, [retryCount])
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -479,30 +404,6 @@ function App() {
 
   const today = dateFormat.format(now)
   const motionDuration = isReducedMotion ? 0.12 : 0.18
-  const retryLoading = () => {
-    setLoadState({ status: 'loading' })
-    setRetryCount((count) => count + 1)
-  }
-
-  const openProjectInSolver = (project: Project) => {
-    activityStore.record({
-      tool: 'solver',
-      kind: 'opened',
-      title: 'Mở dự án trong trình Giải bài',
-      detail: project.name,
-      projectName: project.name,
-    })
-    setActivePage('solver')
-  }
-
-  const openCreateProject = () => {
-    setOpenCreateProjectOnProjects(true)
-    setActivePage('projects')
-  }
-
-  const openActivityTarget = (activity: LocalActivity) => {
-    setActivePage(activity.tool)
-  }
 
   return (
     <div className="app-shell" data-theme={theme}>
@@ -511,7 +412,6 @@ function App() {
         collapsed={collapsed}
         mobileOpen={mobileMenuOpen}
         activePage={activePage}
-        projectCount={projectCount}
         exerciseCount={exerciseCount}
         user={currentUser}
         accountMenuOpen={openPanel === 'account'}
@@ -519,11 +419,6 @@ function App() {
         onCloseMobile={() => setMobileMenuOpen(false)}
         onNavigate={(page) => {
           setActivePage(page)
-          if (page === 'overview') {
-            const latest = dashboardService.getOverviewSync()
-            setLoadState({ status: 'ready', data: latest })
-            setProjectCount(latest.totalProjectCount)
-          }
         }}
         onOpenAuthModal={() => setAuthModalOpen(true)}
         onToggleAccountMenu={() =>
@@ -557,13 +452,13 @@ function App() {
           >
             <Search size={17} aria-hidden="true" />
             <label className="sr-only" htmlFor="global-search">
-              Tìm dự án và hoạt động
+              Tìm kiếm hoạt động
             </label>
             <input
               ref={searchRef}
               id="global-search"
               type="search"
-              placeholder="Tìm dự án..."
+              placeholder="Tìm hoạt động..."
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
             />
@@ -574,21 +469,17 @@ function App() {
           </form>
 
           <div className="topbar-actions">
-            <button
-              type="button"
-              className="icon-button theme-toggle"
-              aria-label={theme === 'dark' ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'}
-              aria-pressed={theme === 'light'}
-              onClick={() =>
-                setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
+            <DuskRelay
+              variant="compact"
+              checked={theme === 'dark'}
+              bend={32}
+              ariaLabel={
+                theme === 'dark'
+                  ? 'Chuyển sang giao diện sáng'
+                  : 'Chuyển sang giao diện tối'
               }
-            >
-              {theme === 'dark' ? (
-                <Sun size={18} aria-hidden="true" />
-              ) : (
-                <Moon size={18} aria-hidden="true" />
-              )}
-            </button>
+              onChange={(night) => setTheme(night ? 'dark' : 'light')}
+            />
 
             <div className="popover-anchor">
               <button
@@ -651,35 +542,21 @@ function App() {
                 ease: 'easeOut',
               }}
             >
-          {activePage === 'projects' ? (
-            <Suspense fallback={<div className="generator-loading-page">Đang mở dự án…</div>}>
-              <ProjectsPage
-                onOpenProject={openProjectInSolver}
-                onProjectCountChange={setProjectCount}
-                autoOpenCreate={openCreateProjectOnProjects}
-                onAutoOpenCreateHandled={() => setOpenCreateProjectOnProjects(false)}
-                pendingSolution={pendingSolverSolution}
-                onPendingSolutionSaved={() => setPendingSolverSolution(undefined)}
-              />
-            </Suspense>
-          ) : activePage === 'exercises' ? (
+          {activePage === 'exercises' ? (
             <Suspense fallback={<div className="generator-loading-page">Đang mở bài tập…</div>}>
               <ExercisesPage
                 user={currentUser}
                 theme={theme}
+                initialTopic={exercisePreset?.topic}
+                initialTab={exercisePreset?.tab}
+                onInitialPresetConsumed={() => setExercisePreset(null)}
                 onOpenAuthModal={() => setAuthModalOpen(true)}
                 onExerciseCountChange={setExerciseCount}
               />
             </Suspense>
           ) : activePage === 'solver' ? (
             <Suspense fallback={<div className="generator-loading-page">Đang mở trình giải bài…</div>}>
-              <SolverPage
-                theme={theme}
-                onSaveToNewProject={(solution) => {
-                  setPendingSolverSolution(solution)
-                  setActivePage('projects')
-                }}
-              />
+              <SolverPage theme={theme} />
             </Suspense>
           ) : activePage === 'review' ? (
             <Suspense fallback={<div className="generator-loading-page">Đang mở công cụ tìm lỗi…</div>}>
@@ -702,25 +579,36 @@ function App() {
             <OverviewHub
               theme={theme}
               today={today}
-              overview={data}
-              loading={isLoading}
-              errorMessage={loadState.status === 'error' ? loadState.message : undefined}
+              user={currentUser}
               searchQuery={searchQuery}
-              onRetry={retryLoading}
-              onClearSearch={() => setSearchQuery('')}
               onNavigate={(page) => {
                 setActivePage(page)
               }}
-              onCreateProject={openCreateProject}
-              onOpenProject={openProjectInSolver}
-              onOpenActivity={openActivityTarget}
-              onClearActivities={() => activityStore.clear()}
+              onOpenAuthModal={() => setAuthModalOpen(true)}
+              onOpenExercisesWithFilter={(opts) => {
+                setExercisePreset(opts)
+                setActivePage('exercises')
+              }}
+              onExerciseCountChange={setExerciseCount}
             />
           )}
             </motion.div>
           </AnimatePresence>
         </main>
       </div>
+
+      <BeaconRail
+        theme={theme}
+        activePage={activePage}
+        onNavigate={setActivePage}
+        onOpenExercisesWithFilter={(opts) => {
+          setExercisePreset(opts)
+          setActivePage('exercises')
+        }}
+        onToggleTheme={() =>
+          setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
+        }
+      />
 
       <AuthModal
         open={authModalOpen}

@@ -103,11 +103,17 @@ const sortTopicsAsc = (list: string[]) => [...list].sort(compareNaturalAsc)
 export default function ExercisesPage({
   user,
   theme,
+  initialTopic,
+  initialTab,
+  onInitialPresetConsumed,
   onOpenAuthModal,
   onExerciseCountChange,
 }: {
   user: AuthUser | null
   theme: 'dark' | 'light'
+  initialTopic?: string | null
+  initialTab?: 'list' | 'docs' | 'logs' | null
+  onInitialPresetConsumed?: () => void
   onOpenAuthModal: () => void
   onExerciseCountChange?: (count: number) => void
 }) {
@@ -122,10 +128,12 @@ export default function ExercisesPage({
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const [activeTab, setActiveTab] = useState<PageTab>('list')
+  const [activeTab, setActiveTab] = useState<PageTab>(() =>
+    initialTab && (initialTab === 'list' || teacher) ? initialTab : 'list',
+  )
   const [viewMode, setViewMode] = useState<ViewMode>('topic')
   const [searchQuery, setSearchQuery] = useState('')
-  const [selectedTopic, setSelectedTopic] = useState('all')
+  const [selectedTopic, setSelectedTopic] = useState(() => initialTopic || 'all')
   const [selectedSource, setSelectedSource] = useState('all')
   const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyFilter>('all')
   const [selectedStatus, setSelectedStatus] = useState<StatusFilter>('all')
@@ -133,7 +141,9 @@ export default function ExercisesPage({
   const [guestDoneCodes, setGuestDoneCodes] = useState<string[]>(() =>
     getGuestDoneCodes(),
   )
-  const [expandedTopics, setExpandedTopics] = useState<Record<string, boolean>>({})
+  const [expandedTopics, setExpandedTopics] = useState<Record<string, boolean>>(() =>
+    initialTopic ? { [initialTopic]: true } : {},
+  )
   const [expandedSolutions, setExpandedSolutions] = useState<Record<string, boolean>>({})
   const [busyDoneCodes, setBusyDoneCodes] = useState<Record<string, boolean>>({})
   const [unlockingCodes, setUnlockingCodes] = useState<Record<string, boolean>>({})
@@ -150,6 +160,11 @@ export default function ExercisesPage({
   const [logsError, setLogsError] = useState<string | null>(null)
 
   const effectiveTab: PageTab = teacher ? activeTab : 'list'
+
+  useEffect(() => {
+    if (!initialTopic && !initialTab) return
+    onInitialPresetConsumed?.()
+  }, [initialTopic, initialTab, onInitialPresetConsumed])
 
   const loadExercises = useCallback(
     async (refresh = false) => {

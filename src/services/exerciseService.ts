@@ -92,6 +92,82 @@ export interface UnlockSolutionResponse {
   unlockedAt: string
 }
 
+export interface DailyActivityPoint {
+  date: string
+  label: string
+  doneCount: number
+  docCount: number
+  total: number
+}
+
+export interface StreakSummary {
+  current: number
+  longest: number
+  activeToday: boolean
+}
+
+export interface RevisionDocAlert {
+  id: string
+  exerciseCode: string
+  exerciseTitle: string
+  teacherFeedback: string
+  updatedAt: string
+}
+
+export interface DocBreakdownSummary {
+  draft: number
+  submitted: number
+  approved: number
+  needsRevision: number
+  needsRevisionItems: RevisionDocAlert[]
+}
+
+export interface LeaderboardEntry {
+  rank: number
+  name: string
+  doneCount: number
+  approvedDocs: number
+  score: number
+  level: string
+  isCurrentUser: boolean
+}
+
+export interface TeacherStudentProgress {
+  userId: string
+  name: string
+  doneCount: number
+  approvedDocs: number
+  submittedDocs: number
+  needsRevisionDocs: number
+  score: number
+}
+
+export interface TeacherPendingDocItem {
+  id: string
+  userName: string
+  exerciseCode: string
+  exerciseTitle: string
+  updatedAt: string
+}
+
+export interface TeacherClassOverview {
+  totalStudents: number
+  avgDoneCount: number
+  pendingReviewCount: number
+  activeLast7Days: number
+  students: TeacherStudentProgress[]
+  classDailyActivity: DailyActivityPoint[]
+  recentPendingDocs: TeacherPendingDocItem[]
+}
+
+export interface ExerciseOverviewStats {
+  dailyActivity: DailyActivityPoint[]
+  streak: StreakSummary
+  docBreakdown: DocBreakdownSummary
+  leaderboard: LeaderboardEntry[]
+  classOverview?: TeacherClassOverview
+}
+
 const GUEST_DONE_STORAGE_KEY = 'testgen-exercises-guest-done'
 
 export function getGuestDoneCodes(): string[] {
@@ -295,5 +371,11 @@ export const exerciseService = {
       },
     )
     return data.doc
+  },
+
+  async getOverviewStats(): Promise<ExerciseOverviewStats> {
+    return requestJson<ExerciseOverviewStats>('/api/exercises/overview-stats', {
+      method: 'GET',
+    })
   },
 }

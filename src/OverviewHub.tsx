@@ -1,665 +1,699 @@
-import { useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { motion, useReducedMotion } from 'framer-motion'
 import {
   AlertCircle,
   ArrowRight,
-  ArrowUpRight,
-  BookOpen,
-  Box,
-  Code2,
-  FolderKanban,
-  Plus,
-  type LucideIcon,
+  Award,
+  Calendar,
+  CheckCircle2,
+  ClipboardList,
+  ExternalLink,
+  FilePenLine,
+  Flame,
+  GraduationCap,
+  LogIn,
+  RefreshCw,
+  Sparkles,
+  Trophy,
+  UserRound,
 } from 'lucide-react'
-import type { Project } from './lib/api'
 import { GlassOptic } from './components/GlassOptic'
-import type { ActivityTool, LocalActivity } from './services/activityStore'
+import { ExerciseDocModal } from './components/ExerciseDocModal'
 import {
-  formatRelativeTimestamp,
-  type DashboardOverview,
-  type OverviewProjectItem,
-  type ProjectDifficulty,
-  type ProjectStatus,
-} from './services/dashboardService'
+  ActivityRhythmCard,
+  AnimatedNumber,
+  DifficultyDonutCard,
+  DocStatusCard,
+  LiquidProgressOrb,
+  TopicProgressCard,
+} from './components/OverviewCharts'
+import { TeacherOverviewPanel } from './components/TeacherOverviewPanel'
+import { isTeacher, type AuthUser } from './services/authService'
+import {
+  exerciseService,
+  getGuestDoneCodes,
+  type DocBreakdownSummary,
+  type ExerciseItem,
+  type ExerciseOverviewStats,
+} from './services/exerciseService'
 
-export type OverviewTargetPage =
-  | 'projects'
-  | 'solver'
-  | 'review'
-  | 'visualizer'
+type OverviewTargetPage = 'exercises' | 'solver' | 'review' | 'visualizer'
+type TeacherViewMode = 'class' | 'student'
 
-type OverviewHubProps = {
-  theme?: 'dark' | 'light'
+export interface OverviewHubProps {
+  theme: 'dark' | 'light'
   today: string
-  overview?: DashboardOverview
-  loading: boolean
-  errorMessage?: string
+  user: AuthUser | null
   searchQuery: string
-  onRetry: () => void
-  onClearSearch: () => void
   onNavigate: (page: OverviewTargetPage) => void
-  onCreateProject: () => void
-  onOpenProject: (project: Project) => void
-  onOpenActivity: (activity: LocalActivity) => void
-  onClearActivities: () => void
+  onOpenAuthModal: () => void
+  onOpenExercisesWithFilter: (opts: { topic?: string; tab?: 'list' | 'docs' }) => void
+  onExerciseCountChange?: (count: number) => void
 }
 
-const numberFormat = new Intl.NumberFormat('vi-VN')
-
-const difficultyLabels: Record<ProjectDifficulty, string> = {
-  easy: 'Dễ',
-  medium: 'Trung bình',
-  hard: 'Khó',
-  'very-hard': 'Rất khó',
+const EMPTY_DOC_BREAKDOWN: DocBreakdownSummary = {
+  draft: 0,
+  submitted: 0,
+  approved: 0,
+  needsRevision: 0,
+  needsRevisionItems: [],
 }
 
-const projectStatusMeta: Record<
-  ProjectStatus,
-  { label: string; className: string }
-> = {
-  draft: { label: 'Nháp', className: 'status--draft' },
-  running: { label: 'Đang tạo', className: 'status--running' },
-  verified: { label: 'Đã kiểm chứng', className: 'status--verified' },
-  error: { label: 'Cần xử lý', className: 'status--error' },
+const EMPTY_STATS: ExerciseOverviewStats = {
+  dailyActivity: [],
+  streak: { current: 0, longest: 0, activeToday: false },
+  docBreakdown: EMPTY_DOC_BREAKDOWN,
+  leaderboard: [],
 }
 
-const toolIcons: Record<ActivityTool, LucideIcon> = {
-  projects: FolderKanban,
-  solver: BookOpen,
-  review: Code2,
-  visualizer: Box,
+function getLevelInfo(doneCount: number): {
+  label: string
+  nextMin: number | null
+  progressPct: number
+  xp: number
+} {
+  if (doneCount < 5) {
+    return {
+      label: 'Khởi động',
+      nextMin: 5,
+      progressPct: Math.min(100, Math.round((doneCount / 5) * 100)),
+      xp: doneCount * 10,
+    }
+  }
+  if (doneCount < 20) {
+    return {
+      label: 'Luyện công',
+      nextMin: 20,
+      progressPct: Math.min(100, Math.round(((doneCount - 5) / 15) * 100)),
+      xp: doneCount * 10,
+    }
+  }
+  if (doneCount < 50) {
+    return {
+      label: 'Bứt tốc',
+      nextMin: 50,
+      progressPct: Math.min(100, Math.round(((doneCount - 20) / 30) * 100)),
+      xp: doneCount * 10,
+    }
+  }
+  if (doneCount < 100) {
+    return {
+      label: 'Cao thủ',
+      nextMin: 100,
+      progressPct: Math.min(100, Math.round(((doneCount - 50) / 50) * 100)),
+      xp: doneCount * 10,
+    }
+  }
+  return {
+    label: 'Chinh phục',
+    nextMin: null,
+    progressPct: 100,
+    xp: doneCount * 10,
+  }
 }
 
-const toolLaunchers: {
-  id: OverviewTargetPage
-  title: string
-  capability: string
-  description: string
-  cta: string
-  Icon: LucideIcon
-}[] = [
-  {
-    id: 'solver',
-    title: 'Giải bài',
-    capability: 'Đề bài · PDF · Video',
-    description:
-      'Đọc đề từ văn bản, PDF, DOCX hoặc ảnh; gợi ý từng bước, tạo bản giải thích trực quan và video.',
-    cta: 'Mở Giải bài',
-    Icon: BookOpen,
-  },
-  {
-    id: 'review',
-    title: 'Tìm lỗi',
-    capability: 'Mã nguồn · Diff · Test sai',
-    description:
-      'Phân tích code theo từng dòng, chỉ rõ tràn số, sai chỉ số mảng, thuật toán và đề xuất bản vá.',
-    cta: 'Mở Tìm lỗi',
-    Icon: Code2,
-  },
-  {
-    id: 'visualizer',
-    title: 'Mô phỏng 3D',
-    capability: 'Giải thuật · C++ 3D',
-    description:
-      'Quan sát từng bước chạy giải thuật mẫu hoặc chạy thử mã C++ trực tiếp trong không gian 3D.',
-    cta: 'Mở Mô phỏng 3D',
-    Icon: Box,
-  },
-]
-
-const workflowRecipes: {
-  id: string
-  title: string
-  description: string
-  action: 'solver' | 'create-project' | 'review' | 'visualizer'
-}[] = [
-  {
-    id: 'solver-to-visualizer',
-    title: 'Giải bài → Mô phỏng 3D',
-    description:
-      'Nắm vững ý tưởng từ trình Giải bài rồi quan sát từng bước chạy giải thuật trực tiếp trong 3D.',
-    action: 'visualizer',
-  },
-  {
-    id: 'project-to-solver',
-    title: 'Tạo dự án → Lưu lời giải',
-    description:
-      'Tạo bài toán mới, gắn thẻ chủ đề và quản lý các lời giải đã lưu tại một chỗ.',
-    action: 'create-project',
-  },
-  {
-    id: 'debug-with-failed-test',
-    title: 'Code lỗi → Phân tích diff',
-    description:
-      'Dán mã nguồn cùng test chạy sai để khoanh vùng dòng lỗi và xem cách sửa.',
-    action: 'review',
-  },
-]
-
-function LoadingError({
-  message,
-  onRetry,
-}: {
-  message: string
-  onRetry: () => void
-}) {
+function getInitials(name: string): string {
   return (
-    <section className="load-error" role="alert">
-      <span className="load-error-icon">
-        <AlertCircle size={21} aria-hidden="true" />
-      </span>
-      <div>
-        <h2>Không thể tải dữ liệu Tổng quan</h2>
-        <p>{message}</p>
-      </div>
-      <button
-        type="button"
-        className="button button--secondary"
-        onClick={onRetry}
-      >
-        Thử tải lại
-      </button>
-    </section>
+    name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0])
+      .join('')
+      .toUpperCase() || 'H'
   )
 }
 
-function StatsStrip({
-  stats,
-  loading,
-}: {
-  stats?: DashboardOverview['stats']
-  loading: boolean
-}) {
-  const items = [
-    {
-      label: 'Dự án',
-      value: stats ? numberFormat.format(stats.totalProjects) : '',
-      note: 'Trong không gian làm việc',
-    },
-    {
-      label: 'Cần xử lý',
-      value: stats ? numberFormat.format(stats.needsAttention) : '',
-      note: 'Trạng thái nháp hoặc có lỗi',
-    },
-    {
-      label: 'Đã kiểm chứng',
-      value: stats ? numberFormat.format(stats.verifiedProjects) : '',
-      note: 'Dự án đã hoàn thiện',
-    },
-    {
-      label: 'Hoạt động đã ghi',
-      value: stats ? numberFormat.format(stats.recentActions) : '',
-      note: 'Lưu cục bộ trên thiết bị này',
-    },
-  ]
-
-  return (
-    <dl className="overview-stats-strip" aria-label="Tóm tắt không gian làm việc">
-      {items.map((item) => (
-        <div className="overview-stat" key={item.label}>
-          <dt>{item.label}</dt>
-          <dd>
-            {loading ? (
-              <span
-                className="skeleton overview-stat-skeleton"
-                aria-hidden="true"
-              />
-            ) : (
-              <span className="overview-stat-value">{item.value}</span>
-            )}
-            <span className="overview-stat-note">{item.note}</span>
-          </dd>
-        </div>
-      ))}
-    </dl>
-  )
+function compareNaturalAsc(a: string, b: string): number {
+  return a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' })
 }
 
-function ProjectLedger({
-  projects,
-  totalProjectCount,
-  query,
-  loading,
-  onClearSearch,
-  onNavigate,
-  onCreateProject,
-  onOpenProject,
-}: {
-  projects?: OverviewProjectItem[]
-  totalProjectCount: number
-  query: string
-  loading: boolean
-  onClearSearch: () => void
-  onNavigate: (page: OverviewTargetPage) => void
-  onCreateProject: () => void
-  onOpenProject: (project: Project) => void
-}) {
-  const filteredProjects = useMemo(() => {
-    if (!projects) return []
-    const normalizedQuery = query.trim().toLocaleLowerCase('vi')
-    if (!normalizedQuery) return projects
-    return projects.filter((project) =>
-      `${project.name} ${project.code} ${project.tags.join(' ')}`
-        .toLocaleLowerCase('vi')
-        .includes(normalizedQuery),
-    )
-  }, [projects, query])
-
-  return (
-    <section className="project-panel" aria-labelledby="projects-title">
-      <div className="project-panel-heading">
-        <div>
-          <h2 id="projects-title">Dự án gần đây</h2>
-          <p className="project-panel-subtitle">
-            Chọn một dự án để tiếp tục làm việc trong trình Giải bài
-          </p>
-        </div>
-        {loading ? (
-          <span className="skeleton count-skeleton" aria-hidden="true" />
-        ) : (
-          <button
-            type="button"
-            className="ledger-link-button"
-            onClick={() => onNavigate('projects')}
-          >
-            <span>Xem tất cả ({numberFormat.format(totalProjectCount)})</span>
-            <ArrowRight size={15} aria-hidden="true" />
-          </button>
-        )}
-      </div>
-
-      {loading ? (
-        <div className="ledger-skeleton" aria-hidden="true">
-          {Array.from({ length: 4 }, (_, index) => (
-            <div className="ledger-skeleton-row" key={index}>
-              <span className="skeleton skeleton-project" />
-              <span className="skeleton skeleton-number" />
-              <span className="skeleton skeleton-number" />
-              <span className="skeleton skeleton-status" />
-            </div>
-          ))}
-        </div>
-      ) : totalProjectCount === 0 ? (
-        <div className="empty-state">
-          <span className="empty-state-icon">
-            <FolderKanban size={21} aria-hidden="true" />
-          </span>
-          <h3>Chưa có dự án bài toán nào</h3>
-          <p>
-            Tạo dự án đầu tiên để lưu đề bài và lời giải, hoặc mở ngay công cụ
-            Giải bài với đề mẫu có sẵn.
-          </p>
-          <div className="empty-state-actions">
-            <button
-              type="button"
-              className="button ledger-button--primary"
-              onClick={onCreateProject}
-            >
-              <Plus size={16} aria-hidden="true" />
-              <span>Tạo dự án đầu tiên</span>
-            </button>
-            <button
-              type="button"
-              className="button ledger-button--secondary"
-              onClick={() => onNavigate('solver')}
-            >
-              <BookOpen size={16} aria-hidden="true" />
-              <span>Mở Giải bài</span>
-            </button>
-          </div>
-        </div>
-      ) : filteredProjects.length === 0 ? (
-        <div className="table-empty" role="status">
-          <p>Không tìm thấy dự án phù hợp với “{query}”.</p>
-          <button
-            type="button"
-            className="button ledger-button--secondary"
-            onClick={onClearSearch}
-          >
-            Xóa từ khóa tìm kiếm
-          </button>
-        </div>
-      ) : (
-        <div className="project-table-wrap">
-          <span className="table-scroll-hint" aria-hidden="true">
-            Vuốt ngang để xem đầy đủ
-          </span>
-          <div className="project-table-scroll">
-            <table className="project-table">
-              <thead>
-                <tr>
-                  <th scope="col">Tên dự án</th>
-                  <th scope="col">Độ khó</th>
-                  <th scope="col">Trạng thái</th>
-                  <th scope="col">Cập nhật</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredProjects.map((item) => {
-                  const status = projectStatusMeta[item.status]
-                  const monogram = item.name.trim().slice(0, 2).toUpperCase() || item.code.slice(0, 2)
-                  const subtitle =
-                    item.tags.length > 0
-                      ? item.tags.slice(0, 2).join(' · ')
-                      : item.code
-                  return (
-                    <tr
-                      key={item.id}
-                      className="project-table-row--interactive"
-                      onClick={() => onOpenProject(item.project)}
-                    >
-                      <th scope="row">
-                        <button
-                          type="button"
-                          className="project-row-trigger"
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            onOpenProject(item.project)
-                          }}
-                        >
-                          <span className="project-monogram" aria-hidden="true">
-                            {monogram}
-                          </span>
-                          <span className="project-name-copy">
-                            <strong title={item.name}>{item.name}</strong>
-                            <span title={subtitle}>{subtitle}</span>
-                          </span>
-                          <ArrowUpRight
-                            size={15}
-                            className="project-row-arrow"
-                            aria-hidden="true"
-                          />
-                        </button>
-                      </th>
-                      <td className="difficulty-cell">
-                        {difficultyLabels[item.difficulty]}
-                      </td>
-                      <td>
-                        <span className={`status-pill ${status.className}`}>
-                          <span className="status-dot" aria-hidden="true" />
-                          {status.label}
-                        </span>
-                      </td>
-                      <td className="updated-cell">{item.updatedLabel}</td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-    </section>
-  )
-}
-
-function RecentActivityPanel({
-  activities,
-  query,
-  loading,
-  onOpenActivity,
-  onClearActivities,
-}: {
-  activities?: LocalActivity[]
-  query: string
-  loading: boolean
-  onOpenActivity: (activity: LocalActivity) => void
-  onClearActivities: () => void
-}) {
-  const filteredActivities = useMemo(() => {
-    if (!activities) return []
-    const normalizedQuery = query.trim().toLocaleLowerCase('vi')
-    const matched = normalizedQuery
-      ? activities.filter((activity) =>
-          `${activity.title} ${activity.detail} ${activity.projectName ?? ''}`
-            .toLocaleLowerCase('vi')
-            .includes(normalizedQuery),
-        )
-      : activities
-    return matched.slice(0, 6)
-  }, [activities, query])
-
-  const hasAny = (activities?.length ?? 0) > 0
-
-  return (
-    <section className="activity-section" aria-labelledby="activity-title">
-      <div className="activity-heading">
-        <div>
-          <h2 id="activity-title">Hoạt động gần đây</h2>
-        </div>
-        {!loading && hasAny && (
-          <button
-            type="button"
-            className="text-action-button"
-            onClick={onClearActivities}
-          >
-            Xóa lịch sử
-          </button>
-        )}
-      </div>
-
-      {loading ? (
-        <div className="activity-skeleton" aria-hidden="true">
-          {Array.from({ length: 3 }, (_, index) => (
-            <div className="activity-skeleton-row" key={index}>
-              <span className="skeleton activity-icon-skeleton" />
-              <span className="skeleton activity-line-skeleton" />
-              <span className="skeleton activity-time-skeleton" />
-            </div>
-          ))}
-        </div>
-      ) : filteredActivities.length > 0 ? (
-        <ol className="activity-list">
-          {filteredActivities.map((activity) => {
-            const Icon = toolIcons[activity.tool] ?? FolderKanban
-            const kindClass =
-              activity.kind === 'completed'
-                ? 'activity-icon--verified'
-                : activity.kind === 'issue'
-                  ? 'activity-icon--review'
-                  : 'activity-icon--created'
-            return (
-              <li key={activity.id} className="activity-item">
-                <button
-                  type="button"
-                  className="activity-row-button"
-                  onClick={() => onOpenActivity(activity)}
-                >
-                  <span className={`activity-icon ${kindClass}`}>
-                    <Icon size={15} strokeWidth={1.9} aria-hidden="true" />
-                  </span>
-                  <span className="activity-copy">
-                    <span className="activity-copy-title" title={activity.title}>
-                      {activity.title}
-                    </span>
-                    <span className="activity-copy-detail" title={activity.detail}>
-                      {activity.detail}
-                    </span>
-                  </span>
-                  <time
-                    className="activity-time"
-                    dateTime={activity.createdAt}
-                  >
-                    {formatRelativeTimestamp(activity.createdAt)}
-                  </time>
-                </button>
-              </li>
-            )
-          })}
-        </ol>
-      ) : (
-        <div className="activity-empty" role="status">
-          {query.trim()
-            ? 'Không có hoạt động khớp với từ khóa này.'
-            : 'Chưa có thao tác nào được ghi nhận. Khi bạn tạo dự án, giải bài, tìm lỗi hoặc chạy mô phỏng 3D, nhật ký sẽ tự xuất hiện tại đây.'}
-        </div>
-      )}
-    </section>
-  )
-}
-
-function WorkflowShortcuts({
-  onNavigate,
-  onCreateProject,
-}: {
-  onNavigate: (page: OverviewTargetPage) => void
-  onCreateProject: () => void
-}) {
-  return (
-    <section className="workflow-section" aria-labelledby="workflows-title">
-      <div className="workflow-heading">
-        <h2 id="workflows-title">Luồng làm việc nối tiếp</h2>
-        <p>Đi nhanh theo các bước kết hợp công cụ trong hệ thống</p>
-      </div>
-      <ul className="workflow-list">
-        {workflowRecipes.map((recipe) => (
-          <li key={recipe.id}>
-            <button
-              type="button"
-              className="workflow-item"
-              onClick={() => {
-                if (recipe.action === 'create-project') {
-                  onCreateProject()
-                } else {
-                  onNavigate(recipe.action)
-                }
-              }}
-            >
-              <span className="workflow-item-copy">
-                <strong>{recipe.title}</strong>
-                <span>{recipe.description}</span>
-              </span>
-              <ArrowRight
-                size={16}
-                className="workflow-item-arrow"
-                aria-hidden="true"
-              />
-            </button>
-          </li>
-        ))}
-      </ul>
-    </section>
-  )
+function difficultyRank(diff: ExerciseItem['difficulty']): number {
+  if (diff === 'Dễ') return 0
+  if (diff === 'Trung bình') return 1
+  return 2
 }
 
 export default function OverviewHub({
-  theme = 'dark',
+  theme,
   today,
-  overview,
-  loading,
-  errorMessage,
+  user,
   searchQuery,
-  onRetry,
-  onClearSearch,
   onNavigate,
-  onCreateProject,
-  onOpenProject,
-  onOpenActivity,
-  onClearActivities,
+  onOpenAuthModal,
+  onOpenExercisesWithFilter,
+  onExerciseCountChange,
 }: OverviewHubProps) {
+  const teacher = isTeacher(user)
+  const isReducedMotion = useReducedMotion()
+
+  const [exercises, setExercises] = useState<ExerciseItem[]>([])
+  const [stats, setStats] = useState<ExerciseOverviewStats>(EMPTY_STATS)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [teacherView, setTeacherView] = useState<TeacherViewMode>('class')
+  const [docModalExercise, setDocModalExercise] = useState<ExerciseItem | null>(null)
+  const [guestDoneCodes, setGuestDoneCodes] = useState<string[]>(() =>
+    getGuestDoneCodes(),
+  )
+
+  const loadData = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const [listRes, statsRes] = await Promise.all([
+        exerciseService.list(),
+        exerciseService.getOverviewStats(),
+      ])
+      setExercises(listRes.exercises)
+      setStats(statsRes)
+      onExerciseCountChange?.(listRes.total)
+      if (!user) {
+        setGuestDoneCodes(getGuestDoneCodes())
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Không thể tải dữ liệu tổng quan.',
+      )
+    } finally {
+      setLoading(false)
+    }
+  }, [user, onExerciseCountChange])
+
+  useEffect(() => {
+    let active = true
+    const run = async () => {
+      try {
+        const [listRes, statsRes] = await Promise.all([
+          exerciseService.list(),
+          exerciseService.getOverviewStats(),
+        ])
+        if (!active) return
+        setExercises(listRes.exercises)
+        setStats(statsRes)
+        setError(null)
+        onExerciseCountChange?.(listRes.total)
+        if (!user) {
+          setGuestDoneCodes(getGuestDoneCodes())
+        }
+      } catch (err) {
+        if (!active) return
+        setError(
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : 'Không thể tải dữ liệu tổng quan.',
+        )
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+    void run()
+    return () => {
+      active = false
+    }
+  }, [user, onExerciseCountChange])
+
+  const guestDoneSet = useMemo(() => new Set(guestDoneCodes), [guestDoneCodes])
+
+  const isDone = useCallback(
+    (item: ExerciseItem) => (user ? item.done : guestDoneSet.has(item.code)),
+    [user, guestDoneSet],
+  )
+
+  const totalExercises = exercises.length
+  const doneCount = useMemo(
+    () => exercises.reduce((acc, item) => acc + (isDone(item) ? 1 : 0), 0),
+    [exercises, isDone],
+  )
+  const overallPercent =
+    totalExercises > 0 ? Math.round((doneCount / totalExercises) * 100) : 0
+
+  const levelInfo = useMemo(() => getLevelInfo(doneCount), [doneCount])
+
+  const suggestedExercises = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase()
+    const todo = exercises.filter((item) => {
+      if (isDone(item)) return false
+      if (!query) return true
+      return `${item.title} ${item.topic} ${item.source} ${item.code}`
+        .toLowerCase()
+        .includes(query)
+    })
+
+    const topicProgress = new Map<string, { done: number; total: number }>()
+    for (const item of exercises) {
+      const cur = topicProgress.get(item.topic) ?? { done: 0, total: 0 }
+      cur.total += 1
+      if (isDone(item)) cur.done += 1
+      topicProgress.set(item.topic, cur)
+    }
+
+    const sorted = [...todo].sort((a, b) => {
+      const progA = topicProgress.get(a.topic)
+      const progB = topicProgress.get(b.topic)
+      const activeA = progA && progA.done > 0 && progA.done < progA.total ? 0 : 1
+      const activeB = progB && progB.done > 0 && progB.done < progB.total ? 0 : 1
+      if (activeA !== activeB) return activeA - activeB
+
+      const diffDiff = difficultyRank(a.difficulty) - difficultyRank(b.difficulty)
+      if (diffDiff !== 0) return diffDiff
+
+      return (
+        compareNaturalAsc(a.topic, b.topic) ||
+        a.order - b.order ||
+        compareNaturalAsc(a.title, b.title)
+      )
+    })
+
+    return sorted.slice(0, 3)
+  }, [exercises, isDone, searchQuery])
+
+  const handleOpenDocByCode = (code: string) => {
+    if (!user) {
+      onOpenAuthModal()
+      return
+    }
+    const found = exercises.find((item) => item.code === code)
+    if (found) {
+      setDocModalExercise(found)
+    } else {
+      onOpenExercisesWithFilter({ tab: 'list' })
+    }
+  }
+
+  const pendingOrRevisionCount =
+    stats.docBreakdown.submitted + stats.docBreakdown.needsRevision
+
+  const effectiveMode: TeacherViewMode =
+    teacher && stats.classOverview ? teacherView : 'student'
+
+  const greetingName = user ? user.name : 'bạn'
+
   return (
-    <div className="dashboard-content">
-      <div className="page-heading">
-        <div>
-          <h1>Tổng quan</h1>
-          <p className="page-description">
-            {today} · Quản lý dự án bài toán và khởi động nhanh các công cụ lập
-            trình thi đấu.
+    <section className="ov-page" aria-label="Tổng quan học tập">
+      {/* Hero Banner */}
+      <header className="ov-hero">
+        <GlassOptic tone={theme} blur={22} liquid />
+        <div className="ov-hero-main">
+          <div className="ov-hero-eyebrow">
+            <span className="ov-hero-date">
+              <Calendar size={13} aria-hidden="true" />
+              <span>{today}</span>
+            </span>
+            {user && (
+              <span
+                className={`ov-hero-role${teacher ? ' ov-hero-role--teacher' : ' ov-hero-role--student'}`}
+              >
+                {teacher ? (
+                  <GraduationCap size={13} aria-hidden="true" />
+                ) : (
+                  <UserRound size={13} aria-hidden="true" />
+                )}
+                <span>{teacher ? 'Giáo viên' : 'Học sinh'}</span>
+              </span>
+            )}
+          </div>
+          <h1 className="ov-hero-greeting">Chào {greetingName}</h1>
+          <p className="ov-hero-sub">
+            {effectiveMode === 'class'
+              ? 'Theo dõi tiến độ cả lớp, nhịp học 14 ngày và bài nộp cần chấm ngay hôm nay.'
+              : 'Theo dõi nhịp học mỗi ngày, giữ chuỗi Streak và chinh phục các chủ đề luyện thi.'}
           </p>
         </div>
-        <div className="page-heading-actions">
+
+        <div className="ov-hero-right">
+          {teacher && (
+            <div className="ov-role-switch" role="tablist" aria-label="Góc nhìn tổng quan">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={teacherView === 'class'}
+                className={`ov-role-btn${teacherView === 'class' ? ' ov-role-btn--active' : ''}`}
+                onClick={() => setTeacherView('class')}
+              >
+                <GraduationCap size={15} aria-hidden="true" />
+                <span>Tổng quan lớp</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={teacherView === 'student'}
+                className={`ov-role-btn${teacherView === 'student' ? ' ov-role-btn--active' : ''}`}
+                onClick={() => setTeacherView('student')}
+              >
+                <UserRound size={15} aria-hidden="true" />
+                <span>Góc nhìn Học sinh</span>
+              </button>
+            </div>
+          )}
+
+          {effectiveMode === 'student' && (
+            <>
+              <div
+                className={`ov-streak-badge${stats.streak.current > 0 ? ' ov-streak-badge--active' : ''}`}
+                title={`Chuỗi dài nhất: ${stats.streak.longest} ngày`}
+              >
+                <Flame size={16} aria-hidden="true" />
+                <span>
+                  <AnimatedNumber value={stats.streak.current} /> ngày streak
+                </span>
+              </div>
+
+              <div className="ov-level-card">
+                <div className="ov-level-head">
+                  <span className="ov-level-label">
+                    <Sparkles size={13} aria-hidden="true" />
+                    <span>{levelInfo.label}</span>
+                  </span>
+                  <span className="ov-level-xp">{levelInfo.xp} XP</span>
+                </div>
+                <div
+                  className="ov-xp-bar"
+                  role="progressbar"
+                  aria-valuenow={levelInfo.progressPct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  <motion.div
+                    className="ov-xp-fill"
+                    initial={false}
+                    animate={{ width: `${levelInfo.progressPct}%` }}
+                    transition={{ duration: isReducedMotion ? 0.1 : 0.6, ease: 'easeOut' }}
+                  />
+                </div>
+                <span className="ov-level-next">
+                  {levelInfo.nextMin !== null
+                    ? `Còn ${levelInfo.nextMin - doneCount} bài để lên cấp tiếp`
+                    : 'Đã đạt cấp độ tối đa!'}
+                </span>
+              </div>
+            </>
+          )}
+        </div>
+      </header>
+
+      {/* Guest Sync Banner */}
+      {!user && (
+        <div className="ov-guest-banner">
+          <GlassOptic tone={theme} blur={16} />
+          <div className="ov-guest-copy">
+            <strong>Đăng nhập để đồng bộ tiến độ, giữ Streak &amp; lên Bảng xếp hạng</strong>
+            <span>Hiện tại các bài đánh dấu được lưu tạm trên trình duyệt này.</span>
+          </div>
           <button
             type="button"
             className="button button--primary"
-            onClick={onCreateProject}
+            onClick={onOpenAuthModal}
           >
-            <Plus size={16} aria-hidden="true" />
-            <span>Tạo dự án mới</span>
-          </button>
-          <button
-            type="button"
-            className="button button--secondary"
-            onClick={() => onNavigate('solver')}
-          >
-            <BookOpen size={16} aria-hidden="true" />
-            <span>Mở Giải bài</span>
+            <LogIn size={15} aria-hidden="true" />
+            <span>Đăng nhập</span>
           </button>
         </div>
-      </div>
+      )}
 
-      {errorMessage ? (
-        <LoadingError message={errorMessage} onRetry={onRetry} />
+      {/* Error Banner */}
+      {error && (
+        <div className="exercises-alert exercises-alert--error" role="alert">
+          <span>{error}</span>
+          <button
+            type="button"
+            className="exercises-alert-dismiss"
+            onClick={() => void loadData()}
+          >
+            Thử lại
+          </button>
+        </div>
+      )}
+
+      {loading && exercises.length === 0 ? (
+        <div className="ov-card ov-empty-card">
+          <GlassOptic tone={theme} blur={18} />
+          <RefreshCw size={22} className="exercises-spin" aria-hidden="true" />
+          <p>Đang tải dữ liệu tổng quan…</p>
+        </div>
+      ) : effectiveMode === 'class' && stats.classOverview ? (
+        <TeacherOverviewPanel
+          theme={theme}
+          classOverview={stats.classOverview}
+          totalExercises={totalExercises}
+          onOpenPendingDocs={() => onOpenExercisesWithFilter({ tab: 'docs' })}
+        />
       ) : (
         <>
-          <StatsStrip stats={overview?.stats} loading={loading} />
+          {/* 4 KPI Cards */}
+          <div className="ov-kpi-grid">
+            <article className="ov-kpi-card">
+              <GlassOptic tone={theme} blur={18} />
+              <span className="ov-kpi-icon ov-kpi-icon--blue" aria-hidden="true">
+                <CheckCircle2 size={18} />
+              </span>
+              <strong className="ov-kpi-value">
+                <AnimatedNumber value={doneCount} />
+              </strong>
+              <span className="ov-kpi-label">Đã hoàn thành / {totalExercises} bài</span>
+            </article>
 
-          <section
-            className="tool-launcher-section"
-            aria-labelledby="tools-title"
-          >
-            <div className="section-inline-heading">
-              <h2 id="tools-title">Công cụ làm việc</h2>
-            </div>
-            <div className="tool-launcher-grid">
-              {toolLaunchers.map((tool) => {
-                const Icon = tool.Icon
-                return (
-                  <button
-                    key={tool.id}
-                    type="button"
-                    className="tool-card"
-                    onClick={() => onNavigate(tool.id)}
-                  >
-                    <GlassOptic tone={theme} blur={16} liquid />
-                    <div className="tool-card-top">
-                      <span className="tool-card-icon" aria-hidden="true">
-                        <Icon size={18} strokeWidth={1.85} />
-                      </span>
-                      <span className="tool-card-capability">
-                        {tool.capability}
-                      </span>
-                    </div>
-                    <strong className="tool-card-title">{tool.title}</strong>
-                    <p className="tool-card-description">{tool.description}</p>
-                    <span className="tool-card-cta">
-                      <span>{tool.cta}</span>
-                      <ArrowUpRight size={15} aria-hidden="true" />
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-          </section>
+            <article className="ov-kpi-card">
+              <GlassOptic tone={theme} blur={18} />
+              <span className="ov-kpi-icon ov-kpi-icon--green" aria-hidden="true">
+                <Award size={18} />
+              </span>
+              <strong className="ov-kpi-value">
+                <AnimatedNumber value={stats.docBreakdown.approved} />
+              </strong>
+              <span className="ov-kpi-label">Lời giải đã duyệt</span>
+            </article>
 
-          <div className="overview-grid" aria-busy={loading}>
-            <ProjectLedger
-              projects={overview?.projects}
-              totalProjectCount={overview?.totalProjectCount ?? 0}
-              query={searchQuery}
-              loading={loading}
-              onClearSearch={onClearSearch}
-              onNavigate={onNavigate}
-              onCreateProject={onCreateProject}
-              onOpenProject={onOpenProject}
+            <article className="ov-kpi-card">
+              <GlassOptic tone={theme} blur={18} />
+              <span className="ov-kpi-icon ov-kpi-icon--amber" aria-hidden="true">
+                <AlertCircle size={18} />
+              </span>
+              <strong className="ov-kpi-value">
+                <AnimatedNumber value={pendingOrRevisionCount} />
+              </strong>
+              <span className="ov-kpi-label">Chờ duyệt / Cần sửa</span>
+            </article>
+
+            <article className="ov-kpi-card">
+              <GlassOptic tone={theme} blur={18} />
+              <span className="ov-kpi-icon ov-kpi-icon--rose" aria-hidden="true">
+                <Flame size={18} />
+              </span>
+              <strong className="ov-kpi-value">
+                <AnimatedNumber value={stats.streak.current} />
+              </strong>
+              <span className="ov-kpi-label">
+                Chuỗi ngày học (kỷ lục {stats.streak.longest})
+              </span>
+            </article>
+          </div>
+
+          {/* Charts Grid */}
+          <div className="ov-charts-grid">
+            <article className="ov-card">
+              <GlassOptic tone={theme} blur={20} liquid />
+              <div className="ov-card-head">
+                <div>
+                  <h2>Tiến độ tổng thể</h2>
+                  <p>Tỷ lệ bài đã hoàn thành trong kho luyện thi</p>
+                </div>
+                <button
+                  type="button"
+                  className="exercises-inline-link"
+                  onClick={() => onNavigate('exercises')}
+                >
+                  Xem tất cả
+                </button>
+              </div>
+              <LiquidProgressOrb
+                percent={overallPercent}
+                done={doneCount}
+                total={totalExercises}
+              />
+            </article>
+
+            <DifficultyDonutCard
+              theme={theme}
+              exercises={exercises}
+              isDone={isDone}
             />
-            <aside
-              className="overview-side-column"
-              aria-label="Hoạt động và luồng kết nối"
-            >
-              <RecentActivityPanel
-                activities={overview?.activities}
-                query={searchQuery}
-                loading={loading}
-                onOpenActivity={onOpenActivity}
-                onClearActivities={onClearActivities}
-              />
-              <WorkflowShortcuts
-                onNavigate={onNavigate}
-                onCreateProject={onCreateProject}
-              />
-            </aside>
+
+            <ActivityRhythmCard
+              theme={theme}
+              dailyActivity={stats.dailyActivity}
+              streak={stats.streak}
+            />
+
+            <TopicProgressCard
+              theme={theme}
+              exercises={exercises}
+              isDone={isDone}
+              onSelectTopic={(topic) => onOpenExercisesWithFilter({ topic })}
+            />
+
+            <DocStatusCard
+              theme={theme}
+              docBreakdown={stats.docBreakdown}
+              onOpenDocByCode={handleOpenDocByCode}
+            />
+          </div>
+
+          {/* Bottom 2-Column Grid */}
+          <div className="ov-bottom-grid">
+            <section className="ov-card">
+              <GlassOptic tone={theme} blur={20} />
+              <div className="ov-card-head">
+                <div>
+                  <h2>Gợi ý 3 bài nên làm tiếp</h2>
+                  <p>Ưu tiên chủ đề đang học dở, từ Dễ đến Trung bình</p>
+                </div>
+                <button
+                  type="button"
+                  className="button button--secondary"
+                  onClick={() => onNavigate('exercises')}
+                >
+                  <ClipboardList size={14} aria-hidden="true" />
+                  <span>Kho bài tập</span>
+                </button>
+              </div>
+
+              {suggestedExercises.length === 0 ? (
+                <p className="ov-empty-text">
+                  Bạn đã hoàn thành tất cả bài tập phù hợp! Tuyệt vời!
+                </p>
+              ) : (
+                <ul className="ov-next-list">
+                  {suggestedExercises.map((item) => (
+                    <li key={item.code} className="ov-next-item">
+                      <div className="ov-next-info">
+                        {item.problemUrl?.trim() ? (
+                          <a
+                            href={item.problemUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="ov-next-title exercises-title--link"
+                            title={`Mở đề bài ${item.title}`}
+                          >
+                            <span>{item.title}</span>
+                            <ExternalLink
+                              size={13}
+                              className="exercises-title-icon"
+                              aria-hidden="true"
+                            />
+                          </a>
+                        ) : (
+                          <span className="ov-next-title">{item.title}</span>
+                        )}
+                        <div className="ov-next-meta">
+                          <span className="exercises-topic-tag">{item.topic}</span>
+                          <span className="exercises-source-tag">{item.source}</span>
+                          <span
+                            className={`exercises-difficulty exercises-difficulty--${
+                              item.difficulty === 'Dễ'
+                                ? 'easy'
+                                : item.difficulty === 'Trung bình'
+                                  ? 'medium'
+                                  : 'hard'
+                            }`}
+                          >
+                            {item.difficulty}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="ov-next-actions">
+                        <button
+                          type="button"
+                          className="exercises-doc-btn"
+                          onClick={() => {
+                            if (!user) {
+                              onOpenAuthModal()
+                              return
+                            }
+                            setDocModalExercise(item)
+                          }}
+                        >
+                          <FilePenLine size={13} aria-hidden="true" />
+                          <span>Ghi lời giải</span>
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <section className="ov-card">
+              <GlassOptic tone={theme} blur={20} />
+              <div className="ov-card-head">
+                <div>
+                  <h2>Bảng xếp hạng lớp</h2>
+                  <p>Điểm = bài đã làm × 10 + lời giải đã duyệt × 15</p>
+                </div>
+                <Trophy size={18} className="ov-lb-trophy" aria-hidden="true" />
+              </div>
+
+              {!user ? (
+                <div className="ov-lb-guest">
+                  <p>Đăng nhập để xem thứ hạng của bạn trong lớp.</p>
+                  <button
+                    type="button"
+                    className="button button--primary"
+                    onClick={onOpenAuthModal}
+                  >
+                    <span>Đăng nhập ngay</span>
+                    <ArrowRight size={15} aria-hidden="true" />
+                  </button>
+                </div>
+              ) : stats.leaderboard.length === 0 ? (
+                <p className="ov-empty-text">Chưa có dữ liệu xếp hạng.</p>
+              ) : (
+                <ol className="ov-lb-list">
+                  {stats.leaderboard.map((entry) => (
+                    <li
+                      key={`${entry.rank}-${entry.name}`}
+                      className={`ov-lb-row${entry.isCurrentUser ? ' ov-lb-row--me' : ''}`}
+                    >
+                      <span
+                        className={`ov-lb-rank${
+                          entry.rank <= 3 ? ` ov-lb-medal--${entry.rank}` : ''
+                        }`}
+                      >
+                        {entry.rank}
+                      </span>
+                      <span className="ov-lb-avatar" aria-hidden="true">
+                        {getInitials(entry.name)}
+                      </span>
+                      <div className="ov-lb-info">
+                        <strong>
+                          {entry.name}
+                          {entry.isCurrentUser ? ' (Bạn)' : ''}
+                        </strong>
+                        <span>
+                          {entry.level} · {entry.doneCount} bài · {entry.approvedDocs} lời giải duyệt
+                        </span>
+                      </div>
+                      <span className="ov-lb-score">{entry.score}đ</span>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </section>
           </div>
         </>
       )}
-    </div>
+
+      <ExerciseDocModal
+        open={Boolean(docModalExercise)}
+        theme={theme}
+        exercise={docModalExercise}
+        onClose={() => setDocModalExercise(null)}
+        onSaved={() => {
+          void loadData()
+        }}
+      />
+    </section>
   )
 }
