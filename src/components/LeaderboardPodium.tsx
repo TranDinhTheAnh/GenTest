@@ -67,7 +67,7 @@ export function LeaderboardPodium({
       ) : entries.length === 0 ? (
         <p className="ov-empty-text">Chưa có dữ liệu xếp hạng.</p>
       ) : (
-        <div className="ov-lb-layout">
+        <div className={`ov-lb-layout${rest.length === 0 ? ' ov-lb-layout--solo' : ''}`}>
           <div className="ov-podium" role="list">
             {top.map((entry, idx) => {
               const rank = PODIUM_ORDER[idx]
