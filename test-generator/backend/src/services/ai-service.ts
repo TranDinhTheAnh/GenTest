@@ -31,6 +31,7 @@ export type DebuggerInput = {
   language: string
   statement: string
   failedTests: { input: string; expected: string; actual: string }[]
+  attachment?: SolverAIInput['attachment']
 }
 
 export type DebuggerResult =
@@ -68,7 +69,7 @@ export type AIService = {
     context: string
     messages: AIChatMessage[]
   }): Promise<AIChatReply>
-  analyzeDebugger(input: DebuggerInput): Promise<DebuggerResult>
+  analyzeDebugger(input: DebuggerInput, signal?: AbortSignal): Promise<DebuggerResult>
 }
 
 function loadExplainerExampleHtml(): string {
@@ -487,6 +488,57 @@ const solverResponseSchema = {
       },
     },
   ],
+}
+
+function resolveDebuggerIssueLine(
+  codeLines: string[],
+  requestedLine: number,
+  anchor: string,
+): { line: number; anchor: string } {
+  const safeLine = Math.min(codeLines.length, Math.max(1, requestedLine))
+  const exactLine = codeLines[safeLine - 1].trim()
+  const trimmedAnchor = anchor.trim()
+
+  if (trimmedAnchor && exactLine.includes(trimmedAnchor)) {
+    return { line: safeLine, anchor: exactLine }
+  }
+
+  if (trimmedAnchor) {
+    // Ưu tiên tìm trong bán kính ±5 dòng quanh dòng AI gợi ý.
+    let bestLine = -1
+    let bestDist = Number.POSITIVE_INFINITY
+    const radiusStart = Math.max(1, safeLine - 5)
+    const radiusEnd = Math.min(codeLines.length, safeLine + 5)
+    for (let i = radiusStart; i <= radiusEnd; i += 1) {
+      if (codeLines[i - 1].trim().includes(trimmedAnchor)) {
+        const dist = Math.abs(i - safeLine)
+        if (dist < bestDist) {
+          bestDist = dist
+          bestLine = i
+        }
+      }
+    }
+    if (bestLine > 0) {
+      return { line: bestLine, anchor: codeLines[bestLine - 1].trim() }
+    }
+
+    // Nếu ngoài bán kính ±5 dòng, tìm toàn file dòng gần nhất chứa anchor.
+    for (let i = 1; i <= codeLines.length; i += 1) {
+      if (codeLines[i - 1].trim().includes(trimmedAnchor)) {
+        const dist = Math.abs(i - safeLine)
+        if (dist < bestDist) {
+          bestDist = dist
+          bestLine = i
+        }
+      }
+    }
+    if (bestLine > 0) {
+      return { line: bestLine, anchor: codeLines[bestLine - 1].trim() }
+    }
+  }
+
+  // Fallback an toàn về chính dòng AI chỉ định thay vì trả 502.
+  return { line: safeLine, anchor: exactLine || trimmedAnchor }
 }
 
 export function createDeepSeekAIService({
@@ -1177,14 +1229,38 @@ ${context}
       return parseChatReply(content)
     },
 
-    async analyzeDebugger(input) {
+    async analyzeDebugger(input, signal) {
+      const { attachment, ...payload } = input
+      const userText = JSON.stringify({
+        ...payload,
+        ...(attachment
+          ? {
+              attachment: {
+                kind: attachment.kind,
+                name: attachment.name,
+                mimeType: attachment.mimeType,
+                ...(attachment.kind === 'text' ? { text: attachment.text } : {}),
+              },
+            }
+          : {}),
+      })
+      const userContent =
+        attachment?.kind === 'image'
+          ? [
+              { type: 'text' as const, text: userText },
+              { type: 'image_url' as const, image_url: { url: attachment.dataUrl } },
+            ]
+          : userText
+
       const content = await complete({
         system: `Phân tích code lập trình thi đấu và chỉ trả về JSON object, không markdown. Schema:
 {"conclusion":"...","issues":[{"kind":"${issueKinds.join('|')}","line":1,"anchor":"đoạn code ngắn nguyên văn","confidence":"high|medium|low","explanation":"...","reproduction":"...","fix":{"before":"...","after":"..."}}],"notes":["..."]}
+Nếu có attachment (văn bản PDF/DOCX hoặc ảnh đề bài), hãy dùng nó cùng với statement và failedTests để tìm lỗi trong code.
 Chỉ nêu lỗi có căn cứ. line phải là số dòng 1-based trong code. anchor phải là đoạn ngắn có trong code. Nếu không xác định được lỗi, để issues rỗng và nêu giới hạn phân tích trong notes. Không bao giờ tuyên bố code chắc chắn đúng.`,
-        user: JSON.stringify(input),
+        user: userContent,
         json: true,
         maxTokens: 3000,
+        signal,
       })
       const result = parseJson(content)
       const conclusion = requiredText(result.conclusion, 'kết luận', 4000)
@@ -1223,23 +1299,12 @@ Chỉ nêu lỗi có căn cứ. line phải là số dòng 1-based trong code. a
           )
         }
         const anchor = requiredText(value.anchor, 'đoạn code lỗi', 500).trim()
-        const sourceLine = codeLines[line - 1].trim()
-        if (
-          !anchor ||
-          !sourceLine.includes(anchor) ||
-          codeLines.filter((candidate) => candidate.trim() === sourceLine).length !== 1
-        ) {
-          throw new AIServiceError(
-            'AI trả về đoạn code không khớp với vị trí lỗi. Hãy thử lại.',
-            'AI_INVALID_RESPONSE',
-            502,
-          )
-        }
+        const resolved = resolveDebuggerIssueLine(codeLines, line, anchor)
         return {
           id: `ai-issue-${index + 1}`,
           kind: String(value.kind),
-          line,
-          anchor: sourceLine,
+          line: resolved.line,
+          anchor: resolved.anchor,
           confidence: confidence as 'high' | 'medium' | 'low',
           explanation: requiredText(value.explanation, 'giải thích', 2000),
           reproduction: requiredText(value.reproduction, 'cách tái hiện', 1000),

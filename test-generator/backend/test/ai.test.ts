@@ -1482,3 +1482,137 @@ test('AI route returns an actionable error when the DeepSeek key is missing', as
   assert.equal(response.json().error.code, 'AI_NOT_CONFIGURED')
   assert.match(response.json().error.message, /DEEPSEEK_API_KEY/)
 })
+
+test('AI debugger resolves duplicate lines and small line offsets without returning 502', async () => {
+  const fetcher: typeof fetch = async () =>
+    new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                conclusion: 'Có 2 lỗi tiềm ẩn.',
+                issues: [
+                  {
+                    kind: 'Tràn số',
+                    line: 2,
+                    anchor: 'int sum = 0;',
+                    confidence: 'high',
+                    explanation: 'Có thể tràn int khi cộng nhiều phần tử.',
+                    reproduction: 'n = 100000, a[i] = 100000',
+                    fix: { before: 'int sum = 0;', after: 'long long sum = 0;' },
+                  },
+                  {
+                    kind: 'Chỉ số mảng',
+                    line: 4,
+                    anchor: 'return a[n];',
+                    confidence: 'high',
+                    explanation: 'AI lệch dòng nhưng vẫn khớp anchor.',
+                    reproduction: 'n = 3',
+                    fix: { before: 'return a[n];', after: 'return a[n - 1];' },
+                  },
+                ],
+                notes: ['Đã rà soát theo mã nguồn.'],
+              }),
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )
+
+  const service = createDeepSeekAIService({ apiKey: 'test-secret', fetcher })
+  const result = await service.analyzeDebugger({
+    code: [
+      'int f(int n, int a[]) {',
+      '  int sum = 0;',
+      '  {',
+      '    int sum = 0;',
+      '  }',
+      '  return a[n];',
+      '}',
+    ].join('\n'),
+    language: 'cpp',
+    statement: 'Tính tổng mảng.',
+    failedTests: [],
+  })
+
+  assert.equal(result.kind, 'findings')
+  assert.equal(result.issues.length, 2)
+  assert.equal(result.issues[0].line, 2)
+  assert.equal(result.issues[0].anchor, 'int sum = 0;')
+  assert.equal(result.issues[1].line, 6)
+  assert.equal(result.issues[1].anchor, 'return a[n];')
+})
+
+test('AI debugger attachment route parses multipart upload and forwards attachment', async (context) => {
+  let receivedAttachmentName = ''
+  let receivedLanguage = ''
+  let receivedTestsCount = 0
+  const app = await createApp({
+    projectRepository: emptyProjectRepository,
+    aiService: {
+      async solveProblem() {
+        return { kind: 'clarification', questions: [] }
+      },
+      async generateVideoScenes() {
+        return []
+      },
+      async generateExplainerHtml() {
+        return { html: '<!doctype html><html><head></head><body></body></html>' }
+      },
+      async chat() {
+        return { html: '<!doctype html><html><head></head><body></body></html>' }
+      },
+      async analyzeDebugger(input) {
+        receivedAttachmentName = input.attachment?.name ?? ''
+        receivedLanguage = input.language
+        receivedTestsCount = input.failedTests.length
+        return {
+          kind: 'no-clear-findings',
+          conclusion: 'Đã nhận tệp đính kèm.',
+          notes: [],
+        }
+      },
+    },
+    logger: false,
+  })
+  context.after(() => app.close())
+
+  const pngBytes = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
+    0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00,
+    0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+  ])
+  const form = new FormData()
+  form.append('code', 'int main() { return 0; }')
+  form.append('language', 'cpp')
+  form.append('statement', 'Đề trong ảnh')
+  form.append(
+    'failedTests',
+    JSON.stringify([{ input: '1', expected: '2', actual: '0' }]),
+  )
+  form.append(
+    'attachment',
+    new Blob([pngBytes], { type: 'image/png' }),
+    'problem.png',
+  )
+  const payload = new Response(form)
+  const body = Buffer.from(await payload.arrayBuffer())
+
+  const response = await app.inject({
+    method: 'POST',
+    url: '/api/v1/ai/debugger/analyze-with-attachment',
+    headers: { 'content-type': payload.headers.get('content-type') ?? '' },
+    payload: body,
+  })
+
+  assert.equal(response.statusCode, 200)
+  assert.equal(receivedAttachmentName, 'problem.png')
+  assert.equal(receivedLanguage, 'cpp')
+  assert.equal(receivedTestsCount, 1)
+  assert.equal(response.json().data.kind, 'no-clear-findings')
+})

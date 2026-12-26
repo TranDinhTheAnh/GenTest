@@ -224,6 +224,112 @@ function invalidUpload(message: string): AIServiceError {
   return new AIServiceError(message, 'AI_INVALID_ATTACHMENT', 400)
 }
 
+function isDebuggerLanguage(value: string): value is 'cpp' | 'python' | 'pascal' {
+  return value === 'cpp' || value === 'python' || value === 'pascal'
+}
+
+function parseDebuggerFailedTests(
+  value: unknown,
+): { input: string; expected: string; actual: string }[] {
+  if (!Array.isArray(value) || value.length > 10) {
+    throw invalidUpload('Danh sách test thất bại không đúng định dạng.')
+  }
+  return value.map((item) => {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      throw invalidUpload('Test thất bại không đúng định dạng.')
+    }
+    const record = item as Record<string, unknown>
+    const input = record.input
+    const expected = record.expected
+    const actual = record.actual
+    if (
+      typeof input !== 'string' ||
+      input.length > 4000 ||
+      typeof expected !== 'string' ||
+      expected.length > 4000 ||
+      typeof actual !== 'string' ||
+      actual.length > 4000
+    ) {
+      throw invalidUpload('Dữ liệu test thất bại không hợp lệ hoặc vượt quá giới hạn.')
+    }
+    return { input, expected, actual }
+  })
+}
+
+async function parseDebuggerUpload(
+  app: FastifyInstance,
+  request: FastifyRequest,
+): Promise<Parameters<AIService['analyzeDebugger']>[0]> {
+  if (!request.isMultipart()) {
+    throw invalidUpload('Yêu cầu phải có tệp đính kèm dạng multipart.')
+  }
+
+  const fields = new Map<string, string>()
+  let attachment: Parameters<AIService['analyzeDebugger']>[0]['attachment']
+  for await (const part of request.parts()) {
+    if (part.type === 'file') {
+      if (part.fieldname !== 'attachment' || attachment) {
+        throw invalidUpload('Chỉ nhận một tệp đính kèm.')
+      }
+      let buffer: Buffer
+      try {
+        buffer = await part.toBuffer()
+      } catch (error) {
+        if (error instanceof app.multipartErrors.RequestFileTooLargeError) {
+          throw new AIServiceError(
+            'Tệp đính kèm vượt quá giới hạn 8 MB.',
+            'AI_ATTACHMENT_TOO_LARGE',
+            413,
+          )
+        }
+        throw error
+      }
+      attachment = await extractSolverAttachment(part.filename, buffer)
+      continue
+    }
+
+    if (!['code', 'language', 'statement', 'failedTests'].includes(part.fieldname)) {
+      throw invalidUpload('Yêu cầu chứa trường dữ liệu không được hỗ trợ.')
+    }
+    if (fields.has(part.fieldname)) {
+      throw invalidUpload('Yêu cầu chứa trường dữ liệu bị lặp.')
+    }
+    fields.set(part.fieldname, String(part.value))
+  }
+
+  const code = fields.get('code') ?? ''
+  const language = fields.get('language') ?? ''
+  const statement = fields.get('statement') ?? ''
+  const rawFailedTests = fields.get('failedTests') ?? '[]'
+  if (!code.trim() || code.length > 30000) {
+    throw invalidUpload('Mã nguồn phải có từ 1 đến 30.000 ký tự.')
+  }
+  if (!isDebuggerLanguage(language)) {
+    throw invalidUpload('Ngôn ngữ code không hợp lệ.')
+  }
+  if (statement.length > 12000) {
+    throw invalidUpload('Đề bài quá dài. Tối đa 12.000 ký tự.')
+  }
+  let parsedTests: unknown
+  try {
+    parsedTests = JSON.parse(rawFailedTests)
+  } catch {
+    throw invalidUpload('Danh sách test thất bại không đúng định dạng JSON.')
+  }
+  const failedTests = parseDebuggerFailedTests(parsedTests)
+  if (!attachment) {
+    throw invalidUpload('Tệp đính kèm không có nội dung đọc được.')
+  }
+
+  return {
+    code,
+    language,
+    statement,
+    failedTests,
+    attachment,
+  }
+}
+
 function isSolverLanguage(value: string): value is SolverLanguage {
   return value === 'cpp17' || value === 'python' || value === 'pascal'
 }
@@ -552,6 +658,21 @@ export async function registerAIRoutes(app: FastifyInstance, service: AIService)
   app.post<{ Body: Parameters<AIService['analyzeDebugger']>[0] }>(
     '/api/v1/ai/debugger/analyze',
     { schema: { body: debuggerSchema } },
-    async (request) => ({ data: await service.analyzeDebugger(request.body) }),
+    async (request, reply) => {
+      const result = await withClientAbort(request, reply, (signal) =>
+        service.analyzeDebugger(request.body, signal),
+      )
+      return result.connected ? { data: result.value } : reply
+    },
+  )
+
+  app.post(
+    '/api/v1/ai/debugger/analyze-with-attachment',
+    async (request, reply) => {
+      const result = await withClientAbort(request, reply, async (signal) =>
+        service.analyzeDebugger(await parseDebuggerUpload(app, request), signal),
+      )
+      return result.connected ? { data: result.value } : reply
+    },
   )
 }

@@ -391,13 +391,32 @@ export const api = {
       failedTests: DebuggerTestCase[]
     },
     signal: AbortSignal,
+    attachment?: File | null,
   ): Promise<DebuggerAnalysis> {
     if (!input.code.trim()) throw new Error('Hãy nhập code trước khi tìm lỗi.')
-    const result = await postAI<DebuggerAnalysis>(
-      '/api/v1/ai/debugger/analyze',
-      input,
-      signal,
-    )
+    let result: DebuggerAnalysis
+    if (!attachment) {
+      result = await postAI<DebuggerAnalysis>(
+        '/api/v1/ai/debugger/analyze',
+        input,
+        signal,
+      )
+    } else {
+      if (attachment.size > 8 * 1024 * 1024) {
+        throw new Error('Tệp đính kèm vượt quá giới hạn 8 MB.')
+      }
+      const body = new FormData()
+      body.append('code', input.code)
+      body.append('language', input.language)
+      body.append('statement', input.statement)
+      body.append('failedTests', JSON.stringify(input.failedTests))
+      body.append('attachment', attachment, attachment.name)
+      result = await postAI<DebuggerAnalysis>(
+        '/api/v1/ai/debugger/analyze-with-attachment',
+        body,
+        signal,
+      )
+    }
     if (result.kind === 'findings') {
       activityStore.record({
         tool: 'review',

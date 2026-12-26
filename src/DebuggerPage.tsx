@@ -70,6 +70,7 @@ type RunInput = {
   language: CodeLanguage
   statement: string
   failedTests: DebuggerTestCase[]
+  attachmentKey: string | null
 }
 type FailedTestDraft = DebuggerTestCase & { id: number }
 type SplitSettings = { ratio: number; warning: string | null }
@@ -154,6 +155,7 @@ function sameInput(left: RunInput, right: RunInput) {
     left.code === right.code &&
     left.language === right.language &&
     left.statement === right.statement &&
+    left.attachmentKey === right.attachmentKey &&
     left.failedTests.length === right.failedTests.length &&
     left.failedTests.every((test, index) => {
       const compared = right.failedTests[index]
@@ -243,6 +245,7 @@ function DebuggerPage({ theme }: { theme: Theme }) {
   const [appliedFixes, setAppliedFixes] = useState<Record<string, boolean>>({})
   const [fixErrors, setFixErrors] = useState<Record<string, string>>({})
   const [copyFeedback, setCopyFeedback] = useState<Record<string, string>>({})
+  const [codeCopyFeedback, setCodeCopyFeedback] = useState(false)
   const [chatOpen, setChatOpen] = useState(false)
   const [chatExpanded, setChatExpanded] = useState(false)
   const [chatWidth, setChatWidth] = useState(() => {
@@ -270,6 +273,9 @@ function DebuggerPage({ theme }: { theme: Theme }) {
     containerWidth: number
   } | null>(null)
 
+  const attachmentKey = problemAttachment
+    ? `${problemAttachment.file.name}:${problemAttachment.file.size}:${problemAttachment.file.lastModified}`
+    : null
   const currentInput = useMemo<RunInput>(
     () => ({
       code,
@@ -280,8 +286,9 @@ function DebuggerPage({ theme }: { theme: Theme }) {
         expected,
         actual,
       })),
+      attachmentKey,
     }),
-    [code, language, statement, failedTests],
+    [code, language, statement, failedTests, attachmentKey],
   )
   const analysisIssues =
     analysis?.kind === 'findings' ? analysis.issues : EMPTY_ISSUES
@@ -289,13 +296,23 @@ function DebuggerPage({ theme }: { theme: Theme }) {
   const locatedIssues = useMemo(
     () =>
       analysisIssues.map((issue) => {
+        const anchorText = issue.anchor.trim()
+        if (!anchorText) return null
+        const hintedLine = lineContent[issue.line - 1]
+        if (hintedLine !== undefined && hintedLine.trim().includes(anchorText)) {
+          return { ...issue, line: issue.line }
+        }
         const positions = lineContent.reduce<number[]>((matches, line, index) => {
-          if (line.trim() === issue.anchor.trim()) matches.push(index + 1)
+          if (line.trim().includes(anchorText)) matches.push(index + 1)
           return matches
         }, [])
-        return positions.length === 1
-          ? { ...issue, line: positions[0] }
-          : null
+        if (positions.length === 0) return null
+        const closestLine = positions.reduce((best, candidate) =>
+          Math.abs(candidate - issue.line) < Math.abs(best - issue.line)
+            ? candidate
+            : best,
+        )
+        return { ...issue, line: closestLine }
       }),
     [analysisIssues, lineContent],
   )
@@ -348,7 +365,12 @@ function DebuggerPage({ theme }: { theme: Theme }) {
       setRunStatus('loading')
 
       try {
-        const result = await api.analyzeDebuggerCode(input, controller.signal)
+        const attachmentFile = inputOverride ? null : problemAttachment?.file ?? null
+        const result = await api.analyzeDebuggerCode(
+          input,
+          controller.signal,
+          attachmentFile,
+        )
         if (controller.signal.aborted) return
         setAnalysis(result)
         setAnalyzedInput(input)
@@ -356,6 +378,7 @@ function DebuggerPage({ theme }: { theme: Theme }) {
           result.kind === 'findings' ? result.issues[0]?.id ?? null : null,
         )
         setAppliedFixes({})
+        setFixErrors({})
         setRunStatus('idle')
       } catch (error: unknown) {
         if (runControllerRef.current !== controller) return
@@ -371,7 +394,7 @@ function DebuggerPage({ theme }: { theme: Theme }) {
         }
       }
     },
-    [currentInput],
+    [currentInput, problemAttachment],
   )
 
   const handleTryExample = useCallback(async () => {
@@ -384,7 +407,14 @@ function DebuggerPage({ theme }: { theme: Theme }) {
         language: sample.language,
         statement: sample.statement,
         failedTests: sample.failedTests.map((test) => ({ ...test })),
+        attachmentKey: null,
       }
+      if (statementPreviewUrlRef.current) {
+        URL.revokeObjectURL(statementPreviewUrlRef.current)
+        statementPreviewUrlRef.current = null
+      }
+      setProblemAttachment(null)
+      setStatementAttachmentError('')
       setCode(sample.code)
       setLanguage(sample.language)
       setStatement(sample.statement)
@@ -398,6 +428,7 @@ function DebuggerPage({ theme }: { theme: Theme }) {
       setAnalyzedInput(null)
       setSelectedIssueId(null)
       setAppliedFixes({})
+      setFixErrors({})
       setRunStatus('idle')
       setActiveMobileTab('code')
       await runAnalysis(sampleInput)
@@ -689,6 +720,59 @@ function DebuggerPage({ theme }: { theme: Theme }) {
     })
   }
 
+  const handleApplyAllFixes = () => {
+    if (analysis?.kind !== 'findings') return
+    let nextCode = code
+    const newlyApplied: Record<string, boolean> = {}
+    const nextErrors: Record<string, string> = {}
+
+    for (const issue of analysis.issues) {
+      if (appliedFixes[issue.id]) continue
+      const patched = replaceUnique(nextCode, issue.fix.before, issue.fix.after)
+      if (patched === null) {
+        nextErrors[issue.id] =
+          'Không tìm thấy duy nhất đoạn code cần sửa; bỏ qua bản vá này.'
+        continue
+      }
+      nextCode = patched
+      newlyApplied[issue.id] = true
+    }
+
+    if (Object.keys(newlyApplied).length > 0) {
+      setCode(nextCode)
+      setAppliedFixes((current) => ({ ...current, ...newlyApplied }))
+    }
+    setFixErrors((current) => {
+      const merged = { ...current }
+      for (const id of Object.keys(newlyApplied)) delete merged[id]
+      return { ...merged, ...nextErrors }
+    })
+  }
+
+  const handleCopyCode = async () => {
+    if (!code) return
+    try {
+      await navigator.clipboard.writeText(code)
+      setCodeCopyFeedback(true)
+      window.setTimeout(() => setCodeCopyFeedback(false), 2000)
+    } catch {
+      setCodeUploadError('Không thể sao chép code. Hãy chọn và sao chép thủ công.')
+    }
+  }
+
+  const handleClearCode = () => {
+    setCode('')
+    setUploadedCodeName('')
+    setCodeUploadError('')
+    setAnalysis(null)
+    setAnalyzedInput(null)
+    setSelectedIssueId(null)
+    setAppliedFixes({})
+    setFixErrors({})
+    setRunError(null)
+    setRunStatus('idle')
+  }
+
   const setSplit = (ratio: number) => {
     setSplitStorageWarning(null)
     setSplitRatio(
@@ -774,6 +858,14 @@ function DebuggerPage({ theme }: { theme: Theme }) {
   ).length
   const resultIssues =
     analysis?.kind === 'findings' ? analysis.issues : EMPTY_ISSUES
+  const appliedFixCount = resultIssues.filter(
+    (issue) => Boolean(appliedFixes[issue.id]),
+  ).length
+  const pendingApplicableCount = resultIssues.filter(
+    (issue) =>
+      !appliedFixes[issue.id] &&
+      replaceUnique(code, issue.fix.before, issue.fix.after) !== null,
+  ).length
 
   return (
     <div
@@ -821,10 +913,6 @@ function DebuggerPage({ theme }: { theme: Theme }) {
           <h1 id="debugger-title">Tìm lỗi</h1>
           <p>Dán đề, code và test lỗi để xem nguyên nhân ngay trên dòng code.</p>
         </div>
-        <span className="debugger-demo-label">
-          <span aria-hidden="true" />
-          Bản mô phỏng · chưa kết nối AI thật
-        </span>
       </header>
 
       <div className="debugger-mobile-tabs" role="tablist" aria-label="Khu vực làm việc">
@@ -1004,7 +1092,7 @@ function DebuggerPage({ theme }: { theme: Theme }) {
                           {problemAttachment.file.name}
                         </span>
                         <span className="statement-attachment-status">
-                          Đã đính kèm · bản mô phỏng chưa xử lý tệp
+                          Đã đính kèm · gửi kèm khi phân tích AI
                         </span>
                       </div>
                     </div>
@@ -1175,6 +1263,30 @@ function DebuggerPage({ theme }: { theme: Theme }) {
               <span>Ctrl+Enter</span>
             </div>
             <div className="debugger-run-actions">
+              <button
+                type="button"
+                className="debugger-util-btn"
+                onClick={() => void handleCopyCode()}
+                disabled={isEmpty}
+                title="Sao chép toàn bộ mã nguồn"
+              >
+                {codeCopyFeedback ? (
+                  <ClipboardCheck size={14} aria-hidden="true" />
+                ) : (
+                  <Clipboard size={14} aria-hidden="true" />
+                )}
+                <span>{codeCopyFeedback ? 'Đã sao chép' : 'Sao chép'}</span>
+              </button>
+              <button
+                type="button"
+                className="debugger-util-btn"
+                onClick={handleClearCode}
+                disabled={isEmpty || isAnalyzing}
+                title="Xóa mã nguồn và kết quả hiện tại"
+              >
+                <X size={14} aria-hidden="true" />
+                <span>Xóa</span>
+              </button>
               {isAnalyzing ? (
                 <button
                   type="button"
@@ -1219,9 +1331,11 @@ function DebuggerPage({ theme }: { theme: Theme }) {
             <div className="debugger-stale-notice" role="status">
               <AlertTriangle size={16} aria-hidden="true" />
               <span>
-                {hasUnresolvedAnchors
-                  ? 'Code đã đổi; không thể giữ chính xác mọi vị trí lỗi.'
-                  : 'Code hoặc dữ liệu đầu vào đã đổi; kết quả có thể đã cũ.'}
+                {appliedFixCount > 0
+                  ? `Đã áp dụng ${appliedFixCount} bản sửa — bấm Chạy lại để kiểm tra code mới.`
+                  : hasUnresolvedAnchors
+                    ? 'Code đã đổi; không thể giữ chính xác mọi vị trí lỗi.'
+                    : 'Code hoặc dữ liệu đầu vào đã đổi; kết quả có thể đã cũ.'}
               </span>
               <button
                 type="button"
@@ -1447,11 +1561,30 @@ function DebuggerPage({ theme }: { theme: Theme }) {
                         </span>
                       </div>
                       <p>{analysis.conclusion}</p>
-                      <span className="debugger-evidence-label">
-                        {analysis.basis === 'provided-test-and-code'
-                          ? 'Có test được cung cấp · kết quả vẫn là dữ liệu mô phỏng, chưa chạy thật'
-                          : 'Chỉ đọc code · dữ liệu mô phỏng, chưa chạy thật'}
-                      </span>
+                      <div className="debugger-conclusion-actions">
+                        <span className="debugger-evidence-label">
+                          {analysis.basis === 'provided-test-and-code'
+                            ? 'Phân tích AI dựa trên mã nguồn và test thất bại đã cung cấp'
+                            : 'Phân tích AI tĩnh trên mã nguồn (thêm test thất bại để tăng độ chính xác)'}
+                        </span>
+                        {pendingApplicableCount > 0 && (
+                          <button
+                            type="button"
+                            className="debugger-apply-all-btn"
+                            onClick={handleApplyAllFixes}
+                          >
+                            <Check size={14} aria-hidden="true" />
+                            <span>
+                              Áp dụng tất cả ({pendingApplicableCount})
+                            </span>
+                          </button>
+                        )}
+                        {appliedFixCount > 0 && (
+                          <span className="debugger-applied-progress">
+                            Đã áp dụng {appliedFixCount}/{analysis.issues.length} bản sửa
+                          </span>
+                        )}
+                      </div>
                     </section>
 
                     {analysisIsStale && (
