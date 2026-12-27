@@ -1257,8 +1257,13 @@ ${context}
         : defaultProvider
       const debuggerSystem = `Phân tích code lập trình thi đấu và chỉ trả về JSON object, không markdown. Schema:
 {"conclusion":"...","issues":[{"kind":"${issueKinds.join('|')}","line":1,"anchor":"đoạn code ngắn nguyên văn","confidence":"high|medium|low","explanation":"...","reproduction":"...","fix":{"before":"...","after":"..."}}],"notes":["..."]}
-Nếu có attachment (văn bản PDF/DOCX hoặc ảnh đề bài), hãy dùng nó cùng với statement và failedTests để tìm lỗi trong code.
-Chỉ nêu lỗi có căn cứ. line phải là số dòng 1-based trong code. anchor phải là đoạn ngắn có trong code. fix.before phải khớp nguyên văn với code gốc và tránh sửa chồng lấn giữa các lỗi khác nhau. Nếu không xác định được lỗi, để issues rỗng và nêu giới hạn phân tích trong notes. Không bao giờ tuyên bố code chắc chắn đúng.`
+Yêu cầu trình bày NGẮN GỌN, ĐÚNG TRỌNG TÂM:
+- conclusion: 1 câu ngắn đi thẳng vào lỗi chính (<= 25 từ).
+- explanation: tối đa 1–2 câu ngắn, chỉ nói rõ lỗi gì và cách sửa (không vòng vo, không lặp lại cả đoạn code).
+- reproduction: cực ngắn, dạng "Input: ... | Ra: ... | Đúng: ...".
+- notes: chỉ ghi khi thật sự cần (tối đa 2 ý ngắn, không cần thì để []).
+Nếu có attachment (PDF/DOCX/ảnh đề bài), dùng nó cùng statement và failedTests để tìm lỗi.
+Chỉ nêu lỗi có căn cứ. line là số dòng 1-based trong code. anchor là đoạn ngắn nguyên văn. fix.before khớp nguyên văn code gốc và tránh sửa chồng lấn giữa các lỗi. Không tìm thấy lỗi thì để issues rỗng.`
 
       const content = await complete({
         system: debuggerSystem,
@@ -1346,6 +1351,7 @@ Nhiệm vụ (không cần giải thích ra ngoài schema JSON):
 2. Áp dụng thử toàn bộ fix đề xuất trong initialAnalysis vào code gốc rồi kiểm tra xem code sau sửa còn sai ở test biên nào hoặc fix có gây lỗi mới không.
 3. Đảm bảo mỗi fix.before khớp nguyên văn với code gốc và KHÔNG chồng lấn dòng giữa hai lỗi khác nhau (nếu hai lỗi cùng sửa chung một khối lệnh, gộp thành 1 issue duy nhất).
 4. Loại bỏ cảnh báo sai (false positive), bổ sung lỗi thật còn sót, chỉnh lại reproduction/fix cho chính xác tuyệt đối.
+5. Rút gọn câu chữ tối đa, đúng trọng tâm: conclusion 1 câu ngắn (<= 25 từ), explanation 1–2 câu ngắn, reproduction dạng "Input: ... | Ra: ... | Đúng: ...", notes chỉ giữ tối đa 2 ý thật sự cần (hoặc []).
 Chỉ trả về JSON object theo đúng schema (không markdown):
 {"conclusion":"...","issues":[{"kind":"${issueKinds.join('|')}","line":1,"anchor":"đoạn code ngắn nguyên văn","confidence":"high|medium|low","explanation":"...","reproduction":"...","fix":{"before":"...","after":"..."}}],"notes":["..."]}`,
             user: verifyText,
