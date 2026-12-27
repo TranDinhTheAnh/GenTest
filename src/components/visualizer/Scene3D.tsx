@@ -13,6 +13,8 @@ import type {
   GraphView,
   GridCell,
   GridView,
+  PrinterDocState,
+  PrinterView,
   SegTreeView,
   Step,
   TableView,
@@ -2519,6 +2521,487 @@ function WorkbenchFloor({ y, span, pal }: { y: number; span: number; pal: Palett
   )
 }
 
+/* ---------- Bespoke 3D Priority Printer (Circular Ring + Pointer + Vertical Stack / Output Tray) ---------- */
+function docAngle(idx1: number, n: number): number {
+  // Position doc 1 just clockwise from 12 o'clock so cur=0 sits cleanly at 12 o'clock
+  return Math.PI / 2 - (idx1 / n) * Math.PI * 2
+}
+
+function docColorFor(state: PrinterDocState, pal: Palette): string {
+  switch (state) {
+    case 'selected':
+    case 'counted':
+      return SAGE
+    case 'active':
+      return AMBER
+    case 'group':
+      return BLUE
+    case 'skipped':
+      return CORAL
+    case 'printed':
+      return pal.dim
+    default:
+      return pal.idle
+  }
+}
+
+function PrinterCurNeedle({
+  cur,
+  n,
+  radius,
+  reduced,
+}: {
+  cur: number
+  n: number
+  radius: number
+  reduced: boolean
+}) {
+  const ref = useRef<THREE.Group>(null)
+  const targetAngle = cur <= 0 ? Math.PI / 2 : docAngle(cur, n)
+
+  useFrame((_, dt) => {
+    if (!ref.current) return
+    const curZ = ref.current.rotation.z
+    const diff = ((targetAngle - curZ + Math.PI * 3) % (Math.PI * 2)) - Math.PI
+    if (reduced || Math.abs(diff) < 0.004) {
+      ref.current.rotation.z = targetAngle
+    } else {
+      const k = Math.min(1, dt * 8.5)
+      ref.current.rotation.z = curZ + diff * k
+    }
+  })
+
+  const len = Math.max(1.1, radius - 0.92)
+  return (
+    <group ref={ref} position={[0, 0, 0.24]}>
+      <mesh position={[len / 2, 0, 0]} castShadow>
+        <boxGeometry args={[len, 0.14, 0.14]} />
+        <meshStandardMaterial color={BLUE} emissive={BLUE} emissiveIntensity={0.45} roughness={0.3} />
+      </mesh>
+      <mesh position={[len + 0.18, 0, 0]} rotation={[0, 0, -Math.PI / 2]} castShadow>
+        <coneGeometry args={[0.24, 0.44, 16]} />
+        <meshStandardMaterial color={AMBER} emissive={AMBER} emissiveIntensity={0.5} roughness={0.3} />
+      </mesh>
+    </group>
+  )
+}
+
+function Printer3DGroup({
+  view,
+  pal,
+  offset,
+  reduced,
+}: {
+  view: PrinterView
+  pal: Palette
+  offset: [number, number]
+  reduced: boolean
+}) {
+  const n = Math.max(1, view.docs.length)
+  const radius = Math.max(3.35, Math.min(4.45, n * 0.48))
+  const maxP = Math.max(1, ...view.docs.map((d) => d.p))
+  const minP = Math.min(...view.docs.map((d) => d.p))
+  const spanP = Math.max(1, maxP - minP)
+
+  const heightOf = (p: number, state: PrinterDocState) => {
+    if (state === 'printed') return 0.34
+    const norm = maxP === minP ? 0.65 : (p - minP) / spanP
+    return 0.8 + norm * 1.9
+  }
+
+  const ringPoints = useMemo(() => {
+    const pts: [number, number, number][] = []
+    const seg = 64
+    for (let i = 0; i <= seg; i++) {
+      const a = (i / seg) * Math.PI * 2
+      pts.push([Math.cos(a) * radius, 0, Math.sin(a) * radius])
+    }
+    return pts
+  }, [radius])
+
+  const arcPoints = useMemo(() => {
+    if (view.arcFrom === undefined || view.arcTo === undefined) return null
+    const pts: [number, number, number][] = []
+    const r = radius + 0.58
+    const startA = view.arcFrom <= 0 ? Math.PI / 2 : docAngle(view.arcFrom, n)
+    const endA = view.arcTo <= 0 ? Math.PI / 2 : docAngle(view.arcTo, n)
+    let sweep = startA - endA
+    if (sweep <= 0) sweep += Math.PI * 2
+    const steps = Math.max(16, Math.round((sweep / (Math.PI * 2)) * 56))
+    for (let i = 0; i <= steps; i++) {
+      const a = startA - (i / steps) * sweep
+      pts.push([Math.cos(a) * r, 0, -Math.sin(a) * r])
+    }
+    return pts
+  }, [view.arcFrom, view.arcTo, n, radius])
+
+  const ringCenterX = -2.35
+  const sideX = radius + 1.55
+
+  return (
+    <group position={[offset[0], offset[1] - 0.1, 0]}>
+      <Tag
+        position={[ringCenterX, 3.65, 0]}
+        text={view.title}
+        color={pal.inkBlue}
+        weight={700}
+        size={0.5}
+        chip={pal.chip}
+        border={pal.inkBlue}
+        renderOrder={16}
+        sans
+      />
+
+      {/* Circular Printer Turntable */}
+      <group position={[ringCenterX, -0.5, 0]}>
+        <mesh position={[0, -0.14, 0]} receiveShadow castShadow>
+          <cylinderGeometry args={[radius + 0.78, radius + 0.92, 0.24, 48]} />
+          <meshStandardMaterial color={pal.floor} roughness={0.86} metalness={0.08} />
+        </mesh>
+
+        <mesh position={[0, 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[radius - 0.42, radius + 0.42, 48]} />
+          <meshStandardMaterial color={pal.gridMinor} roughness={0.75} transparent opacity={0.65} />
+        </mesh>
+
+        <group position={[0, 0.04, 0]}>
+          <Line points={ringPoints} color={pal.rail} lineWidth={2.2} transparent opacity={0.65} />
+        </group>
+
+        {/* Clockwise Sweep Arc from cur */}
+        {arcPoints && (
+          <group position={[0, 0.16, 0]}>
+            <Line
+              points={arcPoints}
+              color={view.arcHighlight ? SAGE : AMBER}
+              lineWidth={4.2}
+              transparent
+              opacity={0.95}
+            />
+          </group>
+        )}
+
+        {/* Center Hub & Readout */}
+        <mesh position={[0, 0.1, 0]} castShadow receiveShadow>
+          <cylinderGeometry args={[1.08, 1.2, 0.26, 32]} />
+          <meshStandardMaterial color={pal.chip} roughness={0.45} metalness={0.12} />
+        </mesh>
+        <group rotation={[-Math.PI / 2, 0, 0]}>
+          <PrinterCurNeedle cur={view.cur} n={n} radius={radius} reduced={reduced} />
+        </group>
+        <Tag
+          position={[0, 0.72, 0.1]}
+          text={`ans = ${view.ans}`}
+          color={pal.inkSage}
+          weight={700}
+          size={0.5}
+          chip={pal.chip}
+          border={pal.inkSage}
+          renderOrder={18}
+        />
+        <Tag
+          position={[0, 0.26, 0.45]}
+          text={view.cur === 0 ? 'cur = 0' : `cur = #${view.cur}`}
+          color={pal.inkBlue}
+          weight={600}
+          size={0.4}
+          outline={pal.halo}
+          renderOrder={18}
+        />
+
+        {/* Marker for cur=0 (12 o'clock start gate) */}
+        <group position={[0, 0.05, -(radius + 0.56)]}>
+          <mesh position={[0, 0.22, 0]}>
+            <boxGeometry args={[0.14, 0.44, 0.14]} />
+            <meshStandardMaterial
+              color={view.cur === 0 ? AMBER : pal.edge}
+              emissive={view.cur === 0 ? AMBER : '#000000'}
+              emissiveIntensity={view.cur === 0 ? 0.5 : 0}
+            />
+          </mesh>
+          <Tag
+            position={[0, 0.66, 0]}
+            text="START"
+            color={view.cur === 0 ? pal.inkAmber : pal.muted}
+            size={0.34}
+            weight={700}
+            outline={pal.halo}
+            renderOrder={14}
+          />
+        </group>
+
+        {/* Upright Document Slabs arranged clockwise */}
+        {view.docs.map((doc) => {
+          const angle = docAngle(doc.idx, n)
+          const x = Math.cos(angle) * radius
+          const z = -Math.sin(angle) * radius
+          const h = heightOf(doc.p, doc.state)
+          const isPrinted = doc.state === 'printed'
+          const isFocus = doc.state === 'active' || doc.state === 'selected' || doc.state === 'counted'
+          const baseColor = docColorFor(doc.state, pal)
+          const labelColor = isPrinted
+            ? pal.muted
+            : doc.state === 'active'
+              ? pal.inkAmber
+              : doc.state === 'selected' || doc.state === 'counted'
+                ? pal.inkSage
+                : doc.state === 'group'
+                  ? pal.inkBlue
+                  : doc.state === 'skipped'
+                    ? pal.inkCoral
+                    : pal.text
+
+          return (
+            <group key={doc.idx} position={[x, 0, z]}>
+              <RoundedBox
+                args={[0.88, h, 0.64]}
+                radius={0.1}
+                smoothness={2}
+                position={[0, h / 2, 0]}
+                castShadow={!isPrinted}
+                receiveShadow
+              >
+                <meshStandardMaterial
+                  color={baseColor}
+                  roughness={isPrinted ? 0.8 : 0.36}
+                  metalness={isFocus ? 0.14 : 0.05}
+                  emissive={isFocus || doc.isTarget ? (doc.isTarget && !isFocus ? CORAL : baseColor) : '#000000'}
+                  emissiveIntensity={isFocus ? 0.36 : doc.isTarget ? 0.2 : 0}
+                  transparent={isPrinted}
+                  opacity={isPrinted ? 0.36 : 1}
+                />
+              </RoundedBox>
+
+              {doc.isTarget && (
+                <mesh position={[0, 0.05, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+                  <ringGeometry args={[0.58, 0.72, 24]} />
+                  <meshStandardMaterial color={CORAL} emissive={CORAL} emissiveIntensity={0.65} />
+                </mesh>
+              )}
+
+              <Tag
+                position={[0, h + 0.42, 0]}
+                text={isPrinted && doc.printOrder ? `#${doc.printOrder}` : `${doc.p}`}
+                color={labelColor}
+                size={isFocus || doc.isTarget ? 0.5 : 0.42}
+                weight={700}
+                outline={pal.halo}
+                renderOrder={isFocus ? 20 : 14}
+              />
+
+              <Tag
+                position={[Math.cos(angle) * 0.76, 0.24, -Math.sin(angle) * 0.76]}
+                text={doc.isTarget ? `m=#${doc.idx}` : `#${doc.idx}`}
+                color={doc.isTarget ? pal.inkCoral : pal.muted}
+                size={doc.isTarget ? 0.42 : 0.34}
+                weight={doc.isTarget ? 700 : 600}
+                chip={doc.isTarget ? pal.chip : undefined}
+                border={doc.isTarget ? pal.inkCoral : undefined}
+                renderOrder={doc.isTarget ? 21 : 13}
+              />
+            </group>
+          )
+        })}
+      </group>
+
+      {/* Right Panel: Vertical 3D Stack Tower (optimal) OR Print Output Slot (queue) */}
+      <group position={[ringCenterX + sideX + 1.35, -0.5, 0]}>
+        {view.mode === 'optimal' && (
+          <>
+            <Tag
+              position={[0, 3.85, 0]}
+              text={view.stackLabel ?? 'stack<int> st'}
+              color={pal.inkAmber}
+              weight={700}
+              size={0.44}
+              chip={pal.chip}
+              border={pal.inkAmber}
+              renderOrder={16}
+              sans
+            />
+            <mesh position={[0, -0.08, 0]} receiveShadow castShadow>
+              <boxGeometry args={[2.55, 0.16, 1.55]} />
+              <meshStandardMaterial color={pal.floor} roughness={0.85} />
+            </mesh>
+            <mesh position={[-1.18, 1.6, 0]}>
+              <boxGeometry args={[0.08, 3.2, 0.08]} />
+              <meshStandardMaterial color={pal.rail} transparent opacity={0.45} />
+            </mesh>
+            <mesh position={[1.18, 1.6, 0]}>
+              <boxGeometry args={[0.08, 3.2, 0.08]} />
+              <meshStandardMaterial color={pal.rail} transparent opacity={0.45} />
+            </mesh>
+
+            {(view.stack ?? []).map((item, level) => {
+              const y = 0.32 + level * 0.66
+              const c =
+                item.state === 'match'
+                  ? SAGE
+                  : item.state === 'pop'
+                    ? CORAL
+                    : item.state === 'push'
+                      ? AMBER
+                      : item.state === 'top'
+                        ? BLUE
+                        : pal.idle
+              const ink =
+                item.state === 'match'
+                  ? pal.inkSage
+                  : item.state === 'pop'
+                    ? pal.inkCoral
+                    : item.state === 'push'
+                      ? pal.inkAmber
+                      : item.state === 'top'
+                        ? pal.inkBlue
+                        : pal.text
+              return (
+                <group key={`${item.idx}-${level}`} position={[0, y, 0]}>
+                  <RoundedBox args={[2.0, 0.54, 1.1]} radius={0.08} smoothness={2} castShadow receiveShadow>
+                    <meshStandardMaterial
+                      color={c}
+                      roughness={0.35}
+                      emissive={item.state !== 'idle' ? c : '#000000'}
+                      emissiveIntensity={item.state !== 'idle' ? 0.3 : 0}
+                    />
+                  </RoundedBox>
+                  <Tag
+                    position={[0, 0, 0.62]}
+                    text={item.label ? `#${item.idx}  ${item.label}` : `vị trí #${item.idx}`}
+                    color={ink}
+                    size={0.4}
+                    weight={700}
+                    outline={pal.halo}
+                    renderOrder={19}
+                  />
+                </group>
+              )
+            })}
+
+            {(view.stack ?? []).length === 0 && (
+              <Tag
+                position={[0, 0.72, 0]}
+                text="st rỗng"
+                color={pal.muted}
+                size={0.44}
+                weight={600}
+                outline={pal.halo}
+                renderOrder={15}
+                sans
+              />
+            )}
+          </>
+        )}
+
+        {view.mode === 'queue' && (
+          <>
+            <Tag
+              position={[0, 3.85, 0]}
+              text="Khay đã in (Output)"
+              color={pal.inkSage}
+              weight={700}
+              size={0.44}
+              chip={pal.chip}
+              border={pal.inkSage}
+              renderOrder={16}
+              sans
+            />
+            <mesh position={[0, -0.08, 0]} receiveShadow castShadow>
+              <boxGeometry args={[2.65, 0.16, 1.55]} />
+              <meshStandardMaterial color={pal.floor} roughness={0.85} />
+            </mesh>
+            {(view.printLog ?? []).slice(-6).map((entry, level) => {
+              const y = 0.32 + level * 0.58
+              const c = entry.isTarget ? CORAL : SAGE
+              return (
+                <group key={`${entry.idx}-${entry.order}`} position={[0, y, 0]}>
+                  <RoundedBox args={[2.1, 0.48, 1.05]} radius={0.08} smoothness={2} castShadow receiveShadow>
+                    <meshStandardMaterial
+                      color={c}
+                      roughness={0.38}
+                      emissive={entry.isTarget ? CORAL : SAGE}
+                      emissiveIntensity={entry.isTarget ? 0.38 : 0.14}
+                    />
+                  </RoundedBox>
+                  <Tag
+                    position={[0, 0, 0.58]}
+                    text={`Lượt ${entry.order}: #${entry.idx}${entry.isTarget ? ' (m)' : ''}`}
+                    color={entry.isTarget ? pal.inkCoral : pal.inkSage}
+                    size={0.38}
+                    weight={700}
+                    outline={pal.halo}
+                    renderOrder={19}
+                  />
+                </group>
+              )
+            })}
+            {(view.printLog ?? []).length === 0 && (
+              <Tag
+                position={[0, 0.72, 0]}
+                text="Chưa in tài liệu"
+                color={pal.muted}
+                size={0.42}
+                weight={600}
+                outline={pal.halo}
+                renderOrder={15}
+                sans
+              />
+            )}
+          </>
+        )}
+      </group>
+
+      {/* Bottom Priority Groups Strip (optimal mode) */}
+      {view.groups && view.groups.length > 0 && (
+        <group position={[ringCenterX + 1.15, -2.55, 1.2]}>
+          {view.groups.map((g, gi) => {
+            const gapX = 2.45
+            const gx = (gi - (view.groups!.length - 1) / 2) * gapX
+            const bg =
+              g.state === 'active'
+                ? BLUE
+                : g.state === 'target'
+                  ? AMBER
+                  : g.state === 'done'
+                    ? SAGE
+                    : pal.dim
+            const ink =
+              g.state === 'active'
+                ? pal.inkBlue
+                : g.state === 'target'
+                  ? pal.inkAmber
+                  : g.state === 'done'
+                    ? pal.inkSage
+                    : pal.muted
+            return (
+              <group key={g.p} position={[gx, 0, 0]}>
+                <RoundedBox args={[2.18, 0.58, 0.88]} radius={0.08} smoothness={2} receiveShadow>
+                  <meshStandardMaterial
+                    color={bg}
+                    roughness={0.46}
+                    emissive={g.state === 'active' || g.state === 'target' ? bg : '#000000'}
+                    emissiveIntensity={g.state === 'active' || g.state === 'target' ? 0.28 : 0}
+                    transparent={g.state === 'pending'}
+                    opacity={g.state === 'pending' ? 0.55 : 1}
+                  />
+                </RoundedBox>
+                <Tag
+                  position={[0, 0.08, 0.52]}
+                  text={`p=${g.p}  [${g.indices.join(',')}]`}
+                  color={ink}
+                  size={0.36}
+                  weight={700}
+                  outline={pal.halo}
+                  renderOrder={17}
+                />
+              </group>
+            )
+          })}
+        </group>
+      )}
+    </group>
+  )
+}
+
 /* ---------- Smooth Aspect-Aware Camera Controller ---------- */
 function CameraRig({
   totalW,
@@ -2739,7 +3222,12 @@ export default function Scene3D({
     if (sampleAnswerSpace) {
       sections.push({ key: 'answerSpace', h: 4.6, w: 13.8 })
     }
-    const isBoard = Boolean(sampleGrid || sampleTable)
+    const samplePrinter = steps.find((s) => s.printer)?.printer
+    if (samplePrinter) {
+      const r = Math.max(3.35, Math.min(4.45, samplePrinter.docs.length * 0.48))
+      sections.push({ key: 'printer', h: 8.8, w: r * 2 + 7.8 })
+    }
+    const isBoard = Boolean(sampleGrid || sampleTable || samplePrinter)
     const pos: Record<string, [number, number]> = {}
     let totalH = 0
     let totalW = 6.5
@@ -2864,6 +3352,14 @@ export default function Scene3D({
           view={step.answerSpace}
           pal={pal}
           offset={layout.pos.answerSpace ?? [0, -3.2]}
+          reduced={reduced}
+        />
+      )}
+      {step.printer && (
+        <Printer3DGroup
+          view={step.printer}
+          pal={pal}
+          offset={layout.pos.printer ?? [0, 0]}
           reduced={reduced}
         />
       )}

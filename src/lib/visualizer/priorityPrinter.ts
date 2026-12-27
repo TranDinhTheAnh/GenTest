@@ -2,10 +2,11 @@ import {
   parseList,
   parseNum,
   type Algorithm,
-  type ArrayView,
-  type DequeAnswer,
-  type DequeItem,
-  type DequeView,
+  type PrinterDoc,
+  type PrinterDocState,
+  type PrinterGroupSummary,
+  type PrinterStackItem,
+  type PrinterView,
   type Step,
 } from './types'
 
@@ -66,91 +67,91 @@ function buildOptimalSteps(raw: number[], m: number): Step[] {
     .map((val, i) => ({ p: val, idx: i + 1 }))
     .sort((x, y) => (x.p !== y.p ? y.p - x.p : x.idx - y.idx))
 
-  const sortedValues = sorted.map((item) => item.p)
+  // Build ordered unique priority groups >= target for the bottom strip
+  const groupDefs: { p: number; indices: number[] }[] = []
+  for (const item of sorted) {
+    if (item.p < target) break
+    const last = groupDefs[groupDefs.length - 1]
+    if (last && last.p === item.p) last.indices.push(item.idx)
+    else groupDefs.push({ p: item.p, indices: [item.idx] })
+  }
 
   let cur = 0
   let ans = 0
-  let l = 0 // 0-based index into sorted (represents 1-based l+1)
+  let l = 0
   let comparisons = 0
   let writes = 0
 
-  const printedDocs = new Set<number>()
-  const groupHistory: DequeAnswer[] = []
-
+  const printedDocs = new Map<number, number>() // idx -> order (or 0 if group-printed)
+  const doneGroups = new Set<number>()
   let askedStackRule = false
   let askedWrapRule = false
 
-  const makeOrigView = (opts?: {
-    compare?: ArrayView['compare']
-    range?: [number, number]
-    found?: number[]
-    extraPointers?: ArrayView['pointers']
-  }): ArrayView => {
-    const pointers: ArrayView['pointers'] = [{ name: 'm', index: m, tone: 'c' }]
-    if (cur > 0) pointers.push({ name: 'cur', index: cur, tone: 'a' })
-    if (opts?.extraPointers) pointers.push(...opts.extraPointers)
-    return {
-      values: raw,
-      indexBase: 1,
-      pointers,
-      done: Array.from(printedDocs),
-      found: opts?.found,
-      compare: opts?.compare,
-      range: opts?.range,
-    }
-  }
+  const makeGroups = (activeP?: number, targetActive = false): PrinterGroupSummary[] =>
+    groupDefs.slice(0, 5).map((g) => ({
+      p: g.p,
+      count: g.indices.length,
+      indices: g.indices,
+      state: doneGroups.has(g.p)
+        ? 'done'
+        : targetActive && g.p === target
+          ? 'target'
+          : activeP === g.p
+            ? 'active'
+            : 'pending',
+    }))
 
-  const makeSortedView = (opts?: {
-    range?: [number, number]
+  const makePrinter = (opts?: {
+    groupIndices?: number[]
     activeIdx?: number
-    compare?: ArrayView['compare']
-    found?: number[]
-  }): ArrayView => {
-    const pointers: ArrayView['pointers'] = []
-    if (l < n) pointers.push({ name: 'l', index: l + 1, tone: 'a' })
-    if (opts?.activeIdx !== undefined) pointers.push({ name: 'r', index: opts.activeIdx, tone: 'b' })
-    return {
-      values: sortedValues,
-      indexBase: 1,
-      pointers,
-      range: opts?.range,
-      done: Array.from({ length: l }, (_, i) => i + 1),
-      found: opts?.found,
-      compare: opts?.compare,
-    }
-  }
+    selectedIdx?: number
+    countedIndices?: number[]
+    skippedIndices?: number[]
+    stack?: PrinterStackItem[]
+    stackLabel?: string
+    activeP?: number
+    targetActive?: boolean
+    arcFrom?: number
+    arcTo?: number
+    arcHighlight?: boolean
+    title?: string
+  }): PrinterView => {
+    const groupSet = new Set(opts?.groupIndices ?? [])
+    const countedSet = new Set(opts?.countedIndices ?? [])
+    const skippedSet = new Set(opts?.skippedIndices ?? [])
 
-  const makeStackView = (
-    st: number[],
-    opts?: {
-      pushIdx?: number
-      popIdx?: number
-      answerIdx?: number
-      frontOp?: string
-      backOp?: string
-      title?: string
-      orderLabel?: string
-    },
-  ): DequeView => {
-    const items: DequeItem[] = st.map((idxVal, pos) => {
-      let state: DequeItem['state'] = 'idle'
-      if (opts?.popIdx === idxVal) state = 'pop-back'
-      else if (opts?.pushIdx === idxVal) state = 'push-back'
-      else if (opts?.answerIdx === idxVal) state = 'answer'
-      else if (pos === st.length - 1) state = 'back'
-      return { index: idxVal, value: idxVal, state }
+    const docs: PrinterDoc[] = raw.map((val, i) => {
+      const idx = i + 1
+      let state: PrinterDocState = 'idle'
+      if (printedDocs.has(idx)) state = 'printed'
+      if (groupSet.has(idx)) state = 'group'
+      if (skippedSet.has(idx)) state = 'skipped'
+      if (countedSet.has(idx)) state = 'counted'
+      if (opts?.selectedIdx === idx) state = 'selected'
+      if (opts?.activeIdx === idx) state = 'active'
+      return {
+        idx,
+        p: val,
+        state,
+        printOrder: printedDocs.get(idx) || undefined,
+        isTarget: idx === m,
+      }
     })
+
     return {
-      title: opts?.title ?? 'Stack st',
-      orderLabel: opts?.orderLabel ?? 'idx tăng dần → đỉnh ở BACK',
-      items,
-      minVal: 0,
-      maxVal: Math.max(1, n),
-      capacity: Math.max(3, Math.min(n, 6)),
-      frontOp: opts?.frontOp,
-      backOp: opts?.backOp,
-      answers: groupHistory.length ? [...groupHistory] : undefined,
-      answerLabel: 'Nhóm đã in',
+      mode: 'optimal',
+      title: opts?.title ?? `Vòng tròn tài liệu (m = #${m}, target = ${target})`,
+      docs,
+      m,
+      cur,
+      ans,
+      currentPriority: opts?.activeP,
+      arcFrom: opts?.arcFrom,
+      arcTo: opts?.arcTo,
+      arcHighlight: opts?.arcHighlight,
+      stack: opts?.stack ?? [],
+      stackLabel: opts?.stackLabel ?? 'stack<int> st',
+      groups: makeGroups(opts?.activeP, opts?.targetActive),
     }
   }
 
@@ -158,21 +159,17 @@ function buildOptimalSteps(raw: number[], m: number): Step[] {
     {
       line: 0,
       action: 'init',
-      headline: `Tìm thứ tự in của tài liệu #${m} (ưu tiên target = ${target})`,
-      note: `Hàng trên là mảng gốc p[1..${n}] (coi như vòng tròn 1 → ${n} → 1). Hàng giữa là các tài liệu sau khi sắp xếp (p giảm dần, idx tăng dần). Hàng dưới là stack st lưu các vị trí idx của từng nhóm.`,
+      headline: `Vòng tròn tài liệu — tìm thứ tự in của #${m} (ưu tiên target = ${target})`,
+      note: `Mỗi khối đứng trên vòng tròn là một tài liệu (chiều cao = độ ưu tiên p). Kim giữa vòng tròn là con trỏ cur chỉ vị trí vừa in xong (ban đầu cur = 0 ở mốc START).`,
       reason:
-        'Thay vì xoay hàng đợi O(n²), ta xử lý từng nhóm độ ưu tiên từ lớn xuống nhỏ và chỉ cần theo dõi vị trí vừa in xong ở nhóm trước (cur).',
+        'Đưa phần tử đầu xuống cuối hàng thực chất là giữ nguyên vòng tròn 1 → n → 1 và chỉ xoay con trỏ cur theo chiều kim đồng hồ qua từng nhóm ưu tiên giảm dần.',
       metrics: { comparisons, swaps: 0, writes, calls: 0 },
       vars: { n, m, target, cur: 0, ans: 0 },
-      arrays: [
-        { name: 'Gốc p[1..n]', view: makeOrigView() },
-        { name: 'Đã sort (p ↓, idx ↑)', view: makeSortedView() },
-      ],
-      deque: makeStackView([]),
+      printer: makePrinter(),
     },
   ]
 
-  // Process every group with priority > target
+  // Process groups with priority > target
   while (l < n && sorted[l].p > target) {
     const groupP = sorted[l].p
     let r = l
@@ -183,46 +180,34 @@ function buildOptimalSteps(raw: number[], m: number): Step[] {
       groupIndices.push(sorted[r].idx)
       r++
     }
-
     const groupLen = r - l
-    const groupStart1 = l + 1
-    const groupEnd1 = r
 
-    // Push group indices onto stack
     for (let k = 0; k < groupIndices.length; k++) {
       const idxVal = groupIndices[k]
       st.push(idxVal)
       writes++
+      const stackItems: PrinterStackItem[] = st.map((id, pos) => ({
+        idx: id,
+        state: pos === st.length - 1 ? 'push' : 'idle',
+        label: pos === st.length - 1 ? 'push' : undefined,
+      }))
       steps.push({
         line: 4,
         action: 'assign',
-        headline: `Nhóm p = ${groupP}: đẩy vị trí #${idxVal} vào stack st`,
-        note: `Thu thập đoạn liên tiếp [${groupStart1}..${groupEnd1}] có cùng độ ưu tiên ${groupP}. Đẩy idx = ${idxVal} vào stack → đỉnh stack giữ vị trí lớn nhất hiện tại.`,
+        headline: `Nhóm p = ${groupP}: đẩy vị trí #${idxVal} lên đỉnh stack st`,
+        note: `Các tài liệu cùng độ ưu tiên ${groupP} trên vòng tròn là {${groupIndices.join(', ')}}. Đẩy lần lượt theo chỉ số tăng dần nên đỉnh stack luôn là vị trí lớn nhất của nhóm.`,
         metrics: { comparisons, swaps: 0, writes, calls: 0 },
-        vars: {
-          nhóm_p: groupP,
-          cur,
-          ans,
-          đoạn: `[${groupStart1}..${groupEnd1}]`,
-          st: `[${st.join(', ')}]`,
-        },
-        arrays: [
-          {
-            name: 'Gốc p[1..n]',
-            view: makeOrigView({
-              compare: { indices: [idxVal], label: `idx=${idxVal} (p=${groupP})`, passed: true },
-            }),
-          },
-          {
-            name: 'Đã sort (p ↓, idx ↑)',
-            view: makeSortedView({ range: [groupStart1, groupEnd1], activeIdx: l + k + 1 }),
-          },
-        ],
-        deque: makeStackView(st, { pushIdx: idxVal, backOp: `push(${idxVal})` }),
+        vars: { nhóm_p: groupP, cur, ans, st: `[${st.join(', ')}]` },
+        printer: makePrinter({
+          groupIndices,
+          activeIdx: idxVal,
+          activeP: groupP,
+          stack: stackItems,
+          stackLabel: `st (nhóm p = ${groupP})`,
+        }),
       })
     }
 
-    // Default next_cur = st.top()
     let nextCur = st[st.length - 1]
     writes++
     const topVal = st[st.length - 1]
@@ -233,12 +218,12 @@ function buildOptimalSteps(raw: number[], m: number): Step[] {
       headline: `Mặc định next_cur = st.top() = #${nextCur}`,
       note:
         cur === 0
-          ? `Vì chưa có nhóm nào in trước đó (cur = 0), máy in quét từ đầu hàng đến cuối và kết thúc ở vị trí lớn nhất #${nextCur}.`
-          : `Gán tạm next_cur = #${topVal} (vị trí lớn nhất nhóm ${groupP}). Tiếp theo ta tìm vị trí lớn nhất NHỎ HƠN cur = #${cur} (nếu tồn tại).`,
+          ? `Do cur = 0 (chưa in nhóm nào), máy quét từ mốc START đi hết nhóm ${groupP} và dừng ở vị trí lớn nhất #${nextCur}.`
+          : `Gán tạm next_cur = #${topVal}. Tiếp theo pop dần từ đỉnh stack để tìm vị trí LỚN NHẤT nhỏ hơn cur = #${cur}.`,
       question:
         !askedStackRule && cur > 0 && st.length >= 2
           ? {
-              prompt: `Khi nhóm p = ${groupP} có các vị trí [${groupIndices.join(', ')}] và cur = #${cur}, tài liệu nào được in cuối cùng?`,
+              prompt: `Khi nhóm p = ${groupP} có vị trí [${groupIndices.join(', ')}] và cur = #${cur}, tài liệu nào được in cuối cùng?`,
               options: [
                 'Vị trí lớn nhất của nhóm',
                 'Vị trí lớn nhất nhỏ hơn cur (nếu có), ngược lại lấy lớn nhất',
@@ -246,52 +231,55 @@ function buildOptimalSteps(raw: number[], m: number): Step[] {
               ],
               correctIndex: 1,
               explanation:
-                'Máy quét vòng tròn ngay sau cur: đi qua các phần tử > cur trước rồi vòng lại đầu đi qua các phần tử < cur. Do đó phần tử cuối cùng là max của nhóm < cur (nếu có).',
+                'Máy quét vòng tròn bắt đầu ngay sau cur: đi hết phần > cur trước rồi quay vòng qua phần < cur, nên phần tử cuối cùng là max < cur (nếu có).',
             }
           : undefined,
       metrics: { comparisons, swaps: 0, writes, calls: 0 },
       vars: { nhóm_p: groupP, cur, next_cur: nextCur, st: `[${st.join(', ')}]` },
-      arrays: [
-        { name: 'Gốc p[1..n]', view: makeOrigView() },
-        { name: 'Đã sort (p ↓, idx ↑)', view: makeSortedView({ range: [groupStart1, groupEnd1] }) },
-      ],
-      deque: makeStackView(st, { answerIdx: nextCur, backOp: `top=${nextCur}` }),
+      printer: makePrinter({
+        groupIndices,
+        selectedIdx: nextCur,
+        activeP: groupP,
+        arcFrom: cur,
+        arcTo: nextCur,
+        stack: st.map((id, pos) => ({
+          idx: id,
+          state: pos === st.length - 1 ? 'top' : 'idle',
+          label: pos === st.length - 1 ? 'top' : undefined,
+        })),
+        stackLabel: `st (tìm < cur=#${cur})`,
+      }),
     })
     if (cur > 0 && st.length >= 2) askedStackRule = true
 
-    // Pop stack to find largest idx < cur
     while (st.length > 0) {
       const top = st[st.length - 1]
       comparisons++
-      const isLess = top < cur
-      if (isLess) {
+      if (top < cur) {
         nextCur = top
         writes++
         steps.push({
           line: 7,
           action: 'found',
           headline: `st.top() = #${top} < cur = #${cur} → Chọn next_cur = #${top}!`,
-          note: `Tìm thấy vị trí lớn nhất nằm bên trái cur = #${cur}. Khi quét vòng tròn từ sau #${cur}, tài liệu #${top} sẽ được in sau cùng trong nhóm p = ${groupP}.`,
-          expr: {
-            raw: 'st.top() < cur',
-            evaluated: `${top} < ${cur}`,
-            result: true,
-          },
+          note: `Khối #${top} nằm bên trái cur nên là tài liệu in sau cùng khi quét vòng tròn từ sau #${cur}.`,
+          expr: { raw: 'st.top() < cur', evaluated: `${top} < ${cur}`, result: true },
           metrics: { comparisons, swaps: 0, writes, calls: 0 },
           vars: { nhóm_p: groupP, cur, next_cur: nextCur, st: `[${st.join(', ')}]` },
-          arrays: [
-            {
-              name: 'Gốc p[1..n]',
-              view: makeOrigView({
-                compare: { indices: [top, cur], label: `${top} < ${cur} ✓`, passed: true },
-              }),
-            },
-            {
-              name: 'Đã sort (p ↓, idx ↑)',
-              view: makeSortedView({ range: [groupStart1, groupEnd1] }),
-            },
-          ],
-          deque: makeStackView(st, { answerIdx: top, backOp: `next=${top}` }),
+          printer: makePrinter({
+            groupIndices,
+            selectedIdx: top,
+            activeP: groupP,
+            arcFrom: cur,
+            arcTo: top,
+            arcHighlight: true,
+            stack: st.map((id, pos) => ({
+              idx: id,
+              state: pos === st.length - 1 ? 'match' : 'idle',
+              label: pos === st.length - 1 ? `< ${cur} ✓` : undefined,
+            })),
+            stackLabel: `st (chốt #${top})`,
+          }),
         })
         break
       } else {
@@ -300,68 +288,58 @@ function buildOptimalSteps(raw: number[], m: number): Step[] {
           line: 8,
           action: 'compare',
           headline: `st.top() = #${top} ≥ cur = #${cur} → pop(${top})`,
-          note: `#${top} không nằm bên trái cur = #${cur} nên nó được in ở lượt đầu (chưa quay vòng). Bỏ qua và xét phần tử kế dưới trong stack.`,
-          expr: {
-            raw: 'st.top() < cur',
-            evaluated: `${top} < ${cur}`,
-            result: false,
-          },
+          note: `#${top} không nằm bên trái cur = #${cur} nên được in ở lượt trước khi quay vòng. Rút khỏi stack và xét khối kế dưới.`,
+          expr: { raw: 'st.top() < cur', evaluated: `${top} < ${cur}`, result: false },
           metrics: { comparisons, swaps: 0, writes, calls: 0 },
           vars: { nhóm_p: groupP, cur, next_cur: nextCur, st: `[${st.join(', ')}]` },
-          arrays: [
-            {
-              name: 'Gốc p[1..n]',
-              view: makeOrigView({
-                compare: { indices: [top, cur], label: `${top} ≥ ${cur}`, passed: false },
-              }),
-            },
-            {
-              name: 'Đã sort (p ↓, idx ↑)',
-              view: makeSortedView({ range: [groupStart1, groupEnd1] }),
-            },
-          ],
-          deque: makeStackView([...st, top], { popIdx: top, backOp: `pop(${top})` }),
+          printer: makePrinter({
+            groupIndices,
+            skippedIndices: [top],
+            activeP: groupP,
+            stack: [...st, top].map((id, pos, arr) => ({
+              idx: id,
+              state: pos === arr.length - 1 ? 'pop' : 'idle',
+              label: pos === arr.length - 1 ? `≥ ${cur} ✕` : undefined,
+            })),
+            stackLabel: `st (loại #${top})`,
+          }),
         })
       }
     }
 
-    // Mark group printed & update cur
     const prevCur = cur
     const prevAns = ans
     cur = nextCur
     ans += groupLen
     writes++
-    for (const id of groupIndices) printedDocs.add(id)
-    groupHistory.push({
-      window: `p=${groupP}`,
-      value: groupLen,
-      active: true,
-    })
+    for (const id of groupIndices) printedDocs.set(id, 0)
+    doneGroups.add(groupP)
 
     steps.push({
       line: 10,
       action: 'assign',
-      headline: `In xong nhóm p = ${groupP} (+${groupLen} tài liệu) → cur = #${cur}, ans = ${ans}`,
-      note: `Tất cả ${groupLen} tài liệu ở vị trí {${groupIndices.join(', ')}} đã in xong. Hàng đợi giờ bắt đầu ngay sau #${cur}.`,
+      headline: `Xoay kim cur: #${prevCur} → #${cur}, in xong nhóm p = ${groupP} (ans = ${ans})`,
+      note: `Tất cả ${groupLen} tài liệu nhóm p = ${groupP} hạ xuống mặt bàn (đã in xong). Lượt sau bắt đầu quét ngay sau kim cur = #${cur}.`,
       delta: [
         { name: 'cur', before: String(prevCur), after: String(cur) },
         { name: 'ans', before: String(prevAns), after: String(ans) },
       ],
       metrics: { comparisons, swaps: 0, writes, calls: 0 },
       vars: { nhóm_p: groupP, cur, ans, l: r + 1 },
-      arrays: [
-        { name: 'Gốc p[1..n]', view: makeOrigView() },
-        { name: 'Đã sort (p ↓, idx ↑)', view: makeSortedView({ range: [groupStart1, groupEnd1] }) },
-      ],
-      deque: makeStackView([], { backOp: `cur→#${cur}` }),
+      printer: makePrinter({
+        activeP: groupP,
+        arcFrom: prevCur,
+        arcTo: cur,
+        arcHighlight: true,
+        stack: [],
+        stackLabel: `Đã in nhóm p = ${groupP}`,
+      }),
     })
 
-    for (const g of groupHistory) g.active = false
     l = r
   }
 
-  // Final group: p == target
-  const targetStart = l
+  // Final group p == target
   let targetEnd = l
   const targetIndices: number[] = []
   while (targetEnd < n && sorted[targetEnd].p === target) {
@@ -375,17 +353,13 @@ function buildOptimalSteps(raw: number[], m: number): Step[] {
     action: 'branch',
     headline: `Nhóm cuối p = ${target}: m = #${m} ${wrapMode ? '<' : '>'} cur = #${cur}`,
     note: wrapMode
-      ? `Vì m < cur (${m} < ${cur}), máy in phải in hết nửa phải (pos > ${cur}), quay vòng về đầu rồi in tới m (pos ≤ ${m}).`
-      : `Vì m > cur (${m} > ${cur}), máy in chưa cần quay vòng: chỉ đếm các vị trí thỏa ${cur} < pos ≤ ${m}.`,
-    expr: {
-      raw: 'm > cur',
-      evaluated: `${m} > ${cur}`,
-      result: !wrapMode,
-    },
+      ? `Do m < cur (${m} < ${cur}), cung quét màu xanh đi từ sau #${cur}, qua mốc START, quay vòng tới m = #${m}.`
+      : `Do m > cur (${m} > ${cur}), cung quét màu xanh đi thẳng từ sau #${cur} đến m = #${m} (không quay vòng).`,
+    expr: { raw: 'm > cur', evaluated: `${m} > ${cur}`, result: !wrapMode },
     question:
       !askedWrapRule && targetIndices.length >= 2
         ? {
-            prompt: `Với cur = #${cur} và m = #${m}, điều kiện nào đúng để vị trí pos cùng nhóm p = ${target} được in trước hoặc ngay tại m?`,
+            prompt: `Với cur = #${cur} và m = #${m}, điều kiện nào đếm đúng các vị trí pos cùng nhóm p = ${target} in trước hoặc tại m?`,
             options: [
               `pos > ${cur} && pos <= ${m}`,
               `pos > ${cur} || pos <= ${m}`,
@@ -393,28 +367,26 @@ function buildOptimalSteps(raw: number[], m: number): Step[] {
             ],
             correctIndex: wrapMode ? 1 : 0,
             explanation: wrapMode
-              ? `Do m < cur nên ta phải quét từ sau ${cur} đến hết mảng (pos > ${cur}) rồi vòng lại từ 1 đến ${m} (pos <= ${m}).`
-              : `Do m > cur nên m nằm ngay trên cung đầu từ sau ${cur} đến ${m}, không cần quay vòng.`,
+              ? `Vì m < cur nên ta phải quét hết nửa phải (pos > ${cur}) rồi vòng lại từ 1 đến ${m} (pos <= ${m}).`
+              : `Vì m > cur nên m nằm ngay trên cung đầu từ sau ${cur} tới ${m}.`,
           }
         : undefined,
     metrics: { comparisons: comparisons + 1, swaps: 0, writes, calls: 0 },
     vars: { target, m, cur, ans, kiểu_đếm: wrapMode ? 'pos>cur || pos<=m' : 'cur<pos<=m' },
-    arrays: [
-      { name: 'Gốc p[1..n]', view: makeOrigView() },
-      {
-        name: 'Đã sort (p ↓, idx ↑)',
-        view: makeSortedView({ range: [targetStart + 1, targetEnd] }),
-      },
-    ],
-    deque: makeStackView(targetIndices, {
-      title: `Nhóm p = ${target}`,
-      orderLabel: wrapMode ? `quay vòng: >${cur} rồi ≤${m}` : `thẳng: (${cur}..${m}]`,
+    printer: makePrinter({
+      groupIndices: targetIndices,
+      targetActive: true,
+      arcFrom: cur,
+      arcTo: m,
+      arcHighlight: true,
+      stack: targetIndices.map((id) => ({ idx: id, state: id === m ? 'match' : 'idle', label: id === m ? 'm' : undefined })),
+      stackLabel: `Nhóm cuối p = ${target}`,
     }),
   })
   askedWrapRule = true
 
   const countedInLast: number[] = []
-  let idxInLast = 0
+  const skippedInLast: number[] = []
   while (l < targetEnd) {
     const pos = sorted[l].idx
     comparisons++
@@ -423,7 +395,8 @@ function buildOptimalSteps(raw: number[], m: number): Step[] {
       ans++
       writes++
       countedInLast.push(pos)
-      printedDocs.add(pos)
+    } else {
+      skippedInLast.push(pos)
     }
 
     const condLabel = m > cur ? `${cur} < ${pos} ≤ ${m}` : `${pos} > ${cur} || ${pos} ≤ ${m}`
@@ -431,11 +404,11 @@ function buildOptimalSteps(raw: number[], m: number): Step[] {
       line: counted ? 16 : 15,
       action: counted ? (pos === m ? 'found' : 'assign') : 'compare',
       headline: counted
-        ? `Xét pos = #${pos}: thỏa điều kiện → ans = ${ans}${pos === m ? ' (chính là m!)' : ''}`
-        : `Xét pos = #${pos}: in sau #${m} → bỏ qua`,
+        ? `Khối #${pos} nằm trong cung quét → ans = ${ans}${pos === m ? ' (chính là m!)' : ''}`
+        : `Khối #${pos} nằm ngoài cung quét → in sau #${m}`,
       note: counted
-        ? `${condLabel} đúng, nên tài liệu #${pos} được in ${pos === m ? 'chính tại lượt' : 'trước'} #${m}.`
-        : `${condLabel} sai, nên tài liệu #${pos} chỉ được in sau khi đã in xong #${m}.`,
+        ? `${condLabel} đúng → tài liệu #${pos} được đếm vào thứ tự in của #${m}.`
+        : `${condLabel} sai → tài liệu #${pos} chỉ in sau khi đã in xong #${m}.`,
       expr: {
         raw: m > cur ? 'pos > cur && pos <= m' : 'pos > cur || pos <= m',
         evaluated: condLabel,
@@ -443,58 +416,49 @@ function buildOptimalSteps(raw: number[], m: number): Step[] {
       },
       metrics: { comparisons, swaps: 0, writes, calls: 0 },
       vars: { pos, m, cur, ans, tính_vào_ans: counted ? 'Có' : 'Không' },
-      arrays: [
-        {
-          name: 'Gốc p[1..n]',
-          view: makeOrigView({
-            compare: {
-              indices: [pos],
-              label: counted ? `+1 (#${pos})` : `bỏ qua #${pos}`,
-              passed: counted,
-            },
-            found: pos === m ? [m] : undefined,
-          }),
-        },
-        {
-          name: 'Đã sort (p ↓, idx ↑)',
-          view: makeSortedView({
-            range: [targetStart + 1, targetEnd],
-            activeIdx: l + 1,
-            found: pos === m ? [l + 1] : undefined,
-          }),
-        },
-      ],
-      deque: makeStackView(targetIndices, {
-        title: `Nhóm p = ${target}`,
-        orderLabel: wrapMode ? `quay vòng: >${cur} rồi ≤${m}` : `thẳng: (${cur}..${m}]`,
-        answerIdx: counted ? pos : undefined,
-        popIdx: !counted ? pos : undefined,
-        backOp: counted ? `ans=${ans}` : 'skip',
+      printer: makePrinter({
+        groupIndices: targetIndices,
+        countedIndices: countedInLast,
+        skippedIndices: skippedInLast,
+        activeIdx: pos,
+        targetActive: true,
+        arcFrom: cur,
+        arcTo: m,
+        arcHighlight: true,
+        stack: targetIndices.map((id) => ({
+          idx: id,
+          state: countedInLast.includes(id)
+            ? 'match'
+            : skippedInLast.includes(id)
+              ? 'pop'
+              : 'idle',
+          label: countedInLast.includes(id) ? '+1' : skippedInLast.includes(id) ? 'sau m' : undefined,
+        })),
+        stackLabel: `Đếm nhóm p = ${target}`,
       }),
     })
-
     l++
-    idxInLast++
-    void idxInLast
   }
 
-  groupHistory.push({ window: `p=${target}`, value: countedInLast.length, active: true })
+  doneGroups.add(target)
+  printedDocs.set(m, ans)
 
   steps.push({
     line: 17,
     action: 'done',
     headline: `Hoàn tất! Tài liệu #${m} được in ở thứ tự ${ans}`,
-    note: `Nhóm p > ${target} có ${ans - countedInLast.length} tài liệu, và nhóm p = ${target} có ${countedInLast.length} tài liệu ({${countedInLast.join(', ')}}) in trước hoặc ngay tại #${m}. Đáp án cuối cùng là ${ans}.`,
+    note: `Nhóm p > ${target} có ${ans - countedInLast.length} tài liệu, cộng thêm ${countedInLast.length} tài liệu ({${countedInLast.join(', ')}}) trên cung quét từ sau cur = #${cur} đến #${m}. Đáp án: ${ans}.`,
     output: `Thứ tự in của tài liệu #${m} = ${ans}`,
     metrics: { comparisons, swaps: 0, writes, calls: 0 },
     vars: { m, target, ans, cur },
-    arrays: [
-      { name: 'Gốc p[1..n]', view: makeOrigView({ found: [m] }) },
-      { name: 'Đã sort (p ↓, idx ↑)', view: makeSortedView() },
-    ],
-    deque: makeStackView([], {
-      title: `Kết quả`,
-      orderLabel: `m = #${m} → in thứ ${ans}`,
+    printer: makePrinter({
+      countedIndices: countedInLast,
+      selectedIdx: m,
+      arcFrom: cur,
+      arcTo: m,
+      arcHighlight: true,
+      stack: [{ idx: m, state: 'match', label: `in thứ ${ans}` }],
+      stackLabel: 'Kết quả cuối cùng',
     }),
   })
 
@@ -505,59 +469,44 @@ function buildQueueSteps(raw: number[], m: number): Step[] {
   const n = raw.length
   const sortedP = [...raw].sort((a, b) => b - a)
   const queue: DocItem[] = raw.map((val, i) => ({ p: val, idx: i + 1 }))
-  const minP = Math.min(...raw)
-  const maxP = Math.max(...raw)
-
   let ptr = 0
   let printed = 0
+  let cur = 0
   let comparisons = 0
   let writes = 0
 
-  const printedDocs = new Set<number>()
-  const printOrder: DequeAnswer[] = []
+  const printedDocs = new Map<number, number>()
+  const printLog: { idx: number; order: number; isTarget?: boolean }[] = []
 
-  const makeOrigView = (opts?: { compareIdx?: number; passed?: boolean; found?: number[] }): ArrayView => ({
-    values: raw,
-    indexBase: 1,
-    pointers: [{ name: 'm', index: m, tone: 'c' }],
-    done: Array.from(printedDocs),
-    found: opts?.found,
-    compare:
-      opts?.compareIdx !== undefined
-        ? {
-            indices: [opts.compareIdx],
-            label: opts.passed ? `in #${opts.compareIdx}` : `xoay #${opts.compareIdx}`,
-            passed: opts.passed,
-          }
-        : undefined,
-  })
-
-  const makeQueueView = (opts?: {
-    frontOp?: string
-    backOp?: string
-    popFrontIdx?: number
-    pushBackIdx?: number
-    answerIdx?: number
-  }): DequeView => {
-    const items: DequeItem[] = queue.map((item, pos) => {
-      let state: DequeItem['state'] = 'idle'
-      if (opts?.popFrontIdx === item.idx) state = 'pop-front'
-      else if (opts?.pushBackIdx === item.idx) state = 'push-back'
-      else if (opts?.answerIdx === item.idx) state = 'answer'
-      else if (pos === 0) state = 'front'
-      return { index: item.idx, value: item.p, state }
+  const makePrinter = (opts?: {
+    activeIdx?: number
+    selectedIdx?: number
+    skippedIdx?: number
+    title?: string
+  }): PrinterView => {
+    const docs: PrinterDoc[] = raw.map((val, i) => {
+      const idx = i + 1
+      let state: PrinterDocState = 'idle'
+      if (printedDocs.has(idx)) state = 'printed'
+      if (opts?.skippedIdx === idx) state = 'skipped'
+      if (opts?.selectedIdx === idx) state = 'selected'
+      if (opts?.activeIdx === idx) state = 'active'
+      return {
+        idx,
+        p: val,
+        state,
+        printOrder: printedDocs.get(idx),
+        isTarget: idx === m,
+      }
     })
     return {
-      title: 'Queue máy in',
-      orderLabel: `max hiện tại = ${sortedP[ptr] ?? '-'}`,
-      items,
-      minVal: minP,
-      maxVal: maxP,
-      capacity: Math.max(3, Math.min(n, 8)),
-      frontOp: opts?.frontOp,
-      backOp: opts?.backOp,
-      answers: printOrder.length ? [...printOrder] : undefined,
-      answerLabel: 'Thứ tự đã in',
+      mode: 'queue',
+      title: opts?.title ?? `Mô phỏng hàng đợi quay vòng (max = ${sortedP[ptr] ?? '-'})`,
+      docs,
+      m,
+      cur,
+      ans: printed,
+      printLog: [...printLog],
     }
   }
 
@@ -566,16 +515,14 @@ function buildQueueSteps(raw: number[], m: number): Step[] {
       line: 0,
       action: 'init',
       headline: `Mô phỏng trực tiếp hàng đợi — tìm thứ tự in của #${m}`,
-      note: `Mỗi phần tử trong queue là một tài liệu (#idx, chiều cao = p[idx]). Máy in lấy đầu hàng: nếu nhỏ hơn max hiện tại (${sortedP[0]}) thì đẩy xuống cuối hàng; nếu bằng thì in ra!`,
-      reason: 'Cách này trực quan nhưng trong trường hợp xấu nhất có thể xoay O(n²) lần.',
+      note: `Kim cur xoay theo chiều kim đồng hồ để xét lần lượt từng tài liệu ở đầu hàng. Nếu nhỏ hơn max hiện tại (${sortedP[0]}) thì bỏ qua (đẩy xuống cuối hàng); nếu bằng thì in vào khay bên phải!`,
+      reason: 'Trực quan nhưng có thể phải xoay O(n²) lượt khi n lớn.',
       metrics: { comparisons, swaps: 0, writes, calls: 0 },
       vars: { n, m, maxP: sortedP[0], printed: 0 },
-      array: makeOrigView(),
-      deque: makeQueueView(),
+      printer: makePrinter(),
     },
   ]
 
-  // Cap iterations defensively so custom inputs can never freeze UI
   const maxSteps = Math.max(60, n * n + 5)
   let iter = 0
   while (queue.length > 0 && iter < maxSteps) {
@@ -583,13 +530,14 @@ function buildQueueSteps(raw: number[], m: number): Step[] {
     const head = queue.shift()!
     const needMax = sortedP[ptr]
     comparisons++
+    cur = head.idx
 
     if (head.p === needMax) {
       printed++
       ptr++
       writes++
-      printedDocs.add(head.idx)
-      printOrder.push({ window: `#${head.idx}`, value: printed, active: true })
+      printedDocs.set(head.idx, printed)
+      printLog.push({ idx: head.idx, order: printed, isTarget: head.idx === m })
 
       const isTarget = head.idx === m
       steps.push({
@@ -597,41 +545,27 @@ function buildQueueSteps(raw: number[], m: number): Step[] {
         action: isTarget ? 'found' : 'assign',
         headline: isTarget
           ? `IN tài liệu #${head.idx} (p = ${head.p}) — ĐÂY LÀ m! Thứ tự = ${printed}`
-          : `IN tài liệu #${head.idx} (p = ${head.p}) → lượt in thứ ${printed}`,
+          : `IN tài liệu #${head.idx} (p = ${head.p}) → lượt ${printed}`,
         note: isTarget
-          ? `Đầu hàng có độ ưu tiên ${head.p} bằng max hiện tại (${needMax}) và đúng là tài liệu m = #${m}. Dừng mô phỏng với đáp án ${printed}.`
-          : `Độ ưu tiên ${head.p} bằng max hiện tại (${needMax}), không còn tài liệu nào lớn hơn nên được in ngay.`,
-        expr: {
-          raw: 'pri == sorted_p[ptr]',
-          evaluated: `${head.p} == ${needMax}`,
-          result: true,
-        },
+          ? `Tài liệu #${head.idx} có độ ưu tiên lớn nhất còn lại (${needMax}) và chính là m. Dừng mô phỏng với đáp án ${printed}.`
+          : `Độ ưu tiên ${head.p} bằng max hiện tại (${needMax}) → đưa vào khay đã in.`,
+        expr: { raw: 'pri == sorted_p[ptr]', evaluated: `${head.p} == ${needMax}`, result: true },
         output: isTarget ? `Thứ tự in của tài liệu #${m} = ${printed}` : undefined,
         metrics: { comparisons, swaps: 0, writes, calls: 0 },
         vars: { pri: head.p, id: head.idx, maxP: needMax, printed },
-        array: makeOrigView({
-          compareIdx: head.idx,
-          passed: true,
-          found: isTarget ? [m] : undefined,
-        }),
-        deque: makeQueueView({
-          frontOp: `in #${head.idx}`,
-          answerIdx: head.idx,
-        }),
+        printer: makePrinter({ selectedIdx: head.idx }),
       })
 
-      for (const a of printOrder) a.active = false
       if (isTarget) {
         steps.push({
           line: 7,
           action: 'done',
           headline: `Hoàn tất! Tài liệu #${m} được in thứ ${printed}`,
-          note: `Tổng cộng đã thực hiện ${comparisons} lượt lấy đầu hàng (${printed} lượt in, ${comparisons - printed} lượt xoay xuống cuối).`,
+          note: `Đã kiểm tra ${comparisons} lượt (${printed} lượt in, ${comparisons - printed} lượt xoay bỏ qua).`,
           output: `Thứ tự in của tài liệu #${m} = ${printed}`,
           metrics: { comparisons, swaps: 0, writes, calls: 0 },
           vars: { m, ans: printed, lượt_xoay: comparisons - printed },
-          array: makeOrigView({ found: [m] }),
-          deque: makeQueueView(),
+          printer: makePrinter({ selectedIdx: m }),
         })
         break
       }
@@ -641,21 +575,12 @@ function buildQueueSteps(raw: number[], m: number): Step[] {
       steps.push({
         line: 9,
         action: 'swap',
-        headline: `Đẩy #${head.idx} (p = ${head.p} < ${needMax}) xuống cuối hàng`,
-        note: `Trong hàng vẫn còn tài liệu có độ ưu tiên ${needMax} > ${head.p}, nên #${head.idx} phải nhường chỗ và quay về cuối hàng đợi.`,
-        expr: {
-          raw: 'pri == sorted_p[ptr]',
-          evaluated: `${head.p} == ${needMax}`,
-          result: false,
-        },
+        headline: `Bỏ qua #${head.idx} (p = ${head.p} < ${needMax}) → xoay tiếp`,
+        note: `Vẫn còn tài liệu ưu tiên ${needMax} > ${head.p} trên vòng tròn, nên #${head.idx} phải nhường lượt.`,
+        expr: { raw: 'pri == sorted_p[ptr]', evaluated: `${head.p} == ${needMax}`, result: false },
         metrics: { comparisons, swaps: 0, writes, calls: 0 },
         vars: { pri: head.p, id: head.idx, maxP: needMax, printed },
-        array: makeOrigView({ compareIdx: head.idx, passed: false }),
-        deque: makeQueueView({
-          frontOp: `pop #${head.idx}`,
-          backOp: `push #${head.idx}`,
-          pushBackIdx: head.idx,
-        }),
+        printer: makePrinter({ skippedIdx: head.idx }),
       })
     }
   }
@@ -669,7 +594,7 @@ export const priorityPrinterAlgo: Algorithm = {
   group: 'Sắp xếp',
   topic: 'Sắp xếp & Tham lam',
   level: 'Trung bình',
-  visualKind: '2 Mảng 3D + Stack',
+  visualKind: 'Vòng tròn 3D + Stack',
   tags: [
     'htr_inuutien',
     'may in uu tien',
@@ -684,7 +609,7 @@ export const priorityPrinterAlgo: Algorithm = {
     'csp',
   ],
   summary:
-    'Mô phỏng bài Máy in ưu tiên (htr_inuutien): so sánh cách xoay hàng đợi trực tiếp O(n²) với lời giải tối ưu O(n log n) dùng Sắp xếp giảm dần + Stack tìm con trỏ vòng.',
+    'Mô phỏng 3D vòng tròn máy in ưu tiên (htr_inuutien): kim cur xoay mượt theo chiều kim đồng hồ qua từng nhóm ưu tiên kết hợp tháp stack dọc O(n log n) và khay in trực tiếp O(n²).',
   problem:
     'Có n tài liệu xếp thành hàng đợi, tài liệu i có độ ưu tiên p[i]. Mỗi lượt lấy đầu hàng: nếu còn tài liệu nào có độ ưu tiên lớn hơn hẳn thì đẩy xuống cuối hàng, ngược lại thì in ra. Tìm thứ tự được in (từ 1) của tài liệu thứ m.',
   complexity: {
@@ -718,7 +643,7 @@ export const priorityPrinterAlgo: Algorithm = {
       label: 'Độ ưu tiên p[1..n]',
       kind: 'list',
       value: DEFAULT_ARR.join(' '),
-      hint: 'Mặc định là ví dụ n=8 trong editorial; thử 1 1 9 1 1 1 hoặc 2 4 3 4 1 (tối đa 12 phần tử)',
+      hint: 'Mặc định ví dụ n=8 trong editorial; thử 1 1 9 1 1 1 hoặc 2 4 3 4 1 (tối đa 12 phần tử)',
     },
     {
       key: 'm',

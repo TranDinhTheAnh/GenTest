@@ -114,7 +114,7 @@ const CATALOG_META: Record<string, AlgorithmCatalogMeta> = {
   'htr-inuutien': {
     topic: 'Sắp xếp & Tham lam',
     level: 'Trung bình',
-    visualKind: '2 Mảng 3D + Stack',
+    visualKind: 'Vòng tròn 3D + Stack',
     tags: ['htr_inuutien', 'may in uu tien', 'sorting', 'greedy', 'sap xep', 'tham lam', 'stack', 'queue'],
   },
 

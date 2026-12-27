@@ -252,6 +252,47 @@ export type AnswerSpaceView = {
   probes: AnswerProbe[]
 }
 
+export type PrinterDocState = 'idle' | 'group' | 'active' | 'counted' | 'selected' | 'printed' | 'skipped'
+
+export type PrinterDoc = {
+  idx: number
+  p: number
+  state: PrinterDocState
+  printOrder?: number
+  isTarget?: boolean
+}
+
+export type PrinterGroupSummary = {
+  p: number
+  count: number
+  indices: number[]
+  state: 'pending' | 'active' | 'done' | 'target'
+}
+
+export type PrinterStackItem = {
+  idx: number
+  state: 'idle' | 'top' | 'push' | 'pop' | 'match'
+  label?: string
+}
+
+export type PrinterView = {
+  mode: 'optimal' | 'queue'
+  title: string
+  docs: PrinterDoc[]
+  m: number
+  cur: number // 0 means before doc #1
+  nextCur?: number
+  ans: number
+  currentPriority?: number
+  arcFrom?: number // 1-based doc idx start
+  arcTo?: number // 1-based doc idx end
+  arcHighlight?: boolean
+  stack?: PrinterStackItem[]
+  stackLabel?: string
+  groups?: PrinterGroupSummary[]
+  printLog?: { idx: number; order: number; isTarget?: boolean }[]
+}
+
 export type Step = {
   line: number
   action?: StepAction
@@ -273,6 +314,7 @@ export type Step = {
   graph?: GraphView
   table?: TableView
   segTree?: SegTreeView
+  printer?: PrinterView
   deque?: DequeView
   answerSpace?: AnswerSpaceView
   output?: string
