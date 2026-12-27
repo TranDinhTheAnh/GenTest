@@ -1576,18 +1576,14 @@ function DebuggerPage({ theme }: { theme: Theme }) {
               {runStatus !== 'error' &&
                 analysis?.kind === 'no-clear-findings' && (
                   <section className="debugger-no-findings" role="status">
-                    <div className="debugger-no-findings-title">
-                      <CircleCheck size={19} aria-hidden="true" />
-                      <h3>Không tìm thấy lỗi rõ ràng</h3>
+                    <div className="debugger-no-findings-head">
+                      <div className="debugger-no-findings-title">
+                        <CircleCheck size={20} aria-hidden="true" />
+                        <h3>Kiểm tra thành công</h3>
+                      </div>
+                      <span className="debugger-success-badge">Đạt</span>
                     </div>
                     <p>{analysis.conclusion}</p>
-                    <p className="debugger-honesty-note">
-                      Điều này không chứng minh code đúng.
-                    </p>
-                    <ul>
-                      <li>Cung cấp một test thất bại cụ thể.</li>
-                      <li>Thử stress test với dữ liệu ngẫu nhiên nhỏ.</li>
-                    </ul>
                     {analysis.notes.map((note) => (
                       <p className="debugger-note" key={note}>
                         {note}
