@@ -26,7 +26,6 @@ import {
   Sparkles,
   Square,
   Unlock,
-  Video,
   X,
 } from 'lucide-react'
 import {
@@ -37,7 +36,6 @@ import {
 } from './lib/api'
 import { solverHtmlToText } from './lib/solverHtml'
 import SolverChatPanel, { HtmlPreview } from './components/SolverChatPanel'
-import SolverVideoStudio from './components/SolverVideoStudio'
 import 'katex/dist/katex.min.css'
 import './SolverPage.css'
 
@@ -534,10 +532,6 @@ function SolverPage({ theme }: SolverPageProps) {
     memoryLimit: number
   } | null>(null)
   const [pdfPreview, setPdfPreview] = useState<'result' | null>(null)
-  const [videoStudioOpen, setVideoStudioOpen] = useState(false)
-  const [videoResult, setVideoResult] = useState<SolverResult | null>(null)
-  const [isCreatingVideo, setIsCreatingVideo] = useState(false)
-  const [videoError, setVideoError] = useState('')
   const [explainerPreviewId, setExplainerPreviewId] = useState('')
   const [explainerOpen, setExplainerOpen] = useState(false)
   const [isCreatingExplainer, setIsCreatingExplainer] = useState(false)
@@ -602,9 +596,6 @@ function SolverPage({ theme }: SolverPageProps) {
     setExplainerOpen(false)
     setIsCreatingExplainer(false)
     setExplainerError('')
-    setVideoStudioOpen(false)
-    setVideoResult(null)
-    setVideoError('')
     setSolutionLimits(null)
     if (clarifications.length === 0) {
       setClarificationQuestions([])
@@ -839,33 +830,6 @@ function SolverPage({ theme }: SolverPageProps) {
     link.download = `${baseName}.${extension}`
     link.click()
     window.setTimeout(() => URL.revokeObjectURL(url), 0)
-  }
-
-  const createVideo = async () => {
-    if (!result || isCreatingVideo) return
-    setVideoError('')
-    setVideoResult(result)
-    setVideoStudioOpen(true)
-    setIsCreatingVideo(true)
-    try {
-      const videoScenes = await api.generateSolverVideoScenes(
-        {
-          statement: result.problemStatement || statement,
-          html: result.html,
-          code: result.code[language],
-          examples: result.examples.map(({ input, expected }) => ({ input, expected })),
-        },
-        new AbortController().signal,
-      )
-      setVideoResult({ ...result, videoScenes })
-    } catch (error) {
-      setVideoError(
-        `Không tạo được storyboard AI (${getErrorMessage(error)}). Video sẽ dùng các bước giải hiện có.`,
-      )
-      setVideoResult(result)
-    } finally {
-      setIsCreatingVideo(false)
-    }
   }
 
   const problemTitle =
@@ -1714,26 +1678,8 @@ function SolverPage({ theme }: SolverPageProps) {
                   <ArrowDownToLine size={15} aria-hidden="true" />
                   Xuất PDF
                 </button>
-                <button
-                  type="button"
-                  className="solver-button solver-button--secondary"
-                  onClick={() => void createVideo()}
-                  disabled={isCreatingVideo}
-                >
-                  {isCreatingVideo ? (
-                    <LoaderCircle size={15} className="solver-spin" aria-hidden="true" />
-                  ) : (
-                    <Video size={15} aria-hidden="true" />
-                  )}
-                  {isCreatingVideo ? 'Đang tạo video' : 'Tạo video'}
-                </button>
               </div>
               {actionMessage && <p className="solver-action-message" role="status">{actionMessage}</p>}
-              {videoError && (
-                <p className="solver-action-message solver-action-message--error" role="alert">
-                  {videoError}
-                </p>
-              )}
 
               {explainerOpen && (
                 <section className="solver-explainer-drawer" aria-labelledby="solver-explainer-title">
@@ -1829,17 +1775,6 @@ function SolverPage({ theme }: SolverPageProps) {
           Hỏi trợ lý
           <kbd>Alt+Shift+A</kbd>
         </button>
-      )}
-      {videoStudioOpen && videoResult && (
-        <SolverVideoStudio
-          open={videoStudioOpen}
-          isGeneratingScenes={isCreatingVideo}
-          result={videoResult}
-          language={language}
-          statement={statement}
-          warning={videoError}
-          onClose={() => setVideoStudioOpen(false)}
-        />
       )}
       {pdfPreview === 'result' && result && (
         <SolverPdfPreview

@@ -1252,69 +1252,116 @@ ${context}
             ]
           : userText
 
-      const content = await complete({
-        system: `Phân tích code lập trình thi đấu và chỉ trả về JSON object, không markdown. Schema:
+      const debuggerProvider = solverProvider.apiKey?.trim()
+        ? solverProvider
+        : defaultProvider
+      const debuggerSystem = `Phân tích code lập trình thi đấu và chỉ trả về JSON object, không markdown. Schema:
 {"conclusion":"...","issues":[{"kind":"${issueKinds.join('|')}","line":1,"anchor":"đoạn code ngắn nguyên văn","confidence":"high|medium|low","explanation":"...","reproduction":"...","fix":{"before":"...","after":"..."}}],"notes":["..."]}
 Nếu có attachment (văn bản PDF/DOCX hoặc ảnh đề bài), hãy dùng nó cùng với statement và failedTests để tìm lỗi trong code.
-Chỉ nêu lỗi có căn cứ. line phải là số dòng 1-based trong code. anchor phải là đoạn ngắn có trong code. Nếu không xác định được lỗi, để issues rỗng và nêu giới hạn phân tích trong notes. Không bao giờ tuyên bố code chắc chắn đúng.`,
+Chỉ nêu lỗi có căn cứ. line phải là số dòng 1-based trong code. anchor phải là đoạn ngắn có trong code. fix.before phải khớp nguyên văn với code gốc và tránh sửa chồng lấn giữa các lỗi khác nhau. Nếu không xác định được lỗi, để issues rỗng và nêu giới hạn phân tích trong notes. Không bao giờ tuyên bố code chắc chắn đúng.`
+
+      const content = await complete({
+        system: debuggerSystem,
         user: userContent,
         json: true,
         maxTokens: 3000,
         signal,
-        provider: solverProvider.apiKey?.trim() ? solverProvider : defaultProvider,
+        provider: debuggerProvider,
       })
-      const result = parseJson(content)
-      const conclusion = requiredText(result.conclusion, 'kết luận', 4000)
-      const notes = stringList(result.notes, 'ghi chú', 8)
-      if (!Array.isArray(result.issues) || result.issues.length > 12) {
-        throw new AIServiceError(
-          'AI trả về danh sách lỗi không hợp lệ. Hãy thử lại.',
-          'AI_INVALID_RESPONSE',
-          502,
-        )
+      const parseAndValidate = (raw: string) => {
+        const parsed = parseJson(raw)
+        const parsedConclusion = requiredText(parsed.conclusion, 'kết luận', 4000)
+        const parsedNotes = stringList(parsed.notes, 'ghi chú', 8)
+        if (!Array.isArray(parsed.issues) || parsed.issues.length > 12) {
+          throw new AIServiceError(
+            'AI trả về danh sách lỗi không hợp lệ. Hãy thử lại.',
+            'AI_INVALID_RESPONSE',
+            502,
+          )
+        }
+        const codeLines = input.code.split(/\r?\n/)
+        const parsedIssues = parsed.issues.map((value, index) => {
+          if (!isRecord(value) || !isRecord(value.fix)) {
+            throw new AIServiceError(
+              'AI trả về một lỗi không đúng định dạng. Hãy thử lại.',
+              'AI_INVALID_RESPONSE',
+              502,
+            )
+          }
+          const line = value.line
+          const confidence = value.confidence
+          if (
+            typeof line !== 'number' ||
+            !Number.isInteger(line) ||
+            line < 1 ||
+            line > codeLines.length ||
+            !issueKinds.includes(String(value.kind)) ||
+            !['high', 'medium', 'low'].includes(String(confidence))
+          ) {
+            throw new AIServiceError(
+              'AI trả về vị trí hoặc mức độ lỗi không hợp lệ. Hãy thử lại.',
+              'AI_INVALID_RESPONSE',
+              502,
+            )
+          }
+          const anchor = requiredText(value.anchor, 'đoạn code lỗi', 500).trim()
+          const resolved = resolveDebuggerIssueLine(codeLines, line, anchor)
+          return {
+            id: `ai-issue-${index + 1}`,
+            kind: String(value.kind),
+            line: resolved.line,
+            anchor: resolved.anchor,
+            confidence: confidence as 'high' | 'medium' | 'low',
+            explanation: requiredText(value.explanation, 'giải thích', 2000),
+            reproduction: requiredText(value.reproduction, 'cách tái hiện', 1000),
+            fix: {
+              before: requiredText(value.fix.before, 'code trước khi sửa', 1000),
+              after: requiredText(value.fix.after, 'code gợi ý', 1000),
+            },
+          }
+        })
+        return {
+          conclusion: parsedConclusion,
+          notes: parsedNotes,
+          issues: parsedIssues,
+        }
       }
 
-      const codeLines = input.code.split(/\r?\n/)
-      const issues = result.issues.map((value, index) => {
-        if (!isRecord(value) || !isRecord(value.fix)) {
-          throw new AIServiceError(
-            'AI trả về một lỗi không đúng định dạng. Hãy thử lại.',
-            'AI_INVALID_RESPONSE',
-            502,
-          )
+      let finalResult = parseAndValidate(content)
+
+      // Silent Pass 2: AI internally stress-tests the proposed fixes on edge/counterexample cases
+      if (!signal?.aborted) {
+        try {
+          const verifyText = JSON.stringify({
+            language: input.language,
+            statement: input.statement,
+            failedTests: input.failedTests,
+            code: input.code,
+            initialAnalysis: finalResult,
+          })
+          const verifyContent = await complete({
+            system: `Bạn là bộ kiểm chứng tự động (internal dry-run & edge-case stress tester) cho công cụ tìm lỗi lập trình thi đấu.
+Nhiệm vụ (không cần giải thích ra ngoài schema JSON):
+1. Tự chạy thử bằng tay (trace) các test biên & phản ví dụ: n=0/1/2, phần tử trùng nhau, số âm, tràn số (int vs long long), độ ưu tiên toán tử, sai lệch chỉ số (off-by-one), nhiều test case, input rỗng/tối đa.
+2. Áp dụng thử toàn bộ fix đề xuất trong initialAnalysis vào code gốc rồi kiểm tra xem code sau sửa còn sai ở test biên nào hoặc fix có gây lỗi mới không.
+3. Đảm bảo mỗi fix.before khớp nguyên văn với code gốc và KHÔNG chồng lấn dòng giữa hai lỗi khác nhau (nếu hai lỗi cùng sửa chung một khối lệnh, gộp thành 1 issue duy nhất).
+4. Loại bỏ cảnh báo sai (false positive), bổ sung lỗi thật còn sót, chỉnh lại reproduction/fix cho chính xác tuyệt đối.
+Chỉ trả về JSON object theo đúng schema (không markdown):
+{"conclusion":"...","issues":[{"kind":"${issueKinds.join('|')}","line":1,"anchor":"đoạn code ngắn nguyên văn","confidence":"high|medium|low","explanation":"...","reproduction":"...","fix":{"before":"...","after":"..."}}],"notes":["..."]}`,
+            user: verifyText,
+            json: true,
+            maxTokens: 3000,
+            signal,
+            provider: debuggerProvider,
+          })
+          finalResult = parseAndValidate(verifyContent)
+        } catch (err) {
+          if (signal?.aborted) throw err
+          // Graceful fallback to validated Pass 1 result if silent verification fails
         }
-        const line = value.line
-        const confidence = value.confidence
-        if (
-          typeof line !== 'number' ||
-          !Number.isInteger(line) ||
-          line < 1 ||
-          line > codeLines.length ||
-          !issueKinds.includes(String(value.kind)) ||
-          !['high', 'medium', 'low'].includes(String(confidence))
-        ) {
-          throw new AIServiceError(
-            'AI trả về vị trí hoặc mức độ lỗi không hợp lệ. Hãy thử lại.',
-            'AI_INVALID_RESPONSE',
-            502,
-          )
-        }
-        const anchor = requiredText(value.anchor, 'đoạn code lỗi', 500).trim()
-        const resolved = resolveDebuggerIssueLine(codeLines, line, anchor)
-        return {
-          id: `ai-issue-${index + 1}`,
-          kind: String(value.kind),
-          line: resolved.line,
-          anchor: resolved.anchor,
-          confidence: confidence as 'high' | 'medium' | 'low',
-          explanation: requiredText(value.explanation, 'giải thích', 2000),
-          reproduction: requiredText(value.reproduction, 'cách tái hiện', 1000),
-          fix: {
-            before: requiredText(value.fix.before, 'code trước khi sửa', 1000),
-            after: requiredText(value.fix.after, 'code gợi ý', 1000),
-          },
-        }
-      })
+      }
+
+      const { conclusion, notes, issues } = finalResult
 
       if (issues.length === 0) {
         return { kind: 'no-clear-findings', conclusion, notes }
