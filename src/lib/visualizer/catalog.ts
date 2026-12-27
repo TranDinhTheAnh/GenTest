@@ -111,6 +111,12 @@ const CATALOG_META: Record<string, AlgorithmCatalogMeta> = {
     visualKind: '2 Mảng 3D',
     tags: ['merge sort', 'sap xep tron', 'chia de tri'],
   },
+  'htr-inuutien': {
+    topic: 'Sắp xếp & Tham lam',
+    level: 'Trung bình',
+    visualKind: '2 Mảng 3D + Stack',
+    tags: ['htr_inuutien', 'may in uu tien', 'sorting', 'greedy', 'sap xep', 'tham lam', 'stack', 'queue'],
+  },
 
   // Cấu trúc dữ liệu
   'monotonic-stack': {

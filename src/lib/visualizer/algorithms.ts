@@ -19,6 +19,7 @@ import { batchBAlgorithms } from './batchB'
 import { batchCAlgorithms } from './batchC'
 import { batchDAlgorithms } from './batchD'
 import { batchEAlgorithms } from './batchE'
+import { priorityPrinterAlgo } from './priorityPrinter'
 import {
   algorithmLevels,
   buildCatalogTree,
@@ -1373,6 +1374,7 @@ export const algorithms: Algorithm[] = enrichAlgorithms([
   ...batchCAlgorithms,
   ...batchDAlgorithms,
   ...batchEAlgorithms,
+  priorityPrinterAlgo,
 ])
 
 export const catalogTree = buildCatalogTree(algorithms, algorithmGroups)
