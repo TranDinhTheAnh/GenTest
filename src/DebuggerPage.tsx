@@ -178,8 +178,42 @@ function replaceUnique(
   if (searchLines.length === 0 || searchLines.every((l) => l.trim() === '')) {
     return null
   }
+  const applyLineRange = (startLine: number, lineCount: number) => {
+    const baseIndent = srcLines[startLine].match(/^[ \t]*/)![0]
+    const rawRepLines = replacement.replace(/^\r?\n|\r?\n$/g, '').split(/\r?\n/)
+    const repMinIndent = rawRepLines
+      .filter((l) => l.trim().length > 0)
+      .reduce<number>((min, l) => {
+        const len = l.match(/^[ \t]*/)![0].length
+        return Math.min(min, len)
+      }, Infinity)
+    const normalizedRep = rawRepLines.map((l) => {
+      if (l.trim().length === 0) return ''
+      const stripped = Number.isFinite(repMinIndent) ? l.slice(repMinIndent) : l
+      return `${baseIndent}${stripped}`
+    })
+
+    const nextLines = [
+      ...srcLines.slice(0, startLine),
+      ...normalizedRep,
+      ...srcLines.slice(startLine + lineCount),
+    ]
+    return nextLines.join(newline)
+  }
+
+  const pickCandidate = (candidates: number[]) => {
+    if (candidates.length === 0) return null
+    if (candidates.length === 1) return candidates[0]
+    if (preferredLine === undefined) return null
+    return candidates.reduce((a, b) =>
+      Math.abs(a + 1 - preferredLine) <= Math.abs(b + 1 - preferredLine)
+        ? a
+        : b,
+    )
+  }
+
   const trimmedSearch = searchLines.map((l) => l.trim())
-  const candidates: number[] = []
+  const trimmedCandidates: number[] = []
   for (let i = 0; i <= srcLines.length - trimmedSearch.length; i++) {
     let ok = true
     for (let j = 0; j < trimmedSearch.length; j++) {
@@ -188,40 +222,44 @@ function replaceUnique(
         break
       }
     }
-    if (ok) candidates.push(i)
+    if (ok) trimmedCandidates.push(i)
   }
-  if (candidates.length === 0) return null
-  if (candidates.length > 1 && preferredLine === undefined) return null
+  const trimmedStart = pickCandidate(trimmedCandidates)
+  if (trimmedStart !== null) {
+    return applyLineRange(trimmedStart, trimmedSearch.length)
+  }
 
-  const startLine =
-    candidates.length === 1
-      ? candidates[0]
-      : candidates.reduce((a, b) =>
-          Math.abs(a + 1 - preferredLine!) <= Math.abs(b + 1 - preferredLine!)
-            ? a
-            : b,
-        )
+  // 3. Whitespace-normalized match (tolerates internal spacing & blank lines)
+  const squash = (line: string) => line.replace(/\s+/g, '')
+  const searchCompact = searchLines.map(squash).filter((l) => l.length > 0)
+  if (searchCompact.length === 0) return null
 
-  const baseIndent = srcLines[startLine].match(/^[ \t]*/)![0]
-  const rawRepLines = replacement.replace(/^\r?\n|\r?\n$/g, '').split(/\r?\n/)
-  const repMinIndent = rawRepLines
-    .filter((l) => l.trim().length > 0)
-    .reduce<number>((min, l) => {
-      const len = l.match(/^[ \t]*/)![0].length
-      return Math.min(min, len)
-    }, Infinity)
-  const normalizedRep = rawRepLines.map((l) => {
-    if (l.trim().length === 0) return ''
-    const stripped = Number.isFinite(repMinIndent) ? l.slice(repMinIndent) : l
-    return `${baseIndent}${stripped}`
-  })
+  const compactCandidates: Array<{ start: number; len: number }> = []
+  for (let i = 0; i < srcLines.length; i++) {
+    if (squash(srcLines[i]).length === 0) continue
+    let sIdx = 0
+    let j = i
+    while (j < srcLines.length && sIdx < searchCompact.length) {
+      const cur = squash(srcLines[j])
+      if (cur.length === 0) {
+        j += 1
+        continue
+      }
+      if (cur !== searchCompact[sIdx]) break
+      sIdx += 1
+      j += 1
+    }
+    if (sIdx === searchCompact.length) {
+      compactCandidates.push({ start: i, len: j - i })
+    }
+  }
+  const compactStart = pickCandidate(compactCandidates.map((c) => c.start))
+  if (compactStart !== null) {
+    const matched = compactCandidates.find((c) => c.start === compactStart)!
+    return applyLineRange(matched.start, matched.len)
+  }
 
-  const nextLines = [
-    ...srcLines.slice(0, startLine),
-    ...normalizedRep,
-    ...srcLines.slice(startLine + trimmedSearch.length),
-  ]
-  return nextLines.join(newline)
+  return null
 }
 
 function sameInput(left: RunInput, right: RunInput) {
@@ -761,7 +799,15 @@ function DebuggerPage({ theme }: { theme: Theme }) {
 
     for (const issue of analysis.issues) {
       if (appliedFixes[issue.id]) continue
-      const patched = replaceUnique(nextCode, issue.fix.before, issue.fix.after)
+      const locatedLine =
+        locatedIssues.find((candidate) => candidate?.id === issue.id)?.line ??
+        issue.line
+      const patched = replaceUnique(
+        nextCode,
+        issue.fix.before,
+        issue.fix.after,
+        locatedLine,
+      )
       if (patched === null) {
         nextErrors[issue.id] =
           'Không tìm thấy duy nhất đoạn code cần sửa; bỏ qua bản vá này.'
@@ -1723,6 +1769,13 @@ function DebuggerPage({ theme }: { theme: Theme }) {
                               {fixErrors[issue.id] && (
                                 <p className="debugger-inline-error" role="alert">
                                   {fixErrors[issue.id]}
+                                </p>
+                              )}
+                              {!canApply && !fixErrors[issue.id] && (
+                                <p className="debugger-muted-note">
+                                  {isApplied
+                                    ? 'Không thể tự động hoàn tác vì đoạn code đã thay đổi.'
+                                    : 'Không tìm thấy đoạn code khớp an toàn (có thể bản sửa trước đã đụng tới dòng liên quan). Hãy sửa trực tiếp theo Diff.'}
                                 </p>
                               )}
                               {copyFeedback[issue.id] &&

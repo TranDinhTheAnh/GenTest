@@ -574,6 +574,28 @@
 
 .page-transition {
   min-height: 100%;
+  animation: pageFadeIn 0.2s ease-out;
+}
+
+.page-transition[hidden] {
+  display: none !important;
+}
+
+@keyframes pageFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-transition {
+    animation: none;
+  }
 }
 
 .dashboard-content {

@@ -3,19 +3,38 @@ import {
   AlertCircle,
   CheckCircle2,
   Clock,
+  Code2,
   FileText,
+  Lightbulb,
+  MessageSquarePlus,
   MessageSquareText,
   RefreshCw,
   RotateCcw,
   Search,
+  Timer,
+  Trash2,
   UserRound,
+  X,
 } from 'lucide-react'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
-import remarkMath from 'remark-math'
-import rehypeKatex from 'rehype-katex'
-import 'katex/dist/katex.min.css'
+import MonacoEditor from '../editor/MonacoEditor'
 import { GlassOptic } from './GlassOptic'
+import {
+  DocAnnotatedText,
+  type CapturedTextSelection,
+} from './DocAnnotatedText'
+import {
+  SECTION_LABELS,
+  createCommentId,
+  monacoRangeToOffset,
+  offsetToMonacoRange,
+  parseExerciseDocContent,
+  parseTeacherFeedback,
+  resolveCommentRange,
+  serializeTeacherFeedback,
+  type DocInlineComment,
+  type DocSectionKey,
+  type ParsedTeacherFeedback,
+} from '../lib/exerciseDocCodec'
 import {
   exerciseService,
   type ExerciseDoc,
@@ -29,6 +48,14 @@ export interface TeacherDocsPanelProps {
 }
 
 type StatusFilter = 'all' | ExerciseDocStatus
+
+interface PendingSelection {
+  section: DocSectionKey
+  quote: string
+  start: number
+  end: number
+  rect: { top: number; left: number }
+}
 
 const STATUS_META: Record<
   ExerciseDocStatus,
@@ -73,6 +100,12 @@ function formatDateTime(iso: string | null | undefined): string {
   }).format(date)
 }
 
+function truncateQuote(quote: string, maxLen = 78): string {
+  const clean = quote.replace(/\s+/g, ' ').trim()
+  if (clean.length <= maxLen) return clean
+  return `${clean.slice(0, maxLen)}…`
+}
+
 export function TeacherDocsPanel({
   theme,
   onPendingCountChange,
@@ -88,9 +121,15 @@ export function TeacherDocsPanel({
   const [searchQuery, setSearchQuery] = useState('')
 
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [feedbackDrafts, setFeedbackDrafts] = useState<Record<string, string>>(
-    {},
-  )
+  const [feedbackDrafts, setFeedbackDrafts] = useState<
+    Record<string, ParsedTeacherFeedback>
+  >({})
+  const [activeCommentId, setActiveCommentId] = useState<string | null>(null)
+  const [pendingSelection, setPendingSelection] =
+    useState<PendingSelection | null>(null)
+  const [composerOpen, setComposerOpen] = useState(false)
+  const [composerText, setComposerText] = useState('')
+
   const [reviewingStatus, setReviewingStatus] = useState<
     'approved' | 'needs_revision' | null
   >(null)
@@ -98,6 +137,15 @@ export function TeacherDocsPanel({
   const [reviewSuccess, setReviewSuccess] = useState<string | null>(null)
 
   const onPendingCountChangeRef = useRef(onPendingCountChange)
+  const ideaRef = useRef<HTMLDivElement>(null)
+  const timeRef = useRef<HTMLDivElement>(null)
+  const codeRef = useRef<HTMLDivElement>(null)
+  const monacoRef = useRef<{
+    editor: any
+    monaco: any
+    decorations: string[]
+  } | null>(null)
+  const currentCodeRef = useRef<string>('')
 
   useEffect(() => {
     onPendingCountChangeRef.current = onPendingCountChange
@@ -213,14 +261,170 @@ export function TeacherDocsPanel({
     return filteredDocs[0] ?? null
   }, [filteredDocs, selectedId])
 
-  const currentFeedback = selectedDoc
-    ? (feedbackDrafts[selectedDoc.id] ?? selectedDoc.teacherFeedback ?? '')
-    : ''
+  const parsedContent = useMemo(
+    () => parseExerciseDocContent(selectedDoc?.content),
+    [selectedDoc?.content],
+  )
+
+  useEffect(() => {
+    currentCodeRef.current = parsedContent.code
+  }, [parsedContent.code])
+
+  const currentFeedbackState: ParsedTeacherFeedback = useMemo(() => {
+    if (!selectedDoc) return { general: '', comments: [] }
+    return (
+      feedbackDrafts[selectedDoc.id] ??
+      parseTeacherFeedback(selectedDoc.teacherFeedback)
+    )
+  }, [selectedDoc, feedbackDrafts])
+
+  const ideaComments = useMemo(
+    () => currentFeedbackState.comments.filter((c) => c.section === 'idea'),
+    [currentFeedbackState.comments],
+  )
+  const timeComments = useMemo(
+    () =>
+      currentFeedbackState.comments.filter((c) => c.section === 'timeComplexity'),
+    [currentFeedbackState.comments],
+  )
+  const codeComments = useMemo(
+    () => currentFeedbackState.comments.filter((c) => c.section === 'code'),
+    [currentFeedbackState.comments],
+  )
+
+  const syncCodeDecorations = useCallback(() => {
+    const ref = monacoRef.current
+    if (!ref) return
+    const { editor, monaco } = ref
+    const codeText = parsedContent.code
+    const nextDecorations = codeComments
+      .map((cmt) => {
+        const range = resolveCommentRange(codeText, cmt)
+        if (!range) return null
+        const mRange = offsetToMonacoRange(codeText, range.start, range.end)
+        const isActive = activeCommentId === cmt.id
+        return {
+          range: new monaco.Range(
+            mRange.startLineNumber,
+            mRange.startColumn,
+            mRange.endLineNumber,
+            mRange.endColumn,
+          ),
+          options: {
+            inlineClassName: isActive
+              ? 'exdoc-monaco-mark exdoc-monaco-mark--active'
+              : 'exdoc-monaco-mark',
+            hoverMessage: { value: `**Nhận xét:** ${cmt.comment}` },
+          },
+        }
+      })
+      .filter(Boolean)
+
+    ref.decorations = editor.deltaDecorations(ref.decorations, nextDecorations)
+  }, [codeComments, parsedContent.code, activeCommentId])
+
+  useEffect(() => {
+    syncCodeDecorations()
+  }, [syncCodeDecorations])
+
+  const updateCurrentDraft = useCallback(
+    (updater: (prev: ParsedTeacherFeedback) => ParsedTeacherFeedback) => {
+      if (!selectedDoc) return
+      setFeedbackDrafts((prev) => {
+        const base =
+          prev[selectedDoc.id] ??
+          parseTeacherFeedback(selectedDoc.teacherFeedback)
+        return {
+          ...prev,
+          [selectedDoc.id]: updater(base),
+        }
+      })
+      if (reviewSuccess) setReviewSuccess(null)
+      if (reviewError) setReviewError(null)
+    },
+    [selectedDoc, reviewSuccess, reviewError],
+  )
 
   const handleSelectDoc = (doc: ExerciseDoc) => {
     setSelectedId(doc.id)
+    setActiveCommentId(null)
+    setPendingSelection(null)
+    setComposerOpen(false)
+    setComposerText('')
     setReviewError(null)
     setReviewSuccess(null)
+  }
+
+  const handleCaptureSelection = (
+    section: DocSectionKey,
+    selection: CapturedTextSelection,
+  ) => {
+    setPendingSelection({
+      section,
+      ...selection,
+    })
+    setComposerOpen(false)
+    setComposerText('')
+  }
+
+  const handleCancelSelection = () => {
+    setPendingSelection(null)
+    setComposerOpen(false)
+    setComposerText('')
+  }
+
+  const handleAddComment = () => {
+    if (!pendingSelection || !composerText.trim()) return
+    const newComment: DocInlineComment = {
+      id: createCommentId(),
+      section: pendingSelection.section,
+      quote: pendingSelection.quote,
+      start: pendingSelection.start,
+      end: pendingSelection.end,
+      comment: composerText.trim(),
+      createdAt: new Date().toISOString(),
+      resolved: false,
+    }
+    updateCurrentDraft((prev) => ({
+      ...prev,
+      comments: [...prev.comments, newComment],
+    }))
+    setActiveCommentId(newComment.id)
+    handleCancelSelection()
+    window.getSelection()?.removeAllRanges()
+  }
+
+  const handleDeleteComment = (commentId: string) => {
+    updateCurrentDraft((prev) => ({
+      ...prev,
+      comments: prev.comments.filter((c) => c.id !== commentId),
+    }))
+    if (activeCommentId === commentId) {
+      setActiveCommentId(null)
+    }
+  }
+
+  const handleJumpToComment = (cmt: DocInlineComment) => {
+    setActiveCommentId(cmt.id)
+    if (cmt.section === 'idea') {
+      ideaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    } else if (cmt.section === 'timeComplexity') {
+      timeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    } else {
+      codeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      const ref = monacoRef.current
+      if (ref) {
+        const range = resolveCommentRange(parsedContent.code, cmt)
+        if (range) {
+          const mRange = offsetToMonacoRange(
+            parsedContent.code,
+            range.start,
+            range.end,
+          )
+          ref.editor.revealRangeInCenter(mRange)
+        }
+      }
+    }
   }
 
   const handleReview = async (status: 'approved' | 'needs_revision') => {
@@ -230,16 +434,17 @@ export function TeacherDocsPanel({
     setReviewSuccess(null)
 
     try {
+      const serialized = serializeTeacherFeedback(currentFeedbackState)
       const updated = await exerciseService.reviewDoc(selectedDoc.id, {
         status,
-        teacherFeedback: currentFeedback.trim(),
+        teacherFeedback: serialized,
       })
       setDocs((prev) =>
         prev.map((doc) => (doc.id === updated.id ? updated : doc)),
       )
       setFeedbackDrafts((prev) => ({
         ...prev,
-        [updated.id]: updated.teacherFeedback ?? '',
+        [updated.id]: parseTeacherFeedback(updated.teacherFeedback),
       }))
       setReviewSuccess(
         status === 'approved'
@@ -262,6 +467,16 @@ export function TeacherDocsPanel({
     statusFilter !== 'all' ||
     studentFilter !== 'all' ||
     searchQuery.trim().length > 0
+
+  const popoverStyle = pendingSelection
+    ? {
+        top: Math.max(12, pendingSelection.rect.top - 10),
+        left: Math.min(
+          Math.max(150, pendingSelection.rect.left),
+          (typeof window !== 'undefined' ? window.innerWidth : 1200) - 180,
+        ),
+      }
+    : undefined
 
   return (
     <div className="exrev-panel">
@@ -466,26 +681,172 @@ export function TeacherDocsPanel({
                 <h3 className="exrev-detail-title">{selectedDoc.exerciseTitle}</h3>
               </div>
 
-              <div className="exrev-preview-wrap">
+              <div className="exrev-tip-bar">
+                <MessageSquarePlus size={14} aria-hidden="true" />
+                <span>
+                  Bôi đen bất kỳ đoạn nào trong <strong>Ý tưởng</strong>,{' '}
+                  <strong>Thời gian</strong> hoặc <strong>Code C++</strong> để gắn nhận xét trực tiếp.
+                </span>
+              </div>
+
+              {/* 1. Ý tưởng */}
+              <div ref={ideaRef} className="exrev-section-card">
                 <div className="exrev-section-label">
-                  <FileText size={14} aria-hidden="true" />
-                  <span>Nội dung lời giải của học sinh</span>
-                </div>
-                <div className="exrev-preview">
-                  {selectedDoc.content.trim() ? (
-                    <ReactMarkdown
-                      remarkPlugins={[remarkGfm, remarkMath]}
-                      rehypePlugins={[rehypeKatex]}
-                    >
-                      {selectedDoc.content}
-                    </ReactMarkdown>
-                  ) : (
-                    <p className="exrev-preview-empty">
-                      Học sinh chưa nhập nội dung lời giải.
-                    </p>
+                  <Lightbulb size={14} aria-hidden="true" />
+                  <span>Ý tưởng</span>
+                  {ideaComments.length > 0 && (
+                    <span className="exdoc-field-cmt-count">
+                      {ideaComments.length} nhận xét
+                    </span>
                   )}
                 </div>
+                <DocAnnotatedText
+                  text={parsedContent.idea}
+                  comments={ideaComments}
+                  activeCommentId={activeCommentId}
+                  onSelectComment={(id) => setActiveCommentId(id)}
+                  onSelectionCapture={(sel) => handleCaptureSelection('idea', sel)}
+                  emptyText="Học sinh chưa ghi ý tưởng."
+                />
               </div>
+
+              {/* 2. Độ phức tạp thời gian */}
+              <div ref={timeRef} className="exrev-section-card">
+                <div className="exrev-section-label">
+                  <Timer size={14} aria-hidden="true" />
+                  <span>Độ phức tạp thời gian</span>
+                  {timeComments.length > 0 && (
+                    <span className="exdoc-field-cmt-count">
+                      {timeComments.length} nhận xét
+                    </span>
+                  )}
+                </div>
+                <DocAnnotatedText
+                  text={parsedContent.timeComplexity}
+                  comments={timeComments}
+                  activeCommentId={activeCommentId}
+                  onSelectComment={(id) => setActiveCommentId(id)}
+                  onSelectionCapture={(sel) =>
+                    handleCaptureSelection('timeComplexity', sel)
+                  }
+                  emptyText="Học sinh chưa ghi độ phức tạp thời gian."
+                  inline
+                />
+              </div>
+
+              {/* 3. Code C++ */}
+              <div ref={codeRef} className="exrev-section-card">
+                <div className="exrev-section-label">
+                  <Code2 size={14} aria-hidden="true" />
+                  <span>Code C++</span>
+                  {codeComments.length > 0 && (
+                    <span className="exdoc-field-cmt-count">
+                      {codeComments.length} nhận xét
+                    </span>
+                  )}
+                </div>
+                <div className="exdoc-monaco-wrap">
+                  <MonacoEditor
+                    height="280px"
+                    language="cpp"
+                    theme={theme === 'light' ? 'test-generator-light' : 'test-generator'}
+                    value={parsedContent.code}
+                    onMount={(editor, monaco) => {
+                      monacoRef.current = { editor, monaco, decorations: [] }
+                      editor.onMouseUp(() => {
+                        const sel = editor.getSelection()
+                        if (!sel || sel.isEmpty()) return
+                        const model = editor.getModel()
+                        if (!model) return
+                        const quote = model.getValueInRange(sel)
+                        if (!quote || !quote.trim()) return
+                        const codeText = currentCodeRef.current
+                        const { start, end } = monacoRangeToOffset(codeText, sel)
+                        if (end <= start) return
+                        const domNode = editor.getDomNode()
+                        const pos = editor.getScrolledVisiblePosition(
+                          sel.getStartPosition(),
+                        )
+                        const domRect = domNode?.getBoundingClientRect()
+                        if (domRect && pos) {
+                          handleCaptureSelection('code', {
+                            quote,
+                            start,
+                            end,
+                            rect: {
+                              top: domRect.top + pos.top,
+                              left: domRect.left + Math.min(pos.left + 80, domRect.width - 120),
+                            },
+                          })
+                        }
+                      })
+                      syncCodeDecorations()
+                    }}
+                    options={{
+                      readOnly: true,
+                      minimap: { enabled: false },
+                      fontSize: 13.5,
+                      lineHeight: 22,
+                      scrollBeyondLastLine: false,
+                      wordWrap: 'on',
+                      automaticLayout: true,
+                      padding: { top: 10, bottom: 10 },
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Inline comments list */}
+              {currentFeedbackState.comments.length > 0 && (
+                <div className="exrev-cmt-panel">
+                  <div className="exrev-section-label">
+                    <MessageSquareText size={14} aria-hidden="true" />
+                    <span>
+                      Nhận xét theo đoạn ({currentFeedbackState.comments.length})
+                    </span>
+                  </div>
+                  <div className="exdoc-cmt-list">
+                    {currentFeedbackState.comments.map((cmt) => {
+                      const isActive = activeCommentId === cmt.id
+                      return (
+                        <div
+                          key={cmt.id}
+                          className={`exdoc-cmt-card${isActive ? ' exdoc-cmt-card--active' : ''}`}
+                          onClick={() => handleJumpToComment(cmt)}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault()
+                              handleJumpToComment(cmt)
+                            }
+                          }}
+                        >
+                          <div className="exdoc-cmt-card-top">
+                            <span className={`exdoc-cmt-badge exdoc-cmt-badge--${cmt.section}`}>
+                              {SECTION_LABELS[cmt.section]}
+                            </span>
+                            <button
+                              type="button"
+                              className="exdoc-cmt-delete-btn"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                handleDeleteComment(cmt.id)
+                              }}
+                              aria-label="Xóa nhận xét này"
+                              title="Xóa nhận xét"
+                            >
+                              <Trash2 size={13} aria-hidden="true" />
+                            </button>
+                          </div>
+                          <div className="exdoc-cmt-quote">“{truncateQuote(cmt.quote)}”</div>
+                          <div className="exdoc-cmt-body">{cmt.comment}</div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
 
               <div className="exrev-review-box">
                 <label
@@ -493,23 +854,21 @@ export function TeacherDocsPanel({
                   className="exrev-section-label"
                 >
                   <MessageSquareText size={14} aria-hidden="true" />
-                  <span>Nhận xét của Giáo viên</span>
+                  <span>Nhận xét chung của Giáo viên</span>
                 </label>
                 <textarea
                   id={`exrev-feedback-${selectedDoc.id}`}
                   className="exrev-textarea"
                   rows={3}
-                  value={currentFeedback}
+                  value={currentFeedbackState.general}
                   onChange={(e) => {
                     const value = e.target.value
-                    setFeedbackDrafts((prev) => ({
+                    updateCurrentDraft((prev) => ({
                       ...prev,
-                      [selectedDoc.id]: value,
+                      general: value,
                     }))
-                    if (reviewSuccess) setReviewSuccess(null)
-                    if (reviewError) setReviewError(null)
                   }}
-                  placeholder="Nhập nhận xét, góp ý độ phức tạp hoặc trường hợp biên cho học sinh..."
+                  placeholder="Nhập nhận xét tổng quát (không bắt buộc nếu đã gắn nhận xét theo đoạn)..."
                   disabled={reviewingStatus !== null}
                 />
 
@@ -559,6 +918,89 @@ export function TeacherDocsPanel({
                     </button>
                   </div>
                 </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Floating selection comment trigger / popover */}
+      {pendingSelection && popoverStyle && (
+        <div
+          className="exrev-float-popover"
+          style={popoverStyle}
+          role="dialog"
+          aria-label="Gắn nhận xét cho đoạn đã chọn"
+        >
+          {!composerOpen ? (
+            <div className="exrev-float-trigger-row">
+              <button
+                type="button"
+                className="exrev-float-btn"
+                onClick={() => setComposerOpen(true)}
+              >
+                <MessageSquarePlus size={14} aria-hidden="true" />
+                <span>Nhận xét</span>
+              </button>
+              <button
+                type="button"
+                className="exrev-float-close"
+                onClick={handleCancelSelection}
+                aria-label="Đóng"
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+          ) : (
+            <div className="exrev-composer">
+              <div className="exrev-composer-head">
+                <span className={`exdoc-cmt-badge exdoc-cmt-badge--${pendingSelection.section}`}>
+                  {SECTION_LABELS[pendingSelection.section]}
+                </span>
+                <button
+                  type="button"
+                  className="exrev-float-close"
+                  onClick={handleCancelSelection}
+                  aria-label="Hủy"
+                >
+                  <X size={13} aria-hidden="true" />
+                </button>
+              </div>
+              <div className="exrev-composer-quote">
+                “{truncateQuote(pendingSelection.quote, 90)}”
+              </div>
+              <textarea
+                className="exrev-composer-input"
+                rows={3}
+                autoFocus
+                value={composerText}
+                onChange={(e) => setComposerText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    handleCancelSelection()
+                  } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                    e.preventDefault()
+                    handleAddComment()
+                  }
+                }}
+                placeholder="Nhập nhận xét cho đoạn này…"
+              />
+              <div className="exrev-composer-actions">
+                <button
+                  type="button"
+                  className="button button--secondary button--compact"
+                  onClick={handleCancelSelection}
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  className="button button--primary button--compact"
+                  onClick={handleAddComment}
+                  disabled={!composerText.trim()}
+                >
+                  Thêm nhận xét
+                </button>
               </div>
             </div>
           )}

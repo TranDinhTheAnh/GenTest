@@ -29,6 +29,7 @@ import {
   TrendingUp,
 } from 'lucide-react'
 import { GlassOptic } from './GlassOptic'
+import { parseTeacherFeedback } from '../lib/exerciseDocCodec'
 import type {
   DailyActivityPoint,
   DocBreakdownSummary,
@@ -612,25 +613,33 @@ export function DocStatusCard({
 
       {docBreakdown.needsRevisionItems.length > 0 && (
         <div className="ov-revision-list">
-          {docBreakdown.needsRevisionItems.map((item) => (
-            <div key={item.id} className="ov-revision-alert" role="note">
-              <div className="ov-revision-alert-head">
-                <AlertTriangle size={14} aria-hidden="true" />
-                <strong>
-                  {item.exerciseCode} · {item.exerciseTitle}
-                </strong>
+          {docBreakdown.needsRevisionItems.map((item) => {
+            const parsed = parseTeacherFeedback(item.teacherFeedback)
+            const summary = parsed.general.trim()
+              ? parsed.general.trim()
+              : parsed.comments.length > 0
+                ? `Có ${parsed.comments.length} nhận xét theo đoạn cần xem lại.`
+                : ''
+            return (
+              <div key={item.id} className="ov-revision-alert" role="note">
+                <div className="ov-revision-alert-head">
+                  <AlertTriangle size={14} aria-hidden="true" />
+                  <strong>
+                    {item.exerciseCode} · {item.exerciseTitle}
+                  </strong>
+                </div>
+                {summary && <p>{summary}</p>}
+                <button
+                  type="button"
+                  className="button button--secondary"
+                  onClick={() => onOpenDocByCode(item.exerciseCode)}
+                >
+                  <span>Sửa ngay</span>
+                  <ArrowUpRight size={14} aria-hidden="true" />
+                </button>
               </div>
-              {item.teacherFeedback && <p>{item.teacherFeedback}</p>}
-              <button
-                type="button"
-                className="button button--secondary"
-                onClick={() => onOpenDocByCode(item.exerciseCode)}
-              >
-                <span>Sửa ngay</span>
-                <ArrowUpRight size={14} aria-hidden="true" />
-              </button>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
     </section>

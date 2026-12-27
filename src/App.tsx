@@ -320,6 +320,9 @@ function App() {
   const [theme, setTheme] = useState<Theme>(getInitialTheme)
   const [initialRoute] = useState(() => parseLocation())
   const [activePage, setActivePage] = useState<Page>(initialRoute.page)
+  const [visitedPages, setVisitedPages] = useState<Set<Page>>(
+    () => new Set<Page>([initialRoute.page]),
+  )
   const [exerciseCount, setExerciseCount] = useState<number | null>(null)
   const [exercisePreset, setExercisePreset] = useState<{
     topic?: string
@@ -342,11 +345,21 @@ function App() {
   const searchRef = useRef<HTMLInputElement>(null)
   const isReducedMotion = useReducedMotion()
 
+  const markPageVisited = (page: Page) => {
+    setVisitedPages((prev) => {
+      if (prev.has(page)) return prev
+      const next = new Set(prev)
+      next.add(page)
+      return next
+    })
+  }
+
   const handleNavigate = (
     page: Page,
     options?: { replace?: boolean; tab?: ExercisesTab | null; topic?: string | null },
   ) => {
     navigateTo(page, options)
+    markPageVisited(page)
     setActivePage(page)
     if (page === 'exercises') {
       setExercisePreset(
@@ -375,6 +388,7 @@ function App() {
         navigateTo('overview', { replace: true })
       }
       setActivePage(next.page)
+      markPageVisited(next.page)
       if (next.page === 'exercises') {
         setExercisePreset({
           tab: next.exercisesTab,
@@ -583,77 +597,109 @@ function App() {
         </header>
 
         <main className="main-scroll">
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.div
-              key={activePage}
+          {visitedPages.has('overview') && (
+            <div
               className="page-transition"
-              initial={isReducedMotion ? false : { opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: isReducedMotion ? 0 : -4 }}
-              transition={{
-                duration: isReducedMotion ? 0.1 : 0.24,
-                ease: 'easeOut',
-              }}
+              hidden={activePage !== 'overview'}
+              aria-hidden={activePage !== 'overview'}
             >
-          {activePage === 'exercises' ? (
-            <Suspense fallback={<div className="generator-loading-page">Đang mở bài tập…</div>}>
-              <ExercisesPage
-                user={currentUser}
+              <OverviewHub
                 theme={theme}
-                initialTopic={exercisePreset?.topic}
-                initialTab={exercisePreset?.tab}
-                onInitialPresetConsumed={() => setExercisePreset(null)}
-                onRouteParamsChange={({ tab, topic }) => {
-                  if (activePage === 'exercises') {
-                    navigateTo('exercises', { replace: true, tab, topic })
-                  }
+                today={today}
+                user={currentUser}
+                searchQuery={searchQuery}
+                onNavigate={(page) => {
+                  handleNavigate(page)
                 }}
                 onOpenAuthModal={() => setAuthModalOpen(true)}
+                onOpenExercisesWithFilter={(opts) => {
+                  handleNavigate('exercises', {
+                    topic: opts.topic,
+                    tab: opts.tab,
+                  })
+                }}
                 onExerciseCountChange={setExerciseCount}
               />
-            </Suspense>
-          ) : activePage === 'solver' ? (
-            <Suspense fallback={<div className="generator-loading-page">Đang mở trình giải bài…</div>}>
-              <SolverPage theme={theme} />
-            </Suspense>
-          ) : activePage === 'review' ? (
-            <Suspense fallback={<div className="generator-loading-page">Đang mở công cụ tìm lỗi…</div>}>
-              <DebuggerPage theme={theme} />
-            </Suspense>
-          ) : activePage === 'account' ? (
-            <Suspense fallback={<div className="generator-loading-page">Đang mở tài khoản…</div>}>
-              <AccountPage
-                user={currentUser}
-                theme={theme}
-                onUserChange={setCurrentUser}
-                onOpenAuthModal={() => setAuthModalOpen(true)}
-              />
-            </Suspense>
-          ) : activePage === 'visualizer' ? (
-            <Suspense fallback={<div className="generator-loading-page">Đang mở mô phỏng 3D…</div>}>
-              <VisualizerPage theme={theme} />
-            </Suspense>
-          ) : (
-            <OverviewHub
-              theme={theme}
-              today={today}
-              user={currentUser}
-              searchQuery={searchQuery}
-              onNavigate={(page) => {
-                handleNavigate(page)
-              }}
-              onOpenAuthModal={() => setAuthModalOpen(true)}
-              onOpenExercisesWithFilter={(opts) => {
-                handleNavigate('exercises', {
-                  topic: opts.topic,
-                  tab: opts.tab,
-                })
-              }}
-              onExerciseCountChange={setExerciseCount}
-            />
+            </div>
           )}
-            </motion.div>
-          </AnimatePresence>
+
+          {visitedPages.has('exercises') && (
+            <div
+              className="page-transition"
+              hidden={activePage !== 'exercises'}
+              aria-hidden={activePage !== 'exercises'}
+            >
+              <Suspense fallback={<div className="generator-loading-page">Đang mở bài tập…</div>}>
+                <ExercisesPage
+                  user={currentUser}
+                  theme={theme}
+                  initialTopic={exercisePreset?.topic}
+                  initialTab={exercisePreset?.tab}
+                  onInitialPresetConsumed={() => setExercisePreset(null)}
+                  onRouteParamsChange={({ tab, topic }) => {
+                    if (activePage === 'exercises') {
+                      navigateTo('exercises', { replace: true, tab, topic })
+                    }
+                  }}
+                  onOpenAuthModal={() => setAuthModalOpen(true)}
+                  onExerciseCountChange={setExerciseCount}
+                />
+              </Suspense>
+            </div>
+          )}
+
+          {visitedPages.has('solver') && (
+            <div
+              className="page-transition"
+              hidden={activePage !== 'solver'}
+              aria-hidden={activePage !== 'solver'}
+            >
+              <Suspense fallback={<div className="generator-loading-page">Đang mở trình giải bài…</div>}>
+                <SolverPage theme={theme} />
+              </Suspense>
+            </div>
+          )}
+
+          {visitedPages.has('review') && (
+            <div
+              className="page-transition"
+              hidden={activePage !== 'review'}
+              aria-hidden={activePage !== 'review'}
+            >
+              <Suspense fallback={<div className="generator-loading-page">Đang mở công cụ tìm lỗi…</div>}>
+                <DebuggerPage theme={theme} />
+              </Suspense>
+            </div>
+          )}
+
+          {visitedPages.has('visualizer') && (
+            <div
+              className="page-transition"
+              hidden={activePage !== 'visualizer'}
+              aria-hidden={activePage !== 'visualizer'}
+            >
+              <Suspense fallback={<div className="generator-loading-page">Đang mở mô phỏng 3D…</div>}>
+                <VisualizerPage theme={theme} />
+              </Suspense>
+            </div>
+          )}
+
+          {visitedPages.has('account') && (
+            <div
+              className="page-transition"
+              hidden={activePage !== 'account'}
+              aria-hidden={activePage !== 'account'}
+            >
+              <Suspense fallback={<div className="generator-loading-page">Đang mở tài khoản…</div>}>
+                <AccountPage
+                  user={currentUser}
+                  theme={theme}
+                  onUserChange={setCurrentUser}
+                  onOpenAuthModal={() => setAuthModalOpen(true)}
+                />
+              </Suspense>
+            </div>
+          )}
         </main>
       </div>
 

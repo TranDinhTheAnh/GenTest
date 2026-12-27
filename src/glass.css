@@ -5344,3 +5344,547 @@
 @media (prefers-reduced-motion: reduce) {
   .ov-lb-trophy, .ov-podium-crown, .ov-podium-slot--1 .ov-podium-avatar, .ov-podium-block::after, .ov-lb-spark { animation: none !important; }
 }
+
+/* ==========================================================================
+   Structured Exercise Docs & Teacher Inline Comments
+   ========================================================================== */
+
+.exdoc-modal--structured {
+  max-width: 920px;
+}
+
+.exdoc-lang-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--app-accent-border);
+  border-radius: 999px;
+  color: var(--app-link);
+  background: var(--app-accent-soft);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.exdoc-form-scroll {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px 22px;
+}
+
+.exdoc-form-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.exdoc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exdoc-field-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.exdoc-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-primary);
+  font-size: 0.9rem;
+  font-weight: var(--type-weight-semibold);
+}
+
+.exdoc-field-cmt-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: #92400e;
+  background: rgb(251 191 36 / 26%);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.app-shell[data-theme='dark'] .exdoc-field-cmt-count {
+  color: #fde68a;
+  background: rgb(245 158 11 / 24%);
+}
+
+.exdoc-mode-toggle {
+  padding: 3px 9px;
+  border: 1px solid var(--panel-border);
+  border-radius: 999px;
+  color: var(--app-link);
+  background: transparent;
+  font-size: 0.76rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.exdoc-mode-toggle:hover {
+  border-color: var(--app-accent-border);
+  background: var(--app-accent-soft);
+}
+
+.exdoc-plain-textarea,
+.exdoc-plain-input {
+  width: 100%;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  color: var(--text-primary);
+  background: rgb(255 255 255 / 4%);
+  font-family: inherit;
+  font-size: 0.94rem;
+  line-height: 1.62;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.app-shell[data-theme='light'] .exdoc-plain-textarea,
+.app-shell[data-theme='light'] .exdoc-plain-input {
+  border-color: rgb(15 35 72 / 14%);
+  background: rgb(255 255 255 / 88%);
+}
+
+.exdoc-plain-textarea {
+  min-height: 126px;
+  padding: 12px 14px;
+  resize: vertical;
+}
+
+.exdoc-plain-input {
+  padding: 10px 14px;
+  font-family: var(--font-mono);
+  font-size: 0.9rem;
+}
+
+.exdoc-plain-textarea:focus,
+.exdoc-plain-input:focus {
+  outline: none;
+  border-color: var(--app-accent-border);
+  box-shadow: 0 0 0 3px var(--app-accent-soft);
+}
+
+.exdoc-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.exdoc-preset-chip {
+  padding: 4px 10px;
+  border: 1px solid var(--panel-border);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  background: rgb(255 255 255 / 4%);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+
+.app-shell[data-theme='light'] .exdoc-preset-chip {
+  border-color: rgb(15 35 72 / 12%);
+  background: rgb(255 255 255 / 72%);
+}
+
+.exdoc-preset-chip:hover {
+  border-color: var(--app-accent-border);
+  color: var(--text-primary);
+}
+
+.exdoc-preset-chip--active {
+  border-color: var(--app-accent-border);
+  color: var(--app-link);
+  background: var(--app-accent-soft);
+  font-weight: 600;
+}
+
+.exdoc-code-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.exdoc-monaco-wrap {
+  overflow: hidden;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+}
+
+.app-shell[data-theme='light'] .exdoc-monaco-wrap {
+  border-color: rgb(15 35 72 / 14%);
+}
+
+.exdoc-annotated-box {
+  padding: 12px 14px;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  background: rgb(255 255 255 / 3%);
+}
+
+.app-shell[data-theme='light'] .exdoc-annotated-box {
+  border-color: rgb(15 35 72 / 14%);
+  background: rgb(255 255 255 / 88%);
+}
+
+.exdoc-annotated-box--inline {
+  padding: 10px 14px;
+}
+
+.exdoc-annot-text {
+  color: var(--text-primary);
+  font-size: 0.94rem;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.exdoc-annot-text--inline {
+  font-family: var(--font-mono);
+  font-size: 0.9rem;
+}
+
+.exdoc-annot-text--selectable {
+  cursor: text;
+  user-select: text;
+}
+
+.exdoc-annot-empty {
+  color: var(--text-muted);
+  font-size: 0.88rem;
+  font-style: italic;
+}
+
+.exdoc-mark {
+  padding: 1px 2px;
+  border-radius: 4px;
+  color: inherit;
+  background: rgb(250 204 21 / 32%);
+  border-bottom: 2px solid rgb(234 179 8 / 75%);
+  cursor: pointer;
+  transition: background-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.exdoc-mark:hover,
+.exdoc-mark--active {
+  background: rgb(250 204 21 / 56%);
+  box-shadow: 0 0 0 2px rgb(245 158 11 / 35%);
+}
+
+.app-shell[data-theme='dark'] .exdoc-mark {
+  background: rgb(250 204 21 / 24%);
+  border-bottom-color: rgb(250 204 21 / 72%);
+}
+
+.app-shell[data-theme='dark'] .exdoc-mark:hover,
+.app-shell[data-theme='dark'] .exdoc-mark--active {
+  background: rgb(250 204 21 / 42%);
+  box-shadow: 0 0 0 2px rgb(251 191 36 / 35%);
+}
+
+/* Monaco inline highlight decoration */
+.exdoc-monaco-mark {
+  background: rgb(250 204 21 / 28%);
+  border-bottom: 2px solid rgb(234 179 8 / 85%);
+  border-radius: 2px;
+}
+
+.exdoc-monaco-mark--active {
+  background: rgb(250 204 21 / 48%);
+  border-bottom-color: rgb(217 119 6 / 95%);
+}
+
+/* Feedback panel & inline comment cards */
+.exdoc-feedback-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 15px;
+  border: 1px solid rgb(245 158 11 / 34%);
+  border-radius: 14px;
+  background: rgb(245 158 11 / 8%);
+}
+
+.exdoc-feedback-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.exdoc-cmt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exdoc-cmt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 12px;
+  border: 1px solid rgb(234 179 8 / 38%);
+  border-radius: 10px;
+  background: rgb(250 204 21 / 6%);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.14s ease;
+}
+
+.app-shell[data-theme='light'] .exdoc-cmt-card {
+  border-color: rgb(202 138 4 / 32%);
+  background: rgb(254 249 195 / 45%);
+}
+
+.exdoc-cmt-card:hover {
+  border-color: rgb(234 179 8 / 65%);
+  background: rgb(250 204 21 / 12%);
+}
+
+.exdoc-cmt-card--active {
+  border-color: rgb(234 179 8 / 85%);
+  background: rgb(250 204 21 / 16%);
+}
+
+.exdoc-cmt-card--resolved {
+  opacity: 0.62;
+  border-color: var(--panel-border);
+  background: rgb(255 255 255 / 3%);
+}
+
+.exdoc-cmt-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.exdoc-cmt-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.exdoc-cmt-badge--idea {
+  color: #1d4ed8;
+  background: rgb(59 130 246 / 14%);
+}
+
+.exdoc-cmt-badge--timeComplexity {
+  color: #7c3aed;
+  background: rgb(139 92 246 / 14%);
+}
+
+.exdoc-cmt-badge--code {
+  color: #047857;
+  background: rgb(16 185 129 / 14%);
+}
+
+.app-shell[data-theme='dark'] .exdoc-cmt-badge--idea { color: #93c5fd; }
+.app-shell[data-theme='dark'] .exdoc-cmt-badge--timeComplexity { color: #c4b5fd; }
+.app-shell[data-theme='dark'] .exdoc-cmt-badge--code { color: #6ee7b7; }
+
+.exdoc-cmt-resolve-btn,
+.exdoc-cmt-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--panel-border);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  background: transparent;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.exdoc-cmt-resolve-btn:hover {
+  border-color: rgb(16 185 129 / 45%);
+  color: #10b981;
+}
+
+.exdoc-cmt-delete-btn:hover {
+  border-color: rgb(239 68 68 / 45%);
+  color: #ef4444;
+}
+
+.exdoc-cmt-quote {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  line-height: 1.4;
+}
+
+.exdoc-cmt-body {
+  color: var(--text-primary);
+  font-size: 0.86rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+/* Teacher panel structured sections & floating selection popover */
+.exrev-tip-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px dashed var(--app-accent-border);
+  border-radius: 10px;
+  color: var(--text-secondary);
+  background: var(--app-accent-soft);
+  font-size: 0.82rem;
+}
+
+.exrev-section-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 15px;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  background: rgb(255 255 255 / 3%);
+}
+
+.app-shell[data-theme='light'] .exrev-section-card {
+  border-color: rgb(15 35 72 / 12%);
+  background: rgb(255 255 255 / 80%);
+}
+
+.exrev-cmt-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exrev-float-popover {
+  position: fixed;
+  z-index: 1200;
+  transform: translate(-50%, -100%);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  background: var(--panel-bg-strong, #0f172a);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 28%);
+  backdrop-filter: blur(18px);
+}
+
+.app-shell[data-theme='light'] .exrev-float-popover {
+  border-color: rgb(15 35 72 / 16%);
+  background: rgb(255 255 255 / 96%);
+  box-shadow: 0 12px 32px rgb(15 35 72 / 16%);
+}
+
+.exrev-float-trigger-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+}
+
+.exrev-float-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border: 0;
+  border-radius: 8px;
+  color: #ffffff;
+  background: #2563eb;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.exrev-float-btn:hover {
+  background: #1d4ed8;
+}
+
+.exrev-float-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--text-muted);
+  background: transparent;
+  cursor: pointer;
+}
+
+.exrev-float-close:hover {
+  color: var(--text-primary);
+  background: rgb(148 163 184 / 16%);
+}
+
+.exrev-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 300px;
+  padding: 11px;
+}
+
+.exrev-composer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.exrev-composer-quote {
+  max-height: 44px;
+  overflow: hidden;
+  padding: 5px 8px;
+  border: 1px solid rgb(234 179 8 / 38%);
+  border-radius: 6px;
+  color: var(--text-muted);
+  background: rgb(250 204 21 / 10%);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  line-height: 1.35;
+}
+
+.exrev-composer-input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  color: var(--text-primary);
+  background: rgb(255 255 255 / 5%);
+  font-family: inherit;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.app-shell[data-theme='light'] .exrev-composer-input {
+  border-color: rgb(15 35 72 / 14%);
+  background: #f8fafc;
+}
+
+.exrev-composer-input:focus {
+  outline: none;
+  border-color: var(--app-accent-border);
+}
+
+.exrev-composer-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+

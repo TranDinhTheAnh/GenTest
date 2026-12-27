@@ -1,32 +1,43 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
-import remarkMath from 'remark-math'
-import rehypeKatex from 'rehype-katex'
-import 'katex/dist/katex.min.css'
 import {
-  Bold,
+  Check,
   CheckCircle2,
+  ClipboardPaste,
   Code2,
-  Columns2,
-  Eye,
-  Heading2,
+  Copy,
+  Lightbulb,
   Loader2,
   MessageSquareQuote,
-  PenLine,
+  RotateCcw,
   Save,
   Send,
-  Sigma,
-  SquareFunction,
+  Timer,
   X,
 } from 'lucide-react'
+import MonacoEditor from '../editor/MonacoEditor'
 import { GlassOptic } from './GlassOptic'
+import { DocAnnotatedText } from './DocAnnotatedText'
+import {
+  DEFAULT_CPP_TEMPLATE,
+  SECTION_LABELS,
+  TIME_COMPLEXITY_PRESETS,
+  emptyStructuredDoc,
+  offsetToMonacoRange,
+  parseExerciseDocContent,
+  parseTeacherFeedback,
+  resolveCommentRange,
+  serializeExerciseDocContent,
+  type DocInlineComment,
+  type DocSectionKey,
+  type StructuredExerciseDoc,
+} from '../lib/exerciseDocCodec'
 import {
   exerciseService,
   type ExerciseDoc,
@@ -42,92 +53,12 @@ export interface ExerciseDocModalProps {
   onSaved: (doc: ExerciseDoc) => void
 }
 
-type EditorMode = 'write' | 'split' | 'preview'
-
-const DEFAULT_TEMPLATE = `## Ý tưởng
-
-
-## Độ phức tạp
-- Thời gian: $O(?)$
-- Bộ nhớ: $O(?)$
-
-## Code
-\`\`\`cpp
-#include <bits/stdc++.h>
-using namespace std;
-
-int main() {
-  
-  return 0;
-}
-\`\`\``
-
 const STATUS_LABELS: Record<ExerciseDocStatus, string> = {
   draft: 'Nháp',
   submitted: 'Đã gửi',
   approved: 'Đã duyệt',
   needs_revision: 'Cần sửa',
 }
-
-interface ToolbarSnippet {
-  id: string
-  label: string
-  icon: typeof Heading2
-  before: string
-  after: string
-  placeholder: string
-}
-
-const TOOLBAR_SNIPPETS: ToolbarSnippet[] = [
-  {
-    id: 'heading',
-    label: 'Tiêu đề',
-    icon: Heading2,
-    before: '## ',
-    after: '',
-    placeholder: 'Tiêu đề mục',
-  },
-  {
-    id: 'bold',
-    label: 'In đậm',
-    icon: Bold,
-    before: '**',
-    after: '**',
-    placeholder: 'nội dung',
-  },
-  {
-    id: 'math-inline',
-    label: 'Công thức',
-    icon: Sigma,
-    before: '$',
-    after: '$',
-    placeholder: 'O(n \\log n)',
-  },
-  {
-    id: 'math-block',
-    label: 'Khối toán',
-    icon: SquareFunction,
-    before: '\n$$\n',
-    after: '\n$$\n',
-    placeholder: 'dp[i] = \\max(dp[i-1], a[i])',
-  },
-  {
-    id: 'code-cpp',
-    label: 'Code C++',
-    icon: Code2,
-    before: '\n```cpp\n',
-    after: '\n```\n',
-    placeholder: '// Viết code C++ tại đây',
-  },
-  {
-    id: 'code-python',
-    label: 'Code Python',
-    icon: Code2,
-    before: '\n```python\n',
-    after: '\n```\n',
-    placeholder: '# Viết code Python tại đây',
-  },
-]
 
 function formatSavedTime(iso: string): string {
   try {
@@ -143,6 +74,12 @@ function formatSavedTime(iso: string): string {
   }
 }
 
+function truncateQuote(quote: string, maxLen = 72): string {
+  const clean = quote.replace(/\s+/g, ' ').trim()
+  if (clean.length <= maxLen) return clean
+  return `${clean.slice(0, maxLen)}…`
+}
+
 export function ExerciseDocModal({
   open,
   theme,
@@ -151,14 +88,29 @@ export function ExerciseDocModal({
   onSaved,
 }: ExerciseDocModalProps) {
   const [doc, setDoc] = useState<ExerciseDoc | null>(null)
-  const [content, setContent] = useState(DEFAULT_TEMPLATE)
-  const [mode, setMode] = useState<EditorMode>('split')
+  const [fields, setFields] = useState<StructuredExerciseDoc>(emptyStructuredDoc)
+  const [feedbackGeneral, setFeedbackGeneral] = useState('')
+  const [comments, setComments] = useState<DocInlineComment[]>([])
+  const [activeCommentId, setActiveCommentId] = useState<string | null>(null)
+  const [showAnnotatedSections, setShowAnnotatedSections] = useState<
+    Record<'idea' | 'timeComplexity', boolean>
+  >({ idea: false, timeComplexity: false })
+
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
   const [savingStatus, setSavingStatus] = useState<'draft' | 'submitted' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [savedNotice, setSavedNotice] = useState<string | null>(null)
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const [copiedCode, setCopiedCode] = useState(false)
+
   const isReducedMotion = useReducedMotion()
+  const ideaSectionRef = useRef<HTMLDivElement>(null)
+  const timeSectionRef = useRef<HTMLDivElement>(null)
+  const codeSectionRef = useRef<HTMLDivElement>(null)
+  const monacoRef = useRef<{
+    editor: any
+    monaco: any
+    decorations: string[]
+  } | null>(null)
 
   const activeKey = open && exercise ? exercise.code : null
   const loading = activeKey !== null && loadedKey !== activeKey
@@ -177,17 +129,33 @@ export function ExerciseDocModal({
         setDoc(existing)
         setError(null)
         setSavedNotice(null)
+        setActiveCommentId(null)
         if (existing && existing.content.trim().length > 0) {
-          setContent(existing.content)
+          setFields(parseExerciseDocContent(existing.content))
         } else {
-          setContent(DEFAULT_TEMPLATE)
+          setFields(emptyStructuredDoc())
         }
+        const parsedFeedback = parseTeacherFeedback(existing?.teacherFeedback)
+        setFeedbackGeneral(parsedFeedback.general)
+        setComments(parsedFeedback.comments)
+        const hasIdeaCmt = parsedFeedback.comments.some((c) => c.section === 'idea' && !c.resolved)
+        const hasTimeCmt = parsedFeedback.comments.some(
+          (c) => c.section === 'timeComplexity' && !c.resolved,
+        )
+        setShowAnnotatedSections({
+          idea: hasIdeaCmt,
+          timeComplexity: hasTimeCmt,
+        })
       })
       .catch((err) => {
         if (cancelled) return
         setDoc(null)
-        setContent(DEFAULT_TEMPLATE)
+        setFields(emptyStructuredDoc())
+        setFeedbackGeneral('')
+        setComments([])
+        setActiveCommentId(null)
         setSavedNotice(null)
+        setShowAnnotatedSections({ idea: false, timeComplexity: false })
         setError(
           err instanceof Error && err.message.trim()
             ? err.message
@@ -203,11 +171,63 @@ export function ExerciseDocModal({
     }
   }, [open, exercise])
 
+  const unresolvedComments = useMemo(
+    () => comments.filter((c) => !c.resolved),
+    [comments],
+  )
+  const ideaComments = useMemo(
+    () => unresolvedComments.filter((c) => c.section === 'idea'),
+    [unresolvedComments],
+  )
+  const timeComments = useMemo(
+    () => unresolvedComments.filter((c) => c.section === 'timeComplexity'),
+    [unresolvedComments],
+  )
+  const codeComments = useMemo(
+    () => unresolvedComments.filter((c) => c.section === 'code'),
+    [unresolvedComments],
+  )
+
+  const syncCodeDecorations = useCallback(() => {
+    const ref = monacoRef.current
+    if (!ref) return
+    const { editor, monaco } = ref
+    const nextDecorations = codeComments
+      .map((cmt) => {
+        const range = resolveCommentRange(fields.code, cmt)
+        if (!range) return null
+        const mRange = offsetToMonacoRange(fields.code, range.start, range.end)
+        const isActive = activeCommentId === cmt.id
+        return {
+          range: new monaco.Range(
+            mRange.startLineNumber,
+            mRange.startColumn,
+            mRange.endLineNumber,
+            mRange.endColumn,
+          ),
+          options: {
+            inlineClassName: isActive
+              ? 'exdoc-monaco-mark exdoc-monaco-mark--active'
+              : 'exdoc-monaco-mark',
+            hoverMessage: { value: `**Nhận xét GV:** ${cmt.comment}` },
+          },
+        }
+      })
+      .filter(Boolean)
+
+    ref.decorations = editor.deltaDecorations(ref.decorations, nextDecorations)
+  }, [codeComments, fields.code, activeCommentId])
+
+  useEffect(() => {
+    syncCodeDecorations()
+  }, [syncCodeDecorations])
+
   const handleClose = useCallback(() => {
     if (isSaving) return
     setLoadedKey(null)
     setError(null)
     setSavedNotice(null)
+    setActiveCommentId(null)
     onClose()
   }, [isSaving, onClose])
 
@@ -218,8 +238,9 @@ export function ExerciseDocModal({
       setSavedNotice(null)
       setSavingStatus(status)
       try {
+        const serializedContent = serializeExerciseDocContent(fields)
         const saved = await exerciseService.saveMyDoc(exercise.code, {
-          content,
+          content: serializedContent,
           status,
         })
         setDoc(saved)
@@ -239,7 +260,7 @@ export function ExerciseDocModal({
         setSavingStatus(null)
       }
     },
-    [exercise, loading, isSaving, content, onSaved],
+    [exercise, loading, isSaving, fields, onSaved],
   )
 
   useEffect(() => {
@@ -258,30 +279,65 @@ export function ExerciseDocModal({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [open, handleClose, handleSave])
 
-  const handleInsertSnippet = (snippet: ToolbarSnippet) => {
-    const textarea = textareaRef.current
-    if (!textarea) {
-      setContent((prev) => `${prev}${snippet.before}${snippet.placeholder}${snippet.after}`)
-      return
+  const handlePasteCode = async () => {
+    try {
+      const clip = await navigator.clipboard.readText()
+      if (!clip) return
+      setFields((prev) => ({ ...prev, code: clip }))
+      if (savedNotice) setSavedNotice(null)
+    } catch {
+      setError('Không thể đọc clipboard. Hãy dán trực tiếp bằng Ctrl+V vào ô code.')
     }
-    const start = textarea.selectionStart ?? content.length
-    const end = textarea.selectionEnd ?? content.length
-    const selected = content.slice(start, end)
-    const middle = selected || snippet.placeholder
-    const inserted = `${snippet.before}${middle}${snippet.after}`
-    const next = `${content.slice(0, start)}${inserted}${content.slice(end)}`
-    setContent(next)
+  }
 
-    const selectStart = start + snippet.before.length
-    const selectEnd = selectStart + middle.length
-    requestAnimationFrame(() => {
-      textarea.focus()
-      textarea.setSelectionRange(selectStart, selectEnd)
-    })
+  const handleCopyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(fields.code)
+      setCopiedCode(true)
+      window.setTimeout(() => setCopiedCode(false), 1600)
+    } catch {
+      setError('Không thể sao chép code vào clipboard.')
+    }
+  }
+
+  const handleResetTemplate = () => {
+    setFields((prev) => ({ ...prev, code: DEFAULT_CPP_TEMPLATE }))
+    if (savedNotice) setSavedNotice(null)
+  }
+
+  const handleJumpToComment = (cmt: DocInlineComment) => {
+    setActiveCommentId(cmt.id)
+    if (cmt.section === 'idea') {
+      setShowAnnotatedSections((prev) => ({ ...prev, idea: true }))
+      ideaSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    } else if (cmt.section === 'timeComplexity') {
+      setShowAnnotatedSections((prev) => ({ ...prev, timeComplexity: true }))
+      timeSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    } else {
+      codeSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      const ref = monacoRef.current
+      if (ref) {
+        const range = resolveCommentRange(fields.code, cmt)
+        if (range) {
+          const mRange = offsetToMonacoRange(fields.code, range.start, range.end)
+          ref.editor.revealRangeInCenter(mRange)
+        }
+      }
+    }
+  }
+
+  const handleToggleResolve = (commentId: string) => {
+    setComments((prev) =>
+      prev.map((c) => (c.id === commentId ? { ...c, resolved: !c.resolved } : c)),
+    )
+    if (activeCommentId === commentId) {
+      setActiveCommentId(null)
+    }
   }
 
   const currentStatus: ExerciseDocStatus | null = doc?.status ?? null
-  const hasFeedback = Boolean(doc?.teacherFeedback && doc.teacherFeedback.trim().length > 0)
+  const hasFeedback =
+    feedbackGeneral.trim().length > 0 || comments.length > 0
 
   return (
     <AnimatePresence>
@@ -297,7 +353,7 @@ export function ExerciseDocModal({
           }}
         >
           <motion.div
-            className="exdoc-modal"
+            className="exdoc-modal exdoc-modal--structured"
             role="dialog"
             aria-modal="true"
             aria-labelledby="exdoc-title"
@@ -319,6 +375,7 @@ export function ExerciseDocModal({
                       {STATUS_LABELS[currentStatus]}
                     </span>
                   )}
+                  <span className="exdoc-lang-badge">C++</span>
                 </div>
                 <h2 id="exdoc-title" className="exdoc-title">
                   {exercise.title}
@@ -336,124 +393,277 @@ export function ExerciseDocModal({
               </button>
             </header>
 
-            {hasFeedback && doc && (
-              <div className="exdoc-feedback" role="note">
-                <MessageSquareQuote size={18} aria-hidden="true" className="exdoc-feedback-icon" />
-                <div className="exdoc-feedback-body">
-                  <div className="exdoc-feedback-title">
-                    Nhận xét của Giáo viên
-                    {doc.reviewedBy ? ` · ${doc.reviewedBy}` : ''}
-                    {doc.reviewedAt ? ` · ${formatSavedTime(doc.reviewedAt)}` : ''}
-                  </div>
-                  <p className="exdoc-feedback-text">{doc.teacherFeedback}</p>
-                </div>
-              </div>
-            )}
-
-            <div className="exdoc-toolbar">
-              <div
-                className="exdoc-snippets"
-                role="toolbar"
-                aria-label="Chèn nhanh định dạng Markdown"
-              >
-                {TOOLBAR_SNIPPETS.map((snippet) => {
-                  const Icon = snippet.icon
-                  return (
-                    <button
-                      key={snippet.id}
-                      type="button"
-                      className="exdoc-tool-btn"
-                      onClick={() => handleInsertSnippet(snippet)}
-                      disabled={loading || isSaving}
-                      title={snippet.label}
-                    >
-                      <Icon size={14} aria-hidden="true" />
-                      <span>{snippet.label}</span>
-                    </button>
-                  )
-                })}
-              </div>
-
-              <div
-                className="exdoc-modes"
-                role="tablist"
-                aria-label="Chế độ hiển thị"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === 'write'}
-                  className={`exdoc-mode-btn${mode === 'write' ? ' exdoc-mode-btn--active' : ''}`}
-                  onClick={() => setMode('write')}
-                >
-                  <PenLine size={14} aria-hidden="true" />
-                  <span>Soạn thảo</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === 'split'}
-                  className={`exdoc-mode-btn${mode === 'split' ? ' exdoc-mode-btn--active' : ''}`}
-                  onClick={() => setMode('split')}
-                >
-                  <Columns2 size={14} aria-hidden="true" />
-                  <span>Chia đôi</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === 'preview'}
-                  className={`exdoc-mode-btn${mode === 'preview' ? ' exdoc-mode-btn--active' : ''}`}
-                  onClick={() => setMode('preview')}
-                >
-                  <Eye size={14} aria-hidden="true" />
-                  <span>Xem trước</span>
-                </button>
-              </div>
-            </div>
-
             {loading ? (
               <div className="exdoc-loading">
                 <Loader2 size={20} className="exdoc-spinner" aria-hidden="true" />
                 <span>Đang tải lời giải…</span>
               </div>
             ) : (
-              <div className={`exdoc-body exdoc-body--${mode}`}>
-                {mode !== 'preview' && (
-                  <div className="exdoc-editor-pane">
-                    <textarea
-                      ref={textareaRef}
-                      className="exdoc-textarea"
-                      value={content}
-                      onChange={(event) => {
-                        setContent(event.target.value)
-                        if (savedNotice) setSavedNotice(null)
-                      }}
-                      placeholder="Viết ý tưởng, phân tích độ phức tạp (LaTeX $...$), và dán code lời giải tại đây…"
-                      spellCheck={false}
-                      aria-label="Nội dung lời giải Markdown"
-                    />
-                  </div>
+              <div className="exdoc-form-scroll">
+                {hasFeedback && doc && (
+                  <section className="exdoc-feedback-panel" aria-label="Nhận xét của giáo viên">
+                    <div className="exdoc-feedback-head">
+                      <MessageSquareQuote size={17} aria-hidden="true" className="exdoc-feedback-icon" />
+                      <div className="exdoc-feedback-title">
+                        Nhận xét của Giáo viên
+                        {doc.reviewedBy ? ` · ${doc.reviewedBy}` : ''}
+                        {doc.reviewedAt ? ` · ${formatSavedTime(doc.reviewedAt)}` : ''}
+                      </div>
+                    </div>
+
+                    {feedbackGeneral.trim().length > 0 && (
+                      <p className="exdoc-feedback-text">{feedbackGeneral}</p>
+                    )}
+
+                    {comments.length > 0 && (
+                      <div className="exdoc-cmt-list">
+                        {comments.map((cmt) => {
+                          const isActive = activeCommentId === cmt.id
+                          return (
+                            <div
+                              key={cmt.id}
+                              className={`exdoc-cmt-card${isActive ? ' exdoc-cmt-card--active' : ''}${cmt.resolved ? ' exdoc-cmt-card--resolved' : ''}`}
+                              onClick={() => {
+                                if (!cmt.resolved) handleJumpToComment(cmt)
+                              }}
+                              role="button"
+                              tabIndex={0}
+                              onKeyDown={(e) => {
+                                if ((e.key === 'Enter' || e.key === ' ') && !cmt.resolved) {
+                                  e.preventDefault()
+                                  handleJumpToComment(cmt)
+                                }
+                              }}
+                            >
+                              <div className="exdoc-cmt-card-top">
+                                <span className={`exdoc-cmt-badge exdoc-cmt-badge--${cmt.section}`}>
+                                  {SECTION_LABELS[cmt.section as DocSectionKey]}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="exdoc-cmt-resolve-btn"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    handleToggleResolve(cmt.id)
+                                  }}
+                                >
+                                  <Check size={12} aria-hidden="true" />
+                                  <span>{cmt.resolved ? 'Mở lại' : 'Đã hiểu'}</span>
+                                </button>
+                              </div>
+                              <div className="exdoc-cmt-quote">“{truncateQuote(cmt.quote)}”</div>
+                              <div className="exdoc-cmt-body">{cmt.comment}</div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </section>
                 )}
 
-                {mode !== 'write' && (
-                  <div className="exdoc-preview-pane">
-                    <div className="exdoc-preview">
-                      {content.trim().length > 0 ? (
-                        <ReactMarkdown
-                          remarkPlugins={[remarkGfm, remarkMath]}
-                          rehypePlugins={[rehypeKatex]}
+                <div className="exdoc-form-grid">
+                  {/* 1. Ý tưởng */}
+                  <section ref={ideaSectionRef} className="exdoc-field">
+                    <div className="exdoc-field-head">
+                      <label htmlFor="exdoc-idea-input" className="exdoc-field-label">
+                        <Lightbulb size={15} aria-hidden="true" />
+                        <span>Ý tưởng</span>
+                      </label>
+                      {ideaComments.length > 0 && (
+                        <button
+                          type="button"
+                          className="exdoc-mode-toggle"
+                          onClick={() =>
+                            setShowAnnotatedSections((prev) => ({
+                              ...prev,
+                              idea: !prev.idea,
+                            }))
+                          }
                         >
-                          {content}
-                        </ReactMarkdown>
-                      ) : (
-                        <p className="exdoc-preview-empty">
-                          Chưa có nội dung để xem trước.
-                        </p>
+                          {showAnnotatedSections.idea
+                            ? 'Chuyển sang chỉnh sửa'
+                            : `Xem ${ideaComments.length} đoạn góp ý`}
+                        </button>
                       )}
                     </div>
-                  </div>
-                )}
+
+                    {showAnnotatedSections.idea && ideaComments.length > 0 ? (
+                      <div className="exdoc-annotated-box">
+                        <DocAnnotatedText
+                          text={fields.idea}
+                          comments={ideaComments}
+                          activeCommentId={activeCommentId}
+                          onSelectComment={(id) => setActiveCommentId(id)}
+                          emptyText="Chưa nhập ý tưởng."
+                        />
+                      </div>
+                    ) : (
+                      <textarea
+                        id="exdoc-idea-input"
+                        className="exdoc-plain-textarea"
+                        rows={5}
+                        value={fields.idea}
+                        onChange={(event) => {
+                          setFields((prev) => ({ ...prev, idea: event.target.value }))
+                          if (savedNotice) setSavedNotice(null)
+                        }}
+                        placeholder="Trình bày hướng giải bài toán bằng lời văn bình thường (không cần Markdown)…"
+                      />
+                    )}
+                  </section>
+
+                  {/* 2. Độ phức tạp thời gian */}
+                  <section ref={timeSectionRef} className="exdoc-field">
+                    <div className="exdoc-field-head">
+                      <label htmlFor="exdoc-time-input" className="exdoc-field-label">
+                        <Timer size={15} aria-hidden="true" />
+                        <span>Độ phức tạp thời gian</span>
+                      </label>
+                      {timeComments.length > 0 && (
+                        <button
+                          type="button"
+                          className="exdoc-mode-toggle"
+                          onClick={() =>
+                            setShowAnnotatedSections((prev) => ({
+                              ...prev,
+                              timeComplexity: !prev.timeComplexity,
+                            }))
+                          }
+                        >
+                          {showAnnotatedSections.timeComplexity
+                            ? 'Chuyển sang chỉnh sửa'
+                            : `Xem ${timeComments.length} đoạn góp ý`}
+                        </button>
+                      )}
+                    </div>
+
+                    {showAnnotatedSections.timeComplexity && timeComments.length > 0 ? (
+                      <div className="exdoc-annotated-box exdoc-annotated-box--inline">
+                        <DocAnnotatedText
+                          text={fields.timeComplexity}
+                          comments={timeComments}
+                          activeCommentId={activeCommentId}
+                          onSelectComment={(id) => setActiveCommentId(id)}
+                          emptyText="Chưa ghi độ phức tạp thời gian."
+                          inline
+                        />
+                      </div>
+                    ) : (
+                      <>
+                        <input
+                          id="exdoc-time-input"
+                          type="text"
+                          className="exdoc-plain-input"
+                          value={fields.timeComplexity}
+                          onChange={(event) => {
+                            setFields((prev) => ({
+                              ...prev,
+                              timeComplexity: event.target.value,
+                            }))
+                            if (savedNotice) setSavedNotice(null)
+                          }}
+                          placeholder="Ví dụ: O(n log n)"
+                        />
+                        <div className="exdoc-presets" aria-label="Chọn nhanh độ phức tạp thời gian">
+                          {TIME_COMPLEXITY_PRESETS.map((preset) => {
+                            const active = fields.timeComplexity.trim() === preset
+                            return (
+                              <button
+                                key={preset}
+                                type="button"
+                                className={`exdoc-preset-chip${active ? ' exdoc-preset-chip--active' : ''}`}
+                                onClick={() => {
+                                  setFields((prev) => ({ ...prev, timeComplexity: preset }))
+                                  if (savedNotice) setSavedNotice(null)
+                                }}
+                              >
+                                {preset}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </>
+                    )}
+                  </section>
+
+                  {/* 3. Code C++ */}
+                  <section ref={codeSectionRef} className="exdoc-field">
+                    <div className="exdoc-field-head">
+                      <span className="exdoc-field-label">
+                        <Code2 size={15} aria-hidden="true" />
+                        <span>Code C++</span>
+                        {codeComments.length > 0 && (
+                          <span className="exdoc-field-cmt-count">
+                            {codeComments.length} góp ý
+                          </span>
+                        )}
+                      </span>
+                      <div className="exdoc-code-actions">
+                        <button
+                          type="button"
+                          className="exdoc-tool-btn"
+                          onClick={() => void handlePasteCode()}
+                          disabled={isSaving}
+                          title="Dán code từ clipboard"
+                        >
+                          <ClipboardPaste size={13} aria-hidden="true" />
+                          <span>Dán</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="exdoc-tool-btn"
+                          onClick={() => void handleCopyCode()}
+                          disabled={isSaving}
+                          title="Sao chép code"
+                        >
+                          {copiedCode ? (
+                            <Check size={13} aria-hidden="true" />
+                          ) : (
+                            <Copy size={13} aria-hidden="true" />
+                          )}
+                          <span>{copiedCode ? 'Đã chép' : 'Sao chép'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="exdoc-tool-btn"
+                          onClick={handleResetTemplate}
+                          disabled={isSaving}
+                          title="Đặt lại khung code C++ mẫu"
+                        >
+                          <RotateCcw size={13} aria-hidden="true" />
+                          <span>Đặt lại mẫu</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="exdoc-monaco-wrap">
+                      <MonacoEditor
+                        height="300px"
+                        language="cpp"
+                        theme={theme === 'light' ? 'test-generator-light' : 'test-generator'}
+                        value={fields.code}
+                        onChange={(value) => {
+                          setFields((prev) => ({ ...prev, code: value ?? '' }))
+                          if (savedNotice) setSavedNotice(null)
+                        }}
+                        onMount={(editor, monaco) => {
+                          monacoRef.current = { editor, monaco, decorations: [] }
+                          syncCodeDecorations()
+                        }}
+                        options={{
+                          minimap: { enabled: false },
+                          fontSize: 13.5,
+                          lineHeight: 22,
+                          tabSize: 4,
+                          scrollBeyondLastLine: false,
+                          wordWrap: 'on',
+                          automaticLayout: true,
+                          padding: { top: 10, bottom: 10 },
+                        }}
+                      />
+                    </div>
+                  </section>
+                </div>
               </div>
             )}
 
@@ -474,7 +684,7 @@ export function ExerciseDocModal({
                   </p>
                 ) : (
                   <p className="exdoc-hint">
-                    Hỗ trợ Markdown, LaTeX ($...$ / $$...$$) · Ctrl+S để lưu nháp
+                    Ghi văn bản thường, không cần Markdown · Ctrl+S để lưu nháp
                   </p>
                 )}
               </div>
