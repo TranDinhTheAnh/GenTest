@@ -1,8 +1,4 @@
-import type {
-  SolverHint,
-  SolverVideoScene,
-  SolverVideoVisualization,
-} from '../../../shared/src/solver.js'
+import type { SolverHint } from '../../../shared/src/solver.js'
 
 /**
  * Lớp phục hồi cho phản hồi của AI giải bài.
@@ -29,7 +25,6 @@ export type SolverResult = {
   code: CodeByLanguage
   bruteForceCode: CodeByLanguage
   examples: { input: string; expected: string }[]
-  videoScenes: SolverVideoScene[]
   /** true nếu kết quả được dựng từ văn bản thô vì AI không trả đúng JSON */
   degraded?: boolean
   rawText?: string
@@ -229,71 +224,6 @@ function normalizeCode(v: unknown): CodeByLanguage {
   }
 }
 
-export function normalizeVideoScenes(value: unknown): SolverVideoScene[] {
-  if (!Array.isArray(value)) return []
-
-  const isVisualizationKind = (
-    value: unknown,
-  ): value is SolverVideoVisualization['kind'] =>
-    value === 'sequence' ||
-    value === 'steps' ||
-    value === 'formula' ||
-    value === 'text'
-  return value.slice(0, 7).flatMap((entry) => {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return []
-    const scene = entry as Record<string, unknown>
-    const rawVisual =
-      scene.visualization && typeof scene.visualization === 'object'
-        ? (scene.visualization as Record<string, unknown>)
-        : {}
-    const title = asString(scene.title).trim()
-    const narration = asString(scene.narration).trim()
-    const label = asString(rawVisual.label).trim()
-    if (!title || !narration || !label) return []
-
-    const items = asStringArray(rawVisual.items).slice(0, 10)
-    const kind = isVisualizationKind(rawVisual.kind) ? rawVisual.kind : 'text'
-    const formula = asString(rawVisual.formula).trim()
-    const effectiveKind =
-      (kind === 'sequence' || kind === 'steps') && items.length === 0
-        ? 'text'
-        : kind === 'formula' && !formula
-          ? 'text'
-          : kind
-    const validIndex = (index: unknown): index is number =>
-      typeof index === 'number' &&
-      Number.isInteger(index) &&
-      index >= 0 &&
-      index < items.length
-    const highlights = Array.isArray(rawVisual.highlights)
-      ? rawVisual.highlights.filter(validIndex).slice(0, 10)
-      : []
-    const pointers = Array.isArray(rawVisual.pointers)
-      ? rawVisual.pointers.flatMap((pointer) => {
-          if (!pointer || typeof pointer !== 'object' || Array.isArray(pointer)) return []
-          const record = pointer as Record<string, unknown>
-          const pointerLabel = asString(record.label).trim()
-          return pointerLabel && validIndex(record.index)
-            ? [{ label: pointerLabel.slice(0, 20), index: record.index }]
-            : []
-        }).slice(0, 4)
-      : []
-
-    return [{
-      title,
-      narration,
-      visualization: {
-        kind: effectiveKind,
-        label,
-        items,
-        highlights,
-        pointers,
-        formula,
-      },
-    }]
-  })
-}
-
 const DEFAULT_COACH_INTRO =
   'Mình đã đọc xong đề rồi. Bài này rất đáng để bạn tự nghĩ từng bước — mình sẽ đưa lần lượt từng gợi ý nhỏ, mở hết là mình gửi trọn bài giải đầy đủ cho bạn đối chiếu nhé.'
 
@@ -394,7 +324,6 @@ function normalizeResult(o: Record<string, unknown>): SolverResult {
       const r = e as Record<string, unknown>
       return [{ input: asString(r.input), expected: asString(pick(r, 'expected', 'output')) }]
     }),
-    videoScenes: normalizeVideoScenes(o.videoScenes),
   }
 }
 
@@ -500,7 +429,6 @@ function degradedResult(rawText: string): SolverPayload {
       code: { cpp17: '', python: '', pascal: '' },
       bruteForceCode: { cpp17: '', python: '', pascal: '' },
       examples: [],
-      videoScenes: [],
       degraded: true,
       rawText: normalizeSolverMath(rawText),
     },

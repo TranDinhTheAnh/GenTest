@@ -29,17 +29,26 @@ export function AuthModal({
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const isReducedMotion = useReducedMotion()
+  const [prevOpen, setPrevOpen] = useState(open)
+  const [prevInitialMode, setPrevInitialMode] = useState(initialMode)
+
+  if (open !== prevOpen || initialMode !== prevInitialMode) {
+    setPrevOpen(open)
+    setPrevInitialMode(initialMode)
+    if (open) {
+      setMode(initialMode)
+      setError(null)
+    }
+  }
 
   useEffect(() => {
     if (!open) return
-    setMode(initialMode)
-    setError(null)
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, initialMode, onClose])
+  }, [open, onClose])
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()

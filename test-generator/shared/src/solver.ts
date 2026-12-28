@@ -2,29 +2,6 @@ export type SolverLanguage = 'cpp17' | 'python' | 'pascal'
 export type SolverConfidence = 'high' | 'medium' | 'low'
 export type SolverExampleStatus = 'passed' | 'failed' | 'unverified'
 
-export type SolverVideoVisualization = {
-  kind: 'sequence' | 'steps' | 'formula' | 'text'
-  label: string
-  items: string[]
-  highlights: number[]
-  pointers: { label: string; index: number }[]
-  formula: string
-}
-
-export type SolverVideoScene = {
-  title: string
-  narration: string
-  visualization: SolverVideoVisualization
-}
-
-export type SolverVideoInput = {
-  statement: string
-  /** Trang HTML lời giải (nguồn duy nhất của ý tưởng và chứng minh). */
-  html: string
-  code: string
-  examples: { input: string; expected: string }[]
-}
-
 export type SolverExplainerInput = {
   problemStatement: string
   idea: string
@@ -82,7 +59,6 @@ export type SolverResult = {
   code: Record<SolverLanguage, string>
   bruteForceCode: Record<SolverLanguage, string>
   examples: SolverExampleCheck[]
-  videoScenes: SolverVideoScene[]
   confidence: SolverConfidence
   confidenceReasons: string[]
   bruteForceStatus: 'passed' | 'not-run'

@@ -1,7 +1,6 @@
 ﻿import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
-  Bell,
   BookOpen,
   Code2,
   Box,
@@ -16,13 +15,14 @@ import {
   PanelLeftOpen,
   Search,
   UserRound,
-  X,
   type LucideIcon,
 } from 'lucide-react'
 import OverviewHub from './OverviewHub'
 import { GlassOptic } from './components/GlassOptic'
 import { DuskRelay } from './components/DuskRelay'
 import { AuthModal } from './components/AuthModal'
+import { ErrorBoundary } from './components/ErrorBoundary'
+import { NotificationCenter } from './components/NotificationCenter'
 import {
   navigateTo,
   parseLocation,
@@ -346,7 +346,6 @@ function App() {
   const [openPanel, setOpenPanel] = useState<'notifications' | 'account' | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const searchRef = useRef<HTMLInputElement>(null)
-  const isReducedMotion = useReducedMotion()
 
   const markPageVisited = (page: Page) => {
     setVisitedPages((prev) => {
@@ -517,7 +516,6 @@ function App() {
   }, [mobileMenuOpen])
 
   const today = dateFormat.format(now)
-  const motionDuration = isReducedMotion ? 0.12 : 0.18
 
   return (
     <div className="app-shell" data-theme={theme}>
@@ -597,50 +595,16 @@ function App() {
               onChange={(night) => setTheme(night ? 'dark' : 'light')}
             />
 
-            <div className="popover-anchor">
-              <button
-                type="button"
-                className="icon-button notification-button"
-                aria-label="Thông báo"
-                aria-expanded={openPanel === 'notifications'}
-                aria-controls="notification-popover"
-                onClick={() =>
-                  setOpenPanel((current) =>
-                    current === 'notifications' ? null : 'notifications',
-                  )
-                }
-              >
-                <Bell size={18} aria-hidden="true" />
-              </button>
-              <AnimatePresence>
-                {openPanel === 'notifications' && (
-                  <motion.section
-                    id="notification-popover"
-                    className="popover notification-popover"
-                    aria-label="Thông báo"
-                    initial={{ opacity: 0, y: isReducedMotion ? 0 : -5 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: isReducedMotion ? 0 : -5 }}
-                    transition={{ duration: motionDuration }}
-                  >
-                    <div className="popover-heading">
-                      <div>
-                        <h2>Thông báo</h2>
-                        <span>Chưa có thông báo</span>
-                      </div>
-                      <button
-                        type="button"
-                        className="popover-close"
-                        aria-label="Đóng thông báo"
-                        onClick={() => setOpenPanel(null)}
-                      >
-                        <X size={16} aria-hidden="true" />
-                      </button>
-                    </div>
-                  </motion.section>
-                )}
-              </AnimatePresence>
-            </div>
+            <NotificationCenter
+              open={openPanel === 'notifications'}
+              onToggle={() =>
+                setOpenPanel((current) =>
+                  current === 'notifications' ? null : 'notifications',
+                )
+              }
+              onClose={() => setOpenPanel(null)}
+              onNavigate={(page) => handleNavigate(page)}
+            />
 
           </div>
         </header>
@@ -724,22 +688,27 @@ function App() {
               hidden={activePage !== 'exercises'}
               aria-hidden={activePage !== 'exercises'}
             >
-              <Suspense fallback={<div className="generator-loading-page">Đang mở bài tập…</div>}>
-                <ExercisesPage
-                  user={currentUser}
-                  theme={theme}
-                  initialTopic={exercisePreset?.topic}
-                  initialTab={exercisePreset?.tab}
-                  onInitialPresetConsumed={() => setExercisePreset(null)}
-                  onRouteParamsChange={({ tab, topic }) => {
-                    if (activePage === 'exercises') {
-                      navigateTo('exercises', { replace: true, tab, topic })
-                    }
-                  }}
-                  onOpenAuthModal={() => setAuthModalOpen(true)}
-                  onExerciseCountChange={setExerciseCount}
-                />
-              </Suspense>
+              <ErrorBoundary
+                sectionName="Bài tập"
+                onResetHome={() => handleNavigate('overview')}
+              >
+                <Suspense fallback={<div className="generator-loading-page">Đang mở bài tập…</div>}>
+                  <ExercisesPage
+                    user={currentUser}
+                    theme={theme}
+                    initialTopic={exercisePreset?.topic}
+                    initialTab={exercisePreset?.tab}
+                    onInitialPresetConsumed={() => setExercisePreset(null)}
+                    onRouteParamsChange={({ tab, topic }) => {
+                      if (activePage === 'exercises') {
+                        navigateTo('exercises', { replace: true, tab, topic })
+                      }
+                    }}
+                    onOpenAuthModal={() => setAuthModalOpen(true)}
+                    onExerciseCountChange={setExerciseCount}
+                  />
+                </Suspense>
+              </ErrorBoundary>
             </div>
           )}
 
@@ -749,9 +718,14 @@ function App() {
               hidden={activePage !== 'solver'}
               aria-hidden={activePage !== 'solver'}
             >
-              <Suspense fallback={<div className="generator-loading-page">Đang mở trình giải bài…</div>}>
-                <SolverPage theme={theme} />
-              </Suspense>
+              <ErrorBoundary
+                sectionName="Giải bài"
+                onResetHome={() => handleNavigate('overview')}
+              >
+                <Suspense fallback={<div className="generator-loading-page">Đang mở trình giải bài…</div>}>
+                  <SolverPage theme={theme} />
+                </Suspense>
+              </ErrorBoundary>
             </div>
           )}
 
@@ -761,9 +735,14 @@ function App() {
               hidden={activePage !== 'review'}
               aria-hidden={activePage !== 'review'}
             >
-              <Suspense fallback={<div className="generator-loading-page">Đang mở công cụ tìm lỗi…</div>}>
-                <DebuggerPage theme={theme} />
-              </Suspense>
+              <ErrorBoundary
+                sectionName="Tìm lỗi"
+                onResetHome={() => handleNavigate('overview')}
+              >
+                <Suspense fallback={<div className="generator-loading-page">Đang mở công cụ tìm lỗi…</div>}>
+                  <DebuggerPage theme={theme} />
+                </Suspense>
+              </ErrorBoundary>
             </div>
           )}
 
@@ -773,9 +752,14 @@ function App() {
               hidden={activePage !== 'visualizer'}
               aria-hidden={activePage !== 'visualizer'}
             >
-              <Suspense fallback={<div className="generator-loading-page">Đang mở mô phỏng 3D…</div>}>
-                <VisualizerPage theme={theme} />
-              </Suspense>
+              <ErrorBoundary
+                sectionName="Mô phỏng 3D"
+                onResetHome={() => handleNavigate('overview')}
+              >
+                <Suspense fallback={<div className="generator-loading-page">Đang mở mô phỏng 3D…</div>}>
+                  <VisualizerPage theme={theme} isActive={activePage === 'visualizer'} />
+                </Suspense>
+              </ErrorBoundary>
             </div>
           )}
 
@@ -785,14 +769,19 @@ function App() {
               hidden={activePage !== 'account'}
               aria-hidden={activePage !== 'account'}
             >
-              <Suspense fallback={<div className="generator-loading-page">Đang mở tài khoản…</div>}>
-                <AccountPage
-                  user={currentUser}
-                  theme={theme}
-                  onUserChange={setCurrentUser}
-                  onOpenAuthModal={() => setAuthModalOpen(true)}
-                />
-              </Suspense>
+              <ErrorBoundary
+                sectionName="Tài khoản"
+                onResetHome={() => handleNavigate('overview')}
+              >
+                <Suspense fallback={<div className="generator-loading-page">Đang mở tài khoản…</div>}>
+                  <AccountPage
+                    user={currentUser}
+                    theme={theme}
+                    onUserChange={setCurrentUser}
+                    onOpenAuthModal={() => setAuthModalOpen(true)}
+                  />
+                </Suspense>
+              </ErrorBoundary>
             </div>
           )}
         </main>

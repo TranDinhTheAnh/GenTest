@@ -79,7 +79,7 @@ const monacoOptions = {
   folding: false,
 }
 
-export default function VisualizerPage({ theme }: { theme: 'dark' | 'light' }) {
+export default function VisualizerPage({ theme, isActive = true }: { theme: 'dark' | 'light'; isActive?: boolean }) {
   const [mode, setMode] = useState<Mode>('sample')
   const [algoId, setAlgoId] = useState(algorithms[0].id)
   const algorithm = algorithms.find((a) => a.id === algoId) ?? algorithms[0]
@@ -132,7 +132,7 @@ export default function VisualizerPage({ theme }: { theme: 'dark' | 'light' }) {
 
   const pendingQuestion = predictMode && step?.question && answers[safeIndex] === undefined ? step.question : undefined
   const answeredChoice = step?.question ? answers[safeIndex] : undefined
-  const running = playing && !atEnd && !pendingQuestion
+  const running = isActive && playing && !atEnd && !pendingQuestion
 
   const predictStats = useMemo(() => {
     let total = 0
@@ -220,6 +220,7 @@ export default function VisualizerPage({ theme }: { theme: 'dark' | 'light' }) {
   }
 
   useEffect(() => {
+    if (!isActive) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         if (openPopover) {
@@ -272,7 +273,7 @@ export default function VisualizerPage({ theme }: { theme: 'dark' | 'light' }) {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [hasSteps, atEnd, safeIndex, steps.length, pendingQuestion, presentationMode, openPopover, resetPlayback])
+  }, [isActive, hasSteps, atEnd, safeIndex, steps.length, pendingQuestion, presentationMode, openPopover, resetPlayback])
 
   const errorLine = custom && trace?.error ? trace.error.line : undefined
   const actionMeta = ACTION_META[step?.action ?? 'assign']
@@ -809,6 +810,7 @@ export default function VisualizerPage({ theme }: { theme: 'dark' | 'light' }) {
                   theme={theme}
                   cameraPreset={cameraPreset}
                   cameraResetTick={cameraResetTick}
+                  isActive={isActive}
                 />
               </Suspense>
             ) : (

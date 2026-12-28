@@ -78,9 +78,6 @@ test('learning profile: auto-records for student, skips noise/teacher/impersonat
     async solveProblem() {
       throw new Error('not used')
     },
-    async generateVideoScenes() {
-      throw new Error('not used')
-    },
     async generateExplainerHtml() {
       throw new Error('not used')
     },

@@ -1,38 +1,57 @@
-# React + TypeScript + Vite
+# CodeBase
 
-## Run with the backend
+Web workspace for competitive programming and problem authoring: managing exercises, solving problems with AI explanations (chat, HTML explainer preview, PDF preview, and attachment upload), debugging code, and exploring 3D algorithm visualizations. Primary UI language is Vietnamese (`vi-VN`), built on the **Nordic Slate & Cobalt Workbench** design system (`light` theme default, `dark` theme supported).
 
-For local development, start the API in `test-generator/backend/` (`npm install`, configure `.env`, run `npm run db:migrate`, then `npm run dev`) and start this frontend with `npm run dev` from the repository root. Vite proxies `/api` requests to `http://127.0.0.1:3000`.
+## Repository Layout
 
-For a deployed frontend, set `VITE_API_BASE_URL` to the backend origin when building. The backend currently has no user authentication and should not be exposed publicly.
+- `src/` — React 19 + Vite 8 + TypeScript frontend (`codebase-web`), Monaco Editor, KaTeX, Recharts, and Three.js (`@react-three/fiber`, `@react-three/drei`).
+- `test-generator/backend/` — Node.js 22+ / Fastify 5 API backed by PostgreSQL (Neon) and configurable AI endpoints.
+- `test-generator/shared/` — Shared TypeScript types used by backend and frontend.
+- `PRODUCT.md` — Product purpose, scope, and constraints.
+- `DESIGN.md` — Nordic Slate & Cobalt design tokens and UI rules.
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+## Local Development
 
-Currently, two official plugins are available:
+### Frontend (repository root)
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+npm install
+npm run dev      # Start Vite dev server
+npm run lint     # Run Oxlint across the repository
+npm run build    # Type-check (tsc -b) and build production bundle
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+During local development, Vite proxies `/api` requests to `http://127.0.0.1:3001` by default (override with `VITE_API_PROXY_TARGET`).
+
+### Backend (`test-generator/backend/`)
+
+```bash
+cd test-generator/backend
+npm install
+# Create and configure .env (database URL, AI provider settings, etc.)
+npm run db:migrate
+npm run dev      # Watch mode via tsx
+npm test         # Run backend test suite sequentially (--test-concurrency=1)
+```
+
+For production builds of the backend:
+
+```bash
+npm run build
+npm start
+```
+
+## Deployment (Vercel)
+
+`vercel.json` configures the frontend as a single-page application (SPA) with API proxying:
+
+- `/api/:path*` and `/health` are rewritten to `https://gentest-backend.vercel.app` (with `x-vercel-enable-rewrite-caching: 0` on `/api/:path*`).
+- All other routes fall back to `/index.html`.
+
+When deploying the frontend against a different backend origin, set `VITE_API_BASE_URL` at build time.
+
+## Authentication & Security Notes
+
+- `test-generator/backend/src/routes/auth.ts` implements cookie-based sessions with register, login, logout, current session (`/api/auth/me`), profile updates, password changes, teacher impersonation (`/api/auth/impersonate`, `/api/auth/impersonate/stop`), role-based access control (`requireAuth` / `requireTeacher`), user/role management, and learning profiles.
+- Protected exercise routes in `test-generator/backend/src/routes/exercises.ts` enforce `requireAuth` and `requireTeacher`.
+- `/api/v1/projects` and `/api/v1/ai/*` are intentionally left without `requireAuth` at this time per owner decision. Review access controls before exposing those endpoints publicly.

@@ -8,6 +8,10 @@
     {
       "source": "/health",
       "destination": "https://gentest-backend.vercel.app/health"
+    },
+    {
+      "source": "/((?!api(?:/|$)|health$).*)",
+      "destination": "/index.html"
     }
   ],
   "headers": [

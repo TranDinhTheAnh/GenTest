@@ -19,12 +19,17 @@ export function StudentLearningProfileModal({
   const [error, setError] = useState<string | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
   const [resetting, setResetting] = useState(false)
+  const [prevUserId, setPrevUserId] = useState(student.userId)
 
-  useEffect(() => {
-    let active = true
+  if (student.userId !== prevUserId) {
+    setPrevUserId(student.userId)
     setLoading(true)
     setError(null)
     setConfirmReset(false)
+  }
+
+  useEffect(() => {
+    let active = true
     authService
       .getStudentLearningProfile(student.userId)
       .then((result) => {

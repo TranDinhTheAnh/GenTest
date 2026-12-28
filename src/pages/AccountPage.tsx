@@ -71,17 +71,29 @@ export default function AccountPage({
   >(null)
 
   const teacher = isTeacher(user)
-
-  useEffect(() => {
+  const userId = user?.id ?? null
+  const userKey = `${userId ?? ''}\0${user?.name ?? ''}\0${user?.organization ?? ''}`
+  const [prevUserKey, setPrevUserKey] = useState(userKey)
+  if (userKey !== prevUserKey) {
+    setPrevUserKey(userKey)
     setName(user?.name ?? '')
     setOrganization(user?.organization ?? '')
-  }, [user?.id, user?.name, user?.organization])
+  }
+
+  const learningProfileKey =
+    userId && !teacher && activeTab === 'profile' ? userId : null
+  const [prevLearningProfileKey, setPrevLearningProfileKey] = useState<string | null>(null)
+  if (learningProfileKey !== prevLearningProfileKey) {
+    setPrevLearningProfileKey(learningProfileKey)
+    if (learningProfileKey) {
+      setLoadingLearningProfile(true)
+      setLearningProfileError(null)
+    }
+  }
 
   useEffect(() => {
-    if (!user || teacher || activeTab !== 'profile') return
+    if (!learningProfileKey) return
     let active = true
-    setLoadingLearningProfile(true)
-    setLearningProfileError(null)
     authService
       .getMyLearningProfile()
       .then((profile) => {
@@ -102,13 +114,21 @@ export default function AccountPage({
     return () => {
       active = false
     }
-  }, [user?.id, teacher, activeTab])
+  }, [learningProfileKey])
+
+  const membersKey = userId && teacher && activeTab === 'members' ? userId : null
+  const [prevMembersKey, setPrevMembersKey] = useState<string | null>(null)
+  if (membersKey !== prevMembersKey) {
+    setPrevMembersKey(membersKey)
+    if (membersKey) {
+      setLoadingMembers(true)
+      setMembersError(null)
+    }
+  }
 
   useEffect(() => {
-    if (!user || !teacher || activeTab !== 'members') return
+    if (!membersKey) return
     let active = true
-    setLoadingMembers(true)
-    setMembersError(null)
     authService
       .listUsers()
       .then((list) => {
@@ -127,7 +147,7 @@ export default function AccountPage({
     return () => {
       active = false
     }
-  }, [user, teacher, activeTab])
+  }, [membersKey])
 
   if (!user) {
     return (

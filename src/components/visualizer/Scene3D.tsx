@@ -3123,6 +3123,7 @@ export type Scene3DProps = {
   theme: Theme
   cameraPreset: CameraPreset
   cameraResetTick: number
+  isActive?: boolean
 }
 
 type Section = { key: string; h: number; w: number }
@@ -3138,6 +3139,7 @@ export default function Scene3D({
   theme,
   cameraPreset,
   cameraResetTick,
+  isActive = true,
 }: Scene3DProps) {
   const pal = palette(theme)
   const reduced = useReducedMotion()
@@ -3268,6 +3270,7 @@ export default function Scene3D({
 
   return (
     <Canvas
+      frameloop={isActive ? 'always' : 'demand'}
       shadows
       camera={{ position: [layout.initDist * 0.12, layout.initDist * 0.22, layout.initDist * 0.98], fov: 44 }}
       dpr={[1, 2]}

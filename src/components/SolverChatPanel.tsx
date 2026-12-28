@@ -43,13 +43,18 @@ export function HtmlPreview({
   const [previewReady, setPreviewReady] = useState(false)
   const [previewError, setPreviewError] = useState('')
   const [fullscreenError, setFullscreenError] = useState('')
+  const [prevPreviewId, setPrevPreviewId] = useState(previewId)
 
-  useEffect(() => {
-    const controller = new AbortController()
+  if (previewId !== prevPreviewId) {
+    setPrevPreviewId(previewId)
     setLoading(true)
     setPreviewReady(false)
     setPreviewError('')
     setFullscreenError('')
+  }
+
+  useEffect(() => {
+    const controller = new AbortController()
     void api.checkChatHtmlPreview(previewId, controller.signal)
       .then((available) => {
         if (!available) {

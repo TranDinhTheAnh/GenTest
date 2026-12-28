@@ -1,5 +1,5 @@
 ---
-name: Test Generator
+name: CodeBase
 description: A precise, calm workspace for generating and verifying programming-contest tests.
 colors:
   canvas: "#0D1117"
@@ -110,15 +110,15 @@ components:
     height: "39px"
 ---
 
-# Design System: Test Generator
+# Design System: CodeBase
 
 ## Overview
 
 **Creative North Star: "Nordic Slate & Cobalt Workbench"**
 
-The interface pairs a layered dark slate workbench with crisp Cobalt Blue primary actions and links. Elevated slate surfaces replace stark white-on-black contrast slabs so long desktop coding and test-verification sessions stay calm and easy on the eyes. Emerald, amber, and coral remain reserved strictly for verification verdicts (AC / TLE / WA).
+The interface pairs a layered cool-slate workbench with crisp Cobalt Blue primary actions and links. Elevated slate surfaces replace stark high-contrast slabs so long desktop coding and test-verification sessions stay calm and easy on the eyes. Emerald, amber, and coral remain reserved strictly for verification verdicts (AC / TLE / WA).
 
-Typography and data presentation favor quick scanning over spectacle. The dark theme is the default, with a crisp cool-slate light theme for daytime reading. Surfaces are solid and tonal, with no gradients or decorative blur.
+Typography and data presentation favor quick scanning over spectacle. The **light** theme is the default (matching `index.html` and `src/App.tsx`), with a calm Nordic Slate **dark** theme also supported. Surfaces are solid and tonal, with no gradients or decorative blur.
 
 **Key Characteristics:**
 - Layered dark slate canvas (`#0D1117`), sidebar (`#131922`), and surfaces (`#18202B` / `#1A2332`) with clear border separation.
@@ -183,15 +183,15 @@ Use compact spacing within data groups and wider gaps between major regions. The
 
 ## Elevation & Depth
 
-Depth comes from charcoal tonal layering, the contrasting ivory project ledger, fine borders, and soft offset shadows. Avoid decorative glass, blur, and flat halos. The main workbench remains calm and easy to scan.
+Depth comes from Nordic Slate tonal layering, the elevated project ledger (`feature-surface` on dark, `#FFFFFF` bordered surface on light), fine borders, and soft offset shadows. Avoid decorative glass, blur, and flat halos. The main workbench remains calm and easy to scan.
 
 ### Shadow Vocabulary
 - **Frame shadow** (`14px 0 42px`): separates the persistent sidebar from the workspace.
 - **Metric lift** (`0 10px 28px`): subtle depth for standout summary values.
-- **Ledger lift** (`0 14px 32px`): anchors the ivory project table against the shell.
+- **Ledger lift** (`0 14px 32px`): anchors the elevated project ledger against the shell.
 
 ### Named Rules
-**The Solid Surface Rule.** Keep utility panels opaque and readable; use the ivory ledger as the singular surface contrast in the overview.
+**The Solid Surface Rule.** Keep utility panels opaque and readable; use the elevated project ledger (`feature-surface` on dark, `#FFFFFF` with `#D8E0EA` border on light) as the singular focal surface in the overview.
 
 ## Shapes
 
@@ -204,25 +204,25 @@ The form language uses softly rounded rectangles with a consistent stroke, not p
 - **Shape:** gently rounded corners (9px for secondary actions; 11px for icon controls).
 - **Secondary:** tonal fill with a fine border, readable foreground, and compact horizontal padding (11px); hover uses the link color.
 - **Icon controls:** 38px square, transparent at rest, with a visible surface on hover or focus.
-- **Focus:** use the visible sage outline and 3px offset; the dark theme uses a pale sage tint for contrast.
+- **Focus:** use the visible cobalt outline (`#60A5FA` on dark, `#1D4ED8` on light) and 3px offset.
 
 ### Cards / Containers
-- **Metric cards:** charcoal surface, fine border, compact 18px padding; the verified metric uses the ivory focal surface. Values use Plex Mono.
-- **Project ledger:** warm ivory surface with dark ink, broad corners (18px), and 20px top/side padding.
+- **Metric cards:** tonal slate surface (`#18202B` dark, `#FFFFFF` light), fine border, compact 15–18px padding; the verified metric uses the elevated focal surface with emerald status accents. Values use IBM Plex Mono.
+- **Project ledger:** elevated focal surface (`#1A2332` dark with `#F1F5F9` ink, `#FFFFFF` light with `#0F172A` ink), fine border framing, broad corners (18px), and 20px top/side padding.
 - **Analytics panels:** solid raised surfaces with a fine border and medium corners (16px); chart data also has a text/table alternative.
 - **Shadow strategy:** use the named roles in Elevation & Depth; do not nest containers without a clear hierarchy.
 
 ### Inputs / Fields
 - **Search:** 39px-tall solid tonal field with a fine border, medium corners (10px), and a quiet icon/shortcut.
-- **Focus:** sage border shift and a soft 3px focus ring; preserve the global keyboard outline on all other controls.
+- **Focus:** cobalt border shift and a soft 3px focus ring; preserve the global keyboard outline on all other controls.
 - **Placeholder:** keep fully legible against either theme and do not use it as the only accessible label.
 
 ### Chips
-- **Range selector:** a compact grouped control with an unobtrusive frame; the selected range uses sage text and a quiet sage surface.
+- **Range selector:** a compact grouped control with an unobtrusive frame; the selected range uses cobalt text (`#93C5FD` dark, `#1D4ED8` light) and a subtle cobalt tint (`rgb(37 99 235 / 16%)` dark, `rgb(29 78 216 / 10%)` light).
 - **Status:** pair semantic text with a distinct marker and color; do not rely on hue alone.
 
 ### Navigation
-- **Desktop:** persistent charcoal rail with grouped headings, quiet labels, and a light active pill; the rail can collapse.
+- **Desktop:** persistent slate rail (`#131922` dark, `#EBF0F5` light) with grouped headings, quiet labels, and a subtle cobalt active pill; the rail can collapse.
 - **Mobile:** open the same groups in a fixed drawer below 1024px, with a scrim and Escape/outside dismissal.
 - **Badges:** small, legible counts only for items needing attention.
 
@@ -236,7 +236,7 @@ The form language uses softly rounded rectangles with a consistent stroke, not p
 ### Do:
 - **Do** keep data values and project codes in IBM Plex Mono with tabular numerals.
 - **Do** maintain distinct contrast and semantic text in both dark and light themes.
-- **Do** use the ivory surface selectively to focus the project ledger and verified metric.
+- **Do** use the elevated focal surface (`feature-surface` on dark, `#FFFFFF` bordered surface on light) selectively to focus the project ledger and verified metric.
 - **Do** preserve clear focus states, reduced-motion support, and labeled icon-only controls.
 
 ### Don't:

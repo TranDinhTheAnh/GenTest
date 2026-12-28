@@ -6,7 +6,6 @@ import type {
   SolverExplainerInput,
   SolverInput,
   SolverLanguage,
-  SolverVideoInput,
 } from '../../../shared/src/solver.js'
 import { AIServiceError, type AIService, type DebuggerResult } from '../services/ai-service.js'
 import {
@@ -130,31 +129,6 @@ const solverSchema = {
   },
 } as const
 
-const solverVideoSchema = {
-  type: 'object',
-  required: ['statement', 'html', 'code', 'examples'],
-  additionalProperties: false,
-  properties: {
-    statement: { type: 'string', minLength: 1, maxLength: 12000 },
-    // Trang HTML lời giải (kể cả script/style) là nguồn của storyboard video.
-    html: { type: 'string', minLength: 1, maxLength: 200000 },
-    code: { type: 'string', maxLength: 30000 },
-    examples: {
-      type: 'array',
-      maxItems: 10,
-      items: {
-        type: 'object',
-        required: ['input', 'expected'],
-        additionalProperties: false,
-        properties: {
-          input: { type: 'string', maxLength: 4000 },
-          expected: { type: 'string', maxLength: 4000 },
-        },
-      },
-    },
-  },
-} as const
-
 const solverExplainerSchema = {
   type: 'object',
   required: ['problemStatement', 'idea', 'code', 'examples', 'constraints'],
@@ -189,15 +163,6 @@ const solverExplainerSchema = {
         },
       },
     },
-  },
-} as const
-
-const ttsSchema = {
-  type: 'object',
-  required: ['text'],
-  additionalProperties: false,
-  properties: {
-    text: { type: 'string', minLength: 1, maxLength: 4000, pattern: '\\S' },
   },
 } as const
 
@@ -482,80 +447,6 @@ async function parseSolverUpload(
   }
 }
 
-async function synthesizeVieNeuTTS(text: string): Promise<{ bytes: Uint8Array; type: string }> {
-  const apiKey = process.env.VIENEU_API_KEY?.trim()
-  if (!apiKey) {
-    throw new AIServiceError(
-      'Chưa cấu hình VIENEU_API_KEY trên backend.',
-      'TTS_NOT_CONFIGURED',
-      503,
-    )
-  }
-
-  const baseUrl = (process.env.VIENEU_TTS_BASE_URL?.trim() || 'https://api.vieneu.io/api/v1')
-    .replace(/\/+$/, '')
-  const voice = process.env.VIENEU_TTS_VOICE?.trim() || 'ngoc-lan'
-
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const response = await fetch(`${baseUrl}/audio/speech`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'tts-1',
-        voice,
-        input: text,
-        response_format: 'mp3',
-        aiRefine: false,
-        applyPronunciation: true,
-      }),
-    })
-
-    if (response.ok) {
-      const contentType = response.headers.get('content-type') || 'audio/mpeg'
-      if (!contentType.includes('audio/') && !contentType.includes('application/octet-stream')) {
-        const payload = await response.text()
-        throw new AIServiceError(
-          payload || 'VieNeu không trả về file audio.',
-          'TTS_AUDIO_FAILED',
-          502,
-        )
-      }
-      return {
-        bytes: new Uint8Array(await response.arrayBuffer()),
-        type: contentType,
-      }
-    }
-
-    if (response.status === 429 && attempt < 2) {
-      const retryAfter = Number(response.headers.get('Retry-After') || '2')
-      await new Promise((resolve) => setTimeout(resolve, Math.max(retryAfter, 1) * 1000))
-      continue
-    }
-
-    const payload = await response.json().catch(() => null) as
-      | { error?: { message?: string } | string; message?: string }
-      | null
-    const providerMessage =
-      typeof payload?.error === 'string'
-        ? payload.error
-        : payload?.error?.message || payload?.message
-    throw new AIServiceError(
-      providerMessage || 'VieNeu không thể tạo giọng đọc.',
-      'TTS_REQUEST_FAILED',
-      response.status === 401 || response.status === 403 ? 502 : response.status,
-    )
-  }
-
-  throw new AIServiceError(
-    'VieNeu đang bị giới hạn yêu cầu.',
-    'TTS_RATE_LIMITED',
-    429,
-  )
-}
-
 export async function registerAIRoutes(
   app: FastifyInstance,
   service: AIService,
@@ -604,27 +495,6 @@ export async function registerAIRoutes(
         )
       })
   }
-  app.post(
-    '/api/v1/tts/synthesize',
-    { schema: { body: ttsSchema } },
-    async (request, reply) => {
-      const { text } = request.body as { text: string }
-      const audio = await synthesizeVieNeuTTS(text)
-      reply.header('Cache-Control', 'private, max-age=3600')
-      return reply.type(audio.type).send(audio.bytes)
-    },
-  )
-
-  app.post<{ Body: SolverVideoInput }>(
-    '/api/v1/ai/solver/video-scenes',
-    { schema: { body: solverVideoSchema } },
-    async (request, reply) => {
-      const result = await withClientAbort(request, reply, (signal) =>
-        service.generateVideoScenes(request.body, signal),
-      )
-      return result.connected ? { data: result.value } : reply
-    },
-  )
 
   app.post<{ Body: SolverExplainerInput }>(
     '/api/v1/ai/solver/explainer',

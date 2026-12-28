@@ -108,7 +108,6 @@ end.`,
       status: 'passed',
     },
   ],
-  videoScenes: [],
   confidence: 'high',
   confidenceReasons: [
     'Lập luận quy hoạch động tuyến tính bao phủ mọi vị trí kết thúc.',

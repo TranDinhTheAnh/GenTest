@@ -27,3 +27,6 @@ test-generator/backend/dist
 *.sln
 *.sw?
 .neon
+.impeccable/live/
+test-generator/backend/scripts/_tmp/
+solver-pdf-sample.pdf

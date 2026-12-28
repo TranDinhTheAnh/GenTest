@@ -82,20 +82,6 @@ const solverModelResult = {
       pascal: 'begin\n  WriteLn(0);\nend. { brute force }',
     },
     examples: [{ input: '1 0\n1 1', expected: '0' }],
-    videoScenes: [
-      {
-        title: 'Xét các cạnh',
-        narration: 'Ta lần lượt xét cạnh đi ra từ mỗi đỉnh.',
-        visualization: {
-          kind: 'steps' as const,
-          label: 'Duyệt đồ thị',
-          items: ['Đỉnh nguồn', 'Cạnh kề', 'Khoảng cách'],
-          highlights: [0],
-          pointers: [],
-          formula: '',
-        },
-      },
-    ],
   },
 }
 
@@ -281,7 +267,6 @@ test('solver service uses its dedicated model and credentials and marks examples
     assert.equal(result.result.bruteForceStatus, 'not-run')
     assert.equal(result.result.examples[0].status, 'unverified')
     assert.match(result.result.examples[0].actual, /Chưa chạy/)
-    assert.equal(result.result.videoScenes[0].visualization.kind, 'steps')
   }
 
   const chat = await service.chat({
@@ -395,78 +380,6 @@ test('AI chat rejects HTML that does not begin with a doctype', async () => {
       error instanceof AIServiceError &&
       error.code === 'AI_INVALID_RESPONSE' &&
       error.statusCode === 502,
-  )
-})
-
-test('video storyboard generation uses the dedicated Opus model', async () => {
-  const requests: { body: Record<string, unknown>; authorization: string }[] = []
-  const service = createDeepSeekAIService({
-    solverApiKey: 'solver-secret',
-    solverModel: 'occ/claude-sonnet-5-5',
-    solverBaseUrl: 'https://solver.example/v1',
-    solverVideoApiKey: 'video-secret',
-    fetcher: async (_input, init) => {
-      requests.push({
-        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
-        authorization: new Headers(init?.headers).get('authorization') ?? '',
-      })
-      return new Response(
-        JSON.stringify({
-          choices: [{
-            message: {
-              content: JSON.stringify({
-                scenes: solverModelResult.result.videoScenes,
-              }),
-            },
-          }],
-        }),
-        { status: 200 },
-      )
-    },
-  })
-
-  const scenes = await service.generateVideoScenes({
-    statement: 'Cho dãy số trong ví dụ.',
-    html: '<!doctype html><html><head><style>p{color:red}</style></head><body><h2>Ý tưởng</h2><p>Duyệt lần lượt từng phần tử.</p><script>var x = 1;</script></body></html>',
-    code: 'for (int i = 0; i < n; ++i) {}',
-    examples: [{ input: '3\\n1 2 3', expected: '3' }],
-  })
-
-  assert.equal(requests[0].body.model, 'occ/claude-opus-5-5')
-  assert.equal(requests[0].authorization, 'Bearer video-secret')
-  assert.equal(
-    (requests[0].body.messages as { role: string }[])[0].role,
-    'system',
-  )
-  const videoPrompt = String(
-    (requests[0].body.messages as { content: unknown }[])[1].content,
-  )
-  assert.match(videoPrompt, /Duyệt lần lượt từng phần tử/)
-  assert.doesNotMatch(videoPrompt, /var x = 1|color:red|<p>/)
-  assert.equal(scenes.length, 1)
-  assert.equal(scenes[0].visualization.kind, 'steps')
-})
-
-test('video storyboard generation requires its dedicated API key', async () => {
-  const service = createDeepSeekAIService({
-    solverApiKey: 'solver-secret',
-    solverBaseUrl: 'https://solver.example/v1',
-    fetcher: async () => {
-      throw new Error('Video request should not reach the provider without its key.')
-    },
-  })
-
-  await assert.rejects(
-    service.generateVideoScenes({
-      statement: 'Đề bài',
-      html: '<!doctype html><html><head></head><body><p>Duyệt dãy.</p></body></html>',
-      code: 'for (int i = 0; i < n; ++i) {}',
-      examples: [],
-    }),
-    (error: unknown) =>
-      error instanceof AIServiceError &&
-      error.code === 'AI_NOT_CONFIGURED' &&
-      /SOLVER_VIDEO_API_KEY/.test(error.message),
   )
 })
 
@@ -639,9 +552,8 @@ test('solver recovery returns markdown degraded text after all repair calls fail
   const service = createDeepSeekAIService({
     solverApiKey: 'test-secret',
     solverBaseUrl: 'https://solver.example/v1',
-    fetcher: async (_input, init) => {
+    fetcher: async () => {
       calls += 1
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
       const content =
         calls < 4
           ? `rác ${calls}`
@@ -1127,7 +1039,6 @@ test('AI routes validate inputs and return the configured service result', async
   let uploadedAttachmentKind = ''
   let uploadedImageUrl = ''
   let uploadedStatement = 'not-uploaded'
-  let videoStatement = ''
   let explainerIdea = ''
   let receivedClarifications: { question: string; answer: string }[] = []
   const app = await createApp({
@@ -1144,10 +1055,6 @@ test('AI routes validate inputs and return the configured service result', async
           kind: 'clarification',
           questions: ['Hãy cung cấp giới hạn của n.'],
         }
-      },
-      async generateVideoScenes(input) {
-        videoStatement = input.statement
-        return solverModelResult.result.videoScenes
       },
       async generateExplainerHtml(input) {
         explainerIdea = input.idea
@@ -1194,20 +1101,6 @@ test('AI routes validate inputs and return the configured service result', async
     { question: 'Giới hạn của n?', answer: 'n không quá 10^5.' },
   ])
 
-  const videoScenes = await app.inject({
-    method: 'POST',
-    url: '/api/v1/ai/solver/video-scenes',
-    payload: {
-      statement: 'Đề bài',
-      html: '<!doctype html><html><head></head><body><p>Duyệt dãy.</p></body></html>',
-      code: 'for (int i = 0; i < n; ++i) {}',
-      examples: [{ input: '1', expected: '1' }],
-    },
-  })
-  assert.equal(videoScenes.statusCode, 200)
-  assert.equal(videoStatement, 'Đề bài')
-  assert.deepEqual(videoScenes.json().data, solverModelResult.result.videoScenes)
-
   const explainer = await app.inject({
     method: 'POST',
     url: '/api/v1/ai/solver/explainer',
@@ -1235,13 +1128,6 @@ test('AI routes validate inputs and return the configured service result', async
   })
   assert.equal(explainerPreview.statusCode, 200)
   assert.equal(explainerPreview.headers['content-security-policy'], "default-src 'none'; connect-src 'none'; navigate-to 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
-
-  const invalidVideoScenes = await app.inject({
-    method: 'POST',
-    url: '/api/v1/ai/solver/video-scenes',
-    payload: { statement: 'Đề bài', unexpected: true },
-  })
-  assert.equal(invalidVideoScenes.statusCode, 400)
 
   const invalidSolver = await app.inject({
     method: 'POST',
@@ -1554,9 +1440,6 @@ test('AI debugger attachment route parses multipart upload and forwards attachme
     aiService: {
       async solveProblem() {
         return { kind: 'clarification', questions: [] }
-      },
-      async generateVideoScenes() {
-        return []
       },
       async generateExplainerHtml() {
         return { html: '<!doctype html><html><head></head><body></body></html>' }

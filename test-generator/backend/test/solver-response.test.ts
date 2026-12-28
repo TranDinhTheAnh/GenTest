@@ -21,23 +21,6 @@ const good = {
     code: { cpp17: 'int main(){}', python: 'print(0)', pascal: 'begin end.' },
     bruteForceCode: { cpp17: '', python: '', pascal: '' },
     examples: [{ input: '1', expected: '0' }],
-    videoScenes: [
-      {
-        title: 'Mở rộng đối xứng',
-        narration: 'Hai ký tự quanh tâm giống nhau.',
-        visualization: {
-          kind: 'sequence',
-          label: 'Chuỗi mẫu',
-          items: ['A', 'B', 'A'],
-          highlights: [0, 2, 8, -1],
-          pointers: [
-            { label: 'i', index: 0 },
-            { label: 'j', index: 8 },
-          ],
-          formula: '',
-        },
-      },
-    ],
   },
 }
 
@@ -160,17 +143,6 @@ test('normalize: tự tạo fallback hints khi JSON thiếu hints', () => {
     assert.ok(parsed.result.coachIntro.length > 0)
     assert.ok(parsed.result.hints.length >= 3)
     assert.equal(parsed.result.hints[0].step, 1)
-  }
-})
-
-test('normalize: storyboard chỉ giữ chỉ số và con trỏ hợp lệ', () => {
-  const parsed = parseSolverContent(JSON.stringify(good))
-  assert.equal(parsed.kind, 'result')
-  if (parsed.kind === 'result') {
-    assert.deepEqual(parsed.result.videoScenes[0].visualization.highlights, [0, 2])
-    assert.deepEqual(parsed.result.videoScenes[0].visualization.pointers, [
-      { label: 'i', index: 0 },
-    ])
   }
 })
 

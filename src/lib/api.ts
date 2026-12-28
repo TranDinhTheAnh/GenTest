@@ -14,8 +14,6 @@ import type {
   SolverExplainerInput,
   SolverLanguage,
   SolverResponse,
-  SolverVideoInput,
-  SolverVideoScene,
 } from '../../test-generator/shared/src/solver'
 
 export type {
@@ -34,7 +32,6 @@ export type {
   SolverLanguage,
   SolverResult,
   SolverResponse,
-  SolverVideoScene,
 } from '../../test-generator/shared/src/solver'
 
 export type DebuggerConfidence = 'high' | 'medium' | 'low'
@@ -111,34 +108,83 @@ function apiUrl(path: string): string {
   return API_BASE_URL ? `${API_BASE_URL}${path}` : path
 }
 
+const AI_REQUEST_TIMEOUT_MS = 90_000
+
 async function postAI<T>(
   path: string,
   body: unknown,
   signal?: AbortSignal,
+  timeoutMs = AI_REQUEST_TIMEOUT_MS,
 ): Promise<T> {
-  let response: Response
-  try {
-    const isFormData = body instanceof FormData
-    response = await fetch(apiUrl(path), {
-      method: 'POST',
-      headers: isFormData ? undefined : { 'Content-Type': 'application/json' },
-      credentials: API_BASE_URL ? 'include' : 'same-origin',
-      body: isFormData ? body : JSON.stringify(body),
-      signal,
-    })
-  } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') throw error
-    throw new Error('Không kết nối được backend AI. Hãy kiểm tra server rồi thử lại.')
+  const controller = new AbortController()
+  let timedOut = false
+  let timeoutId: ReturnType<typeof globalThis.setTimeout> | undefined
+
+  const handleCallerAbort = () => {
+    controller.abort(signal?.reason)
   }
 
+  if (signal?.aborted) {
+    controller.abort(signal.reason)
+  } else {
+    if (signal) {
+      signal.addEventListener('abort', handleCallerAbort, { once: true })
+    }
+    timeoutId = globalThis.setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
+  }
+
+  let response: Response
   let payload: {
     data?: T
     error?: { message?: string }
   }
   try {
-    payload = (await response.json()) as typeof payload
-  } catch {
-    throw new Error('Backend AI trả về phản hồi không hợp lệ.')
+    try {
+      const isFormData = body instanceof FormData
+      response = await fetch(apiUrl(path), {
+        method: 'POST',
+        headers: isFormData ? undefined : { 'Content-Type': 'application/json' },
+        credentials: API_BASE_URL ? 'include' : 'same-origin',
+        body: isFormData ? body : JSON.stringify(body),
+        signal: controller.signal,
+      })
+    } catch (error) {
+      if (timedOut) {
+        throw new Error('Yêu cầu AI quá thời gian chờ. Vui lòng thử lại.')
+      }
+      if (
+        (error instanceof Error && error.name === 'AbortError') ||
+        signal?.aborted
+      ) {
+        throw error
+      }
+      throw new Error('Không kết nối được backend AI. Hãy kiểm tra server rồi thử lại.')
+    }
+
+    try {
+      payload = (await response.json()) as typeof payload
+    } catch (error) {
+      if (timedOut) {
+        throw new Error('Yêu cầu AI quá thời gian chờ. Vui lòng thử lại.')
+      }
+      if (
+        (error instanceof Error && error.name === 'AbortError') ||
+        signal?.aborted
+      ) {
+        throw error
+      }
+      throw new Error('Backend AI trả về phản hồi không hợp lệ.')
+    }
+  } finally {
+    if (timeoutId !== undefined) {
+      globalThis.clearTimeout(timeoutId)
+    }
+    if (signal) {
+      signal.removeEventListener('abort', handleCallerAbort)
+    }
   }
   if (!response.ok) {
     throw new Error(payload.error?.message || 'Yêu cầu AI thất bại.')
@@ -289,32 +335,6 @@ function summarizeStatement(statement: string, fallback: string): string {
 }
 
 export const api = {
-  async synthesizeTTS(text: string): Promise<Blob> {
-    const cleanText = text.trim()
-    if (!cleanText) throw new Error('Không có nội dung giọng đọc.')
-    let response: Response
-    try {
-      response = await fetch(apiUrl('/api/v1/tts/synthesize'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: cleanText }),
-      })
-    } catch {
-      throw new Error('Không kết nối được dịch vụ giọng đọc.')
-    }
-    if (!response.ok) {
-      let message = 'Không thể tạo giọng đọc VieNeu.'
-      try {
-        const payload = await response.json() as { error?: { message?: string } }
-        if (payload.error?.message) message = payload.error.message
-      } catch {
-        // Giữ thông báo mặc định.
-      }
-      throw new Error(message)
-    }
-    return response.blob()
-  },
-
   async getProjects(): Promise<Project[]> {
     return projectStore.list()
   },
@@ -510,13 +530,6 @@ export const api = {
       ),
     })
     return response
-  },
-
-  async generateSolverVideoScenes(
-    input: SolverVideoInput,
-    signal: AbortSignal,
-  ): Promise<SolverVideoScene[]> {
-    return postAI('/api/v1/ai/solver/video-scenes', input, signal)
   },
 
   async generateSolverExplainer(

@@ -66,41 +66,44 @@ export function GlassOptic({
     const host = node?.parentElement
     if (!node || !host) return
 
-    let lastSize = ''
     let timer = 0
-    let visible = false
+    let view: IntersectionObserver | undefined
+    let measure: ResizeObserver | undefined
 
-    const resize = () => {
-      if (power <= 0) return
-      window.clearTimeout(timer)
-      if (!visible) return
-      timer = window.setTimeout(() => {
-        const w = node.offsetWidth
-        const h = node.offsetHeight
-        if (w < 4 || h < 4 || w * h > 400000) return
-        const r = Math.min(
-          w / 2,
-          h / 2,
-          parseFloat(getComputedStyle(host).borderTopLeftRadius) || 20,
-        )
-        const size = [w, h, r].join('/')
-        if (size === lastSize) return
-        lastSize = size
-        setMap(lensMap(w, h, r))
-      }, 65)
+    if (power > 0) {
+      let lastSize = ''
+      let visible = false
+
+      const resize = () => {
+        window.clearTimeout(timer)
+        if (!visible) return
+        timer = window.setTimeout(() => {
+          const w = node.offsetWidth
+          const h = node.offsetHeight
+          if (w < 4 || h < 4 || w * h > 400000) return
+          const r = Math.min(
+            w / 2,
+            h / 2,
+            parseFloat(getComputedStyle(host).borderTopLeftRadius) || 20,
+          )
+          const size = [w, h, r].join('/')
+          if (size === lastSize) return
+          lastSize = size
+          setMap(lensMap(w, h, r))
+        }, 65)
+      }
+
+      view = new IntersectionObserver(([entry]) => {
+        visible = Boolean(entry?.isIntersecting)
+        resize()
+      })
+      measure = new ResizeObserver(resize)
+      view.observe(node)
+      measure.observe(node)
     }
-
-    const view = new IntersectionObserver(([entry]) => {
-      visible = Boolean(entry?.isIntersecting)
-      resize()
-    })
-    const measure = new ResizeObserver(resize)
-    view.observe(node)
-    measure.observe(node)
 
     const reduce = matchMedia('(prefers-reduced-motion: reduce)')
     const shine = (e: PointerEvent) => {
-      if (reduce.matches) return
       const bounds = host.getBoundingClientRect()
       if (bounds.width <= 0) return
       node.style.setProperty(
@@ -112,7 +115,7 @@ export function GlassOptic({
     let wave: Animation | undefined
     const refract = (e: MouseEvent) => {
       const light = ripple.current
-      if (!light || reduce.matches || !light.animate) return
+      if (!light || !light.animate) return
       if (!(e.target instanceof Element) || !e.target.closest('button,input')) {
         return
       }
@@ -135,15 +138,34 @@ export function GlassOptic({
       )
     }
 
-    if (liquid) host.addEventListener('click', refract)
-    host.addEventListener('pointermove', shine)
+    let motionAttached = false
+    const syncMotion = () => {
+      if (reduce.matches) {
+        if (!motionAttached) return
+        motionAttached = false
+        wave?.cancel()
+        host.removeEventListener('pointermove', shine)
+        if (liquid) host.removeEventListener('click', refract)
+        return
+      }
+      if (motionAttached) return
+      motionAttached = true
+      host.addEventListener('pointermove', shine)
+      if (liquid) host.addEventListener('click', refract)
+    }
+
+    syncMotion()
+    reduce.addEventListener('change', syncMotion)
     return () => {
+      reduce.removeEventListener('change', syncMotion)
       wave?.cancel()
-      host.removeEventListener('click', refract)
-      host.removeEventListener('pointermove', shine)
+      if (motionAttached) {
+        host.removeEventListener('pointermove', shine)
+        if (liquid) host.removeEventListener('click', refract)
+      }
       window.clearTimeout(timer)
-      measure.disconnect()
-      view.disconnect()
+      measure?.disconnect()
+      view?.disconnect()
     }
   }, [liquid, power])
 
