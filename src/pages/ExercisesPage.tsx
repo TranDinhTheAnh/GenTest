@@ -26,6 +26,7 @@ import { GlassOptic } from '../components/GlassOptic'
 import { ExerciseAddModal } from '../components/ExerciseAddModal'
 import { ExerciseDocModal } from '../components/ExerciseDocModal'
 import { TeacherDocsPanel } from '../components/TeacherDocsPanel'
+import { scoreSearchMatch } from '../lib/search'
 import { isTeacher, type AuthUser } from '../services/authService'
 import {
   exerciseService,
@@ -115,6 +116,7 @@ export default function ExercisesPage({
   theme,
   initialTopic,
   initialTab,
+  initialQuery,
   onInitialPresetConsumed,
   onRouteParamsChange,
   onOpenAuthModal,
@@ -124,8 +126,9 @@ export default function ExercisesPage({
   theme: 'dark' | 'light'
   initialTopic?: string | null
   initialTab?: 'list' | 'docs' | 'logs' | null
+  initialQuery?: string
   onInitialPresetConsumed?: () => void
-  onRouteParamsChange?: (params: { tab: PageTab; topic: string }) => void
+  onRouteParamsChange?: (params: { tab: PageTab; topic: string; q?: string }) => void
   onOpenAuthModal: () => void
   onExerciseCountChange?: (count: number) => void
 }) {
@@ -144,7 +147,7 @@ export default function ExercisesPage({
     initialTab ?? 'list',
   )
   const [viewMode, setViewMode] = useState<ViewMode>('topic')
-  const [searchQuery, setSearchQuery] = useState('')
+  const [searchQuery, setSearchQuery] = useState(() => initialQuery ?? '')
   const [selectedTopic, setSelectedTopic] = useState(() => initialTopic || 'all')
   const [selectedSource, setSelectedSource] = useState('all')
   const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyFilter>('all')
@@ -174,9 +177,19 @@ export default function ExercisesPage({
   const effectiveTab: PageTab = teacher ? activeTab : 'list'
 
   useEffect(() => {
-    if (!initialTopic && !initialTab) return
+    if (!initialTopic && !initialTab && initialQuery === undefined) return
+    if (initialTab) {
+      setActiveTab(initialTab)
+    }
+    if (initialTopic) {
+      setSelectedTopic(initialTopic)
+      setExpandedTopics((prev) => ({ ...prev, [initialTopic]: true }))
+    }
+    if (initialQuery !== undefined) {
+      setSearchQuery(initialQuery)
+    }
     onInitialPresetConsumed?.()
-  }, [initialTopic, initialTab, onInitialPresetConsumed])
+  }, [initialTopic, initialTab, initialQuery, onInitialPresetConsumed])
 
   const loadExercises = useCallback(
     async (refresh = false) => {
@@ -257,7 +270,7 @@ export default function ExercisesPage({
 
   const handleSwitchTab = (tab: PageTab) => {
     setActiveTab(tab)
-    onRouteParamsChange?.({ tab, topic: selectedTopic })
+    onRouteParamsChange?.({ tab, topic: selectedTopic, q: searchQuery })
     if (tab === 'logs' && teacher) {
       void loadUnlockLogs()
     }
@@ -265,7 +278,12 @@ export default function ExercisesPage({
 
   const handleSelectTopic = (topic: string) => {
     setSelectedTopic(topic)
-    onRouteParamsChange?.({ tab: effectiveTab, topic })
+    onRouteParamsChange?.({ tab: effectiveTab, topic, q: searchQuery })
+  }
+
+  const handleSearchChange = (value: string) => {
+    setSearchQuery(value)
+    onRouteParamsChange?.({ tab: effectiveTab, topic: selectedTopic, q: value })
   }
 
   const guestDoneSet = useMemo(() => new Set(guestDoneCodes), [guestDoneCodes])
@@ -283,22 +301,40 @@ export default function ExercisesPage({
   const progressPercent = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0
 
   const filteredExercises = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase()
-    return exercises
-      .filter((item) => {
-        if (selectedTopic !== 'all' && item.topic !== selectedTopic) return false
-        if (selectedSource !== 'all' && item.source !== selectedSource) return false
-        if (selectedDifficulty !== 'all' && item.difficulty !== selectedDifficulty) return false
-        const done = isExerciseDone(item)
-        if (selectedStatus === 'done' && !done) return false
-        if (selectedStatus === 'todo' && done) return false
-        if (query) {
-          const haystack = `${item.code} ${item.title} ${item.topic} ${item.source}`.toLowerCase()
-          if (!haystack.includes(query)) return false
-        }
-        return true
-      })
-      .sort(compareExercisesAsc)
+    const query = searchQuery.trim()
+    const matches: Array<{ item: ExerciseItem; score: number }> = []
+
+    for (const item of exercises) {
+      if (selectedTopic !== 'all' && item.topic !== selectedTopic) continue
+      if (selectedSource !== 'all' && item.source !== selectedSource) continue
+      if (selectedDifficulty !== 'all' && item.difficulty !== selectedDifficulty) continue
+      const done = isExerciseDone(item)
+      if (selectedStatus === 'done' && !done) continue
+      if (selectedStatus === 'todo' && done) continue
+
+      if (query) {
+        const fields = [
+          { text: item.code, weight: 5 },
+          { text: item.title, weight: 4 },
+          { text: item.topic, weight: 2 },
+          { text: item.source, weight: 1.5 },
+          ...(item.mainIdea ? [{ text: item.mainIdea, weight: 1 }] : []),
+        ]
+        const score = scoreSearchMatch(query, fields)
+        if (score <= 0) continue
+        matches.push({ item, score })
+      } else {
+        matches.push({ item, score: 0 })
+      }
+    }
+
+    if (query) {
+      matches.sort((a, b) => b.score - a.score || compareExercisesAsc(a.item, b.item))
+    } else {
+      matches.sort((a, b) => compareExercisesAsc(a.item, b.item))
+    }
+
+    return matches.map((m) => m.item)
   }, [
     exercises,
     searchQuery,
@@ -342,10 +378,11 @@ export default function ExercisesPage({
 
   const handleResetFilters = () => {
     setSearchQuery('')
-    handleSelectTopic('all')
+    setSelectedTopic('all')
     setSelectedSource('all')
     setSelectedDifficulty('all')
     setSelectedStatus('all')
+    onRouteParamsChange?.({ tab: effectiveTab, topic: 'all', q: '' })
   }
 
   const handleToggleDone = async (item: ExerciseItem) => {
@@ -887,7 +924,7 @@ export default function ExercisesPage({
                   type="search"
                   placeholder="Tìm tên bài, chủ đề hoặc nguồn…"
                   value={searchQuery}
-                  onChange={(event) => setSearchQuery(event.target.value)}
+                  onChange={(event) => handleSearchChange(event.target.value)}
                 />
               </label>
 
@@ -1082,6 +1119,7 @@ export default function ExercisesPage({
       ) : effectiveTab === 'docs' ? (
         <TeacherDocsPanel
           theme={theme}
+          initialQuery={searchQuery}
           onPendingCountChange={setPendingDocsCount}
           onDocReviewed={handleDocReviewed}
         />

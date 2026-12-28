@@ -38,7 +38,6 @@ export interface OverviewHubProps {
   theme: 'dark' | 'light'
   today: string
   user: AuthUser | null
-  searchQuery: string
   switchingAccount?: boolean
   onImpersonateStudent?: (userId: string) => void
   onNavigate: (page: OverviewTargetPage) => void

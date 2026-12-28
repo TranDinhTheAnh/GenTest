@@ -253,14 +253,7 @@ const CATALOG_META: Record<string, AlgorithmCatalogMeta> = {
   },
 }
 
-export function normalizeSearchText(text: string): string {
-  return text
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .trim()
-}
+export { normalizeSearchText } from '../search'
 
 export function enrichAlgorithms(list: Algorithm[]): Algorithm[] {
   return list.map((algo) => {

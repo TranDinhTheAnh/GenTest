@@ -26,6 +26,8 @@ export interface ParsedRoute {
   matched: boolean
   exercisesTab?: ExercisesTab
   exercisesTopic?: string
+  exercisesQuery?: string
+  visualizerAlgo?: string
 }
 
 export function getBasePath(): string {
@@ -65,11 +67,23 @@ export function parseRoute(pathname: string, search = ''): ParsedRoute {
     const params = new URLSearchParams(search)
     const exercisesTab = parseExercisesTab(params.get('tab'))
     const topicParam = params.get('topic')?.trim()
+    const queryParam = params.get('q')?.trim()
     return {
       page,
       matched: true,
       exercisesTab,
       exercisesTopic: topicParam && topicParam !== 'all' ? topicParam : undefined,
+      exercisesQuery: queryParam || undefined,
+    }
+  }
+
+  if (page === 'visualizer') {
+    const params = new URLSearchParams(search)
+    const algoParam = params.get('algo')?.trim()
+    return {
+      page,
+      matched: true,
+      visualizerAlgo: algoParam || undefined,
     }
   }
 
@@ -85,7 +99,12 @@ export function parseLocation(): ParsedRoute {
 
 export function buildPath(
   page: Page,
-  options?: { tab?: ExercisesTab | null; topic?: string | null },
+  options?: {
+    tab?: ExercisesTab | null
+    topic?: string | null
+    q?: string | null
+    algo?: string | null
+  },
 ): string {
   const base = getBasePath()
   const routePath = PAGE_PATHS[page]
@@ -101,6 +120,20 @@ export function buildPath(
     if (topic && topic !== 'all') {
       params.set('topic', topic)
     }
+    const q = options.q?.trim()
+    if (q) {
+      params.set('q', q)
+    }
+    const query = params.toString()
+    return query ? `${fullPath}?${query}` : fullPath
+  }
+
+  if (page === 'visualizer' && options) {
+    const params = new URLSearchParams()
+    const algo = options.algo?.trim()
+    if (algo) {
+      params.set('algo', algo)
+    }
     const query = params.toString()
     return query ? `${fullPath}?${query}` : fullPath
   }
@@ -110,7 +143,13 @@ export function buildPath(
 
 export function navigateTo(
   page: Page,
-  options?: { replace?: boolean; tab?: ExercisesTab | null; topic?: string | null },
+  options?: {
+    replace?: boolean
+    tab?: ExercisesTab | null
+    topic?: string | null
+    q?: string | null
+    algo?: string | null
+  },
 ): void {
   if (typeof window === 'undefined') return
   const target = buildPath(page, options)

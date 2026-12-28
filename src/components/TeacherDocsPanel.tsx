@@ -40,9 +40,11 @@ import {
   type ExerciseDoc,
   type ExerciseDocStatus,
 } from '../services/exerciseService'
+import { scoreSearchMatch } from '../lib/search'
 
 export interface TeacherDocsPanelProps {
   theme: 'dark' | 'light'
+  initialQuery?: string
   onPendingCountChange?: (count: number) => void
   onDocReviewed?: (doc: ExerciseDoc) => void
 }
@@ -108,6 +110,7 @@ function truncateQuote(quote: string, maxLen = 78): string {
 
 export function TeacherDocsPanel({
   theme,
+  initialQuery,
   onPendingCountChange,
   onDocReviewed,
 }: TeacherDocsPanelProps) {
@@ -118,7 +121,12 @@ export function TeacherDocsPanel({
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [studentFilter, setStudentFilter] = useState<string>('all')
-  const [searchQuery, setSearchQuery] = useState('')
+  const [searchQuery, setSearchQuery] = useState(() => initialQuery ?? '')
+
+  useEffect(() => {
+    if (initialQuery === undefined) return
+    setSearchQuery(initialQuery)
+  }, [initialQuery])
 
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [feedbackDrafts, setFeedbackDrafts] = useState<
@@ -238,18 +246,31 @@ export function TeacherDocsPanel({
   }, [docs])
 
   const filteredDocs = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase()
-    return docs.filter((doc) => {
-      if (statusFilter !== 'all' && doc.status !== statusFilter) return false
-      if (studentFilter !== 'all' && doc.userId !== studentFilter) return false
-      if (!q) return true
-      return (
-        doc.exerciseCode.toLowerCase().includes(q) ||
-        doc.exerciseTitle.toLowerCase().includes(q) ||
-        doc.userName.toLowerCase().includes(q) ||
-        doc.userEmail.toLowerCase().includes(q)
-      )
-    })
+    const q = searchQuery.trim()
+    const matches: Array<{ doc: ExerciseDoc; score: number }> = []
+
+    for (const doc of docs) {
+      if (statusFilter !== 'all' && doc.status !== statusFilter) continue
+      if (studentFilter !== 'all' && doc.userId !== studentFilter) continue
+      if (q) {
+        const score = scoreSearchMatch(q, [
+          { text: doc.exerciseCode, weight: 5 },
+          { text: doc.exerciseTitle, weight: 4 },
+          { text: doc.userName, weight: 3 },
+          { text: doc.userEmail, weight: 2 },
+        ])
+        if (score <= 0) continue
+        matches.push({ doc, score })
+      } else {
+        matches.push({ doc, score: 0 })
+      }
+    }
+
+    if (q) {
+      matches.sort((a, b) => b.score - a.score)
+    }
+
+    return matches.map((m) => m.doc)
   }, [docs, statusFilter, studentFilter, searchQuery])
 
   const selectedDoc = useMemo(() => {

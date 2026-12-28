@@ -79,12 +79,27 @@ const monacoOptions = {
   folding: false,
 }
 
-export default function VisualizerPage({ theme, isActive = true }: { theme: 'dark' | 'light'; isActive?: boolean }) {
+export default function VisualizerPage({
+  theme,
+  isActive = true,
+  initialAlgo,
+}: {
+  theme: 'dark' | 'light'
+  isActive?: boolean
+  initialAlgo?: string
+}) {
   const [mode, setMode] = useState<Mode>('sample')
-  const [algoId, setAlgoId] = useState(algorithms[0].id)
+  const [algoId, setAlgoId] = useState(() => {
+    if (initialAlgo) {
+      const match = algorithms.find((a) => a.id === initialAlgo)
+      if (match) return match.id
+    }
+    return algorithms[0].id
+  })
   const algorithm = algorithms.find((a) => a.id === algoId) ?? algorithms[0]
   const topicSiblings = useMemo(() => getTopicSiblings(algorithms, algorithm.id), [algorithm.id])
   const [params, setParams] = useState<Record<string, string>>(() => defaultParams(algorithm))
+  const lastInitialAlgoRef = useRef<string | undefined>(initialAlgo)
 
   const [code, setCode] = useState(sampleCode)
   const [activeSnippetId, setActiveSnippetId] = useState(codeSnippets[0].id)
@@ -174,6 +189,21 @@ export default function VisualizerPage({ theme, isActive = true }: { theme: 'dar
     setPlaying(false)
     setAnswers({})
   }, [])
+
+  useEffect(() => {
+    if (!initialAlgo || initialAlgo === lastInitialAlgoRef.current) {
+      lastInitialAlgoRef.current = initialAlgo
+      return
+    }
+    const match = algorithms.find((a) => a.id === initialAlgo)
+    lastInitialAlgoRef.current = initialAlgo
+    if (!match) return
+    setMode('sample')
+    setAlgoId(match.id)
+    setParams(defaultParams(match))
+    setOpenPopover(null)
+    resetPlayback()
+  }, [initialAlgo, resetPlayback])
 
   const chooseAlgorithm = (id: string) => {
     const next = algorithms.find((a) => a.id === id) ?? algorithms[0]

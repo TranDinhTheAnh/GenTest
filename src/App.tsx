@@ -1,4 +1,4 @@
-﻿import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+﻿import { lazy, Suspense, useEffect, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
   BookOpen,
@@ -13,7 +13,6 @@ import {
   Monitor,
   PanelLeftClose,
   PanelLeftOpen,
-  Search,
   UserRound,
   type LucideIcon,
 } from 'lucide-react'
@@ -22,6 +21,7 @@ import { GlassOptic } from './components/GlassOptic'
 import { DuskRelay } from './components/DuskRelay'
 import { AuthModal } from './components/AuthModal'
 import { ErrorBoundary } from './components/ErrorBoundary'
+import { GlobalSearch } from './components/GlobalSearch'
 import { NotificationCenter } from './components/NotificationCenter'
 import {
   navigateTo,
@@ -327,14 +327,21 @@ function App() {
   const [exercisePreset, setExercisePreset] = useState<{
     topic?: string
     tab?: ExercisesTab
+    q?: string
   } | null>(() =>
     initialRoute.page === 'exercises' &&
-    (initialRoute.exercisesTopic || initialRoute.exercisesTab)
+    (initialRoute.exercisesTopic ||
+      initialRoute.exercisesTab ||
+      initialRoute.exercisesQuery)
       ? {
           topic: initialRoute.exercisesTopic,
           tab: initialRoute.exercisesTab,
+          q: initialRoute.exercisesQuery,
         }
       : null,
+  )
+  const [visualizerAlgo, setVisualizerAlgo] = useState<string | undefined>(() =>
+    initialRoute.page === 'visualizer' ? initialRoute.visualizerAlgo : undefined,
   )
   const [collapsed, setCollapsed] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
@@ -344,8 +351,6 @@ function App() {
   const [impersonationError, setImpersonationError] = useState<string | null>(null)
   const [authModalOpen, setAuthModalOpen] = useState(false)
   const [openPanel, setOpenPanel] = useState<'notifications' | 'account' | null>(null)
-  const [searchQuery, setSearchQuery] = useState('')
-  const searchRef = useRef<HTMLInputElement>(null)
 
   const markPageVisited = (page: Page) => {
     setVisitedPages((prev) => {
@@ -358,22 +363,32 @@ function App() {
 
   const handleNavigate = (
     page: Page,
-    options?: { replace?: boolean; tab?: ExercisesTab | null; topic?: string | null },
+    options?: {
+      replace?: boolean
+      tab?: ExercisesTab | null
+      topic?: string | null
+      q?: string | null
+      algo?: string | null
+    },
   ) => {
     navigateTo(page, options)
     markPageVisited(page)
     setActivePage(page)
     if (page === 'exercises') {
       setExercisePreset(
-        options?.tab || options?.topic
+        options?.tab || options?.topic || options?.q
           ? {
               tab: options.tab ?? undefined,
               topic: options.topic ?? undefined,
+              q: options.q ?? undefined,
             }
           : null,
       )
     } else {
       setExercisePreset(null)
+    }
+    if (page === 'visualizer') {
+      setVisualizerAlgo(options?.algo ?? undefined)
     }
   }
 
@@ -395,9 +410,13 @@ function App() {
         setExercisePreset({
           tab: next.exercisesTab,
           topic: next.exercisesTopic,
+          q: next.exercisesQuery,
         })
       } else {
         setExercisePreset(null)
+      }
+      if (next.page === 'visualizer') {
+        setVisualizerAlgo(next.visualizerAlgo)
       }
     }
     window.addEventListener('popstate', handlePopState)
@@ -493,10 +512,6 @@ function App() {
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-        event.preventDefault()
-        searchRef.current?.focus()
-      }
       if (event.key === 'Escape') {
         setOpenPanel(null)
         setMobileMenuOpen(false)
@@ -559,28 +574,15 @@ function App() {
           >
             <Menu size={20} aria-hidden="true" />
           </button>
-          <form
-            className="global-search"
-            role="search"
-            onSubmit={(event) => event.preventDefault()}
-          >
-            <Search size={17} aria-hidden="true" />
-            <label className="sr-only" htmlFor="global-search">
-              Tìm kiếm hoạt động
-            </label>
-            <input
-              ref={searchRef}
-              id="global-search"
-              type="search"
-              placeholder="Tìm hoạt động..."
-              value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
-            />
-            <span className="search-shortcut" aria-hidden="true">
-              <span>Ctrl</span>
-              <span>K</span>
-            </span>
-          </form>
+          <GlobalSearch
+            theme={theme}
+            user={currentUser}
+            onNavigate={handleNavigate}
+            onToggleTheme={() =>
+              setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
+            }
+            onOpenAuthModal={() => setAuthModalOpen(true)}
+          />
 
           <div className="topbar-actions">
             <DuskRelay
@@ -664,7 +666,6 @@ function App() {
                 theme={theme}
                 today={today}
                 user={currentUser}
-                searchQuery={searchQuery}
                 switchingAccount={switchingAccount}
                 onImpersonateStudent={handleImpersonateStudent}
                 onNavigate={(page) => {
@@ -698,10 +699,16 @@ function App() {
                     theme={theme}
                     initialTopic={exercisePreset?.topic}
                     initialTab={exercisePreset?.tab}
+                    initialQuery={exercisePreset?.q}
                     onInitialPresetConsumed={() => setExercisePreset(null)}
-                    onRouteParamsChange={({ tab, topic }) => {
+                    onRouteParamsChange={({ tab, topic, q }) => {
                       if (activePage === 'exercises') {
-                        navigateTo('exercises', { replace: true, tab, topic })
+                        navigateTo('exercises', {
+                          replace: true,
+                          tab,
+                          topic,
+                          q: q ?? null,
+                        })
                       }
                     }}
                     onOpenAuthModal={() => setAuthModalOpen(true)}
@@ -757,7 +764,11 @@ function App() {
                 onResetHome={() => handleNavigate('overview')}
               >
                 <Suspense fallback={<div className="generator-loading-page">Đang mở mô phỏng 3D…</div>}>
-                  <VisualizerPage theme={theme} isActive={activePage === 'visualizer'} />
+                  <VisualizerPage
+                    theme={theme}
+                    isActive={activePage === 'visualizer'}
+                    initialAlgo={visualizerAlgo}
+                  />
                 </Suspense>
               </ErrorBoundary>
             </div>
