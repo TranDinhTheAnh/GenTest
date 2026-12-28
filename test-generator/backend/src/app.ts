@@ -3,6 +3,7 @@ import cors from '@fastify/cors'
 import multipart from '@fastify/multipart'
 import Fastify, { type FastifyInstance } from 'fastify'
 import type { ExerciseRepository } from './models/exercise-repository.js'
+import type { LearningProfileRepository } from './models/learning-profile-repository.js'
 import type { ProjectRepository } from './models/project-repository.js'
 import type { UserRepository } from './models/user-repository.js'
 import { registerAIRoutes } from './routes/ai.js'
@@ -25,6 +26,10 @@ import {
   ExerciseError,
 } from './services/exercise-service.js'
 import type { ExerciseSheetLoader } from './services/exercise-sheet.js'
+import {
+  createInMemoryLearningProfileRepository,
+  createLearningProfileService,
+} from './services/learning-profile-service.js'
 import {
   createProjectService,
   InvalidProjectInputError,
@@ -49,6 +54,7 @@ type CreateAppOptions = {
   projectRepository: ProjectRepository
   userRepository?: UserRepository
   exerciseRepository?: ExerciseRepository
+  learningProfileRepository?: LearningProfileRepository
   exerciseSheetLoader?: ExerciseSheetLoader
   aiService?: AIService
   corsOrigin?: CorsOriginOption
@@ -59,6 +65,7 @@ export async function createApp({
   projectRepository,
   userRepository = createInMemoryUserRepository(),
   exerciseRepository = createInMemoryExerciseRepository(),
+  learningProfileRepository = createInMemoryLearningProfileRepository(),
   exerciseSheetLoader,
   aiService = createDeepSeekAIService(),
   corsOrigin = 'http://localhost:5173',
@@ -180,14 +187,26 @@ export async function createApp({
   }))
   app.get('/health', async () => ({ data: { status: 'ok' } }))
   const authService = createAuthService(userRepository)
-  await registerAuthRoutes(app, authService)
+  const learningProfileService = createLearningProfileService(
+    learningProfileRepository,
+    async (input) => {
+      if (!aiService.synthesizeLearningProfile) {
+        return { weaknesses: input.previousProfile?.weaknesses ?? [], improvementPlan: input.previousProfile?.improvementPlan ?? [] }
+      }
+      return aiService.synthesizeLearningProfile(input)
+    },
+  )
+  await registerAuthRoutes(app, authService, learningProfileService)
   await registerExerciseRoutes(
     app,
     createExerciseService(exerciseRepository, exerciseSheetLoader),
     authService,
   )
   await registerProjectRoutes(app, createProjectService(projectRepository))
-  await registerAIRoutes(app, aiService)
+  await registerAIRoutes(app, aiService, {
+    authService,
+    learningProfileService,
+  })
 
   return app
 }
@@ -205,6 +224,7 @@ function getVercelApp(): Promise<FastifyInstance> {
         projectRepository: db.repository,
         userRepository: db.userRepository,
         exerciseRepository: db.exerciseRepository,
+        learningProfileRepository: db.learningProfileRepository,
         corsOrigin: parseCorsOrigin(process.env.CORS_ORIGIN),
       })
       await app.ready()

@@ -4,15 +4,18 @@ import {
   KeyRound,
   LogIn,
   ShieldCheck,
+  Sparkles,
   UserRound,
   Users,
 } from 'lucide-react'
 import { GlassOptic } from '../components/GlassOptic'
+import { LearningProfileContent } from '../components/LearningProfileContent'
 import {
   authService,
   isTeacher,
   roleLabel,
   type AuthUser,
+  type LearningProfile,
   type UserRole,
 } from '../services/authService'
 
@@ -60,12 +63,46 @@ export default function AccountPage({
   const [membersError, setMembersError] = useState<string | null>(null)
   const [updatingRoleId, setUpdatingRoleId] = useState<string | null>(null)
 
+  const [learningProfile, setLearningProfile] =
+    useState<LearningProfile | null>(null)
+  const [loadingLearningProfile, setLoadingLearningProfile] = useState(false)
+  const [learningProfileError, setLearningProfileError] = useState<
+    string | null
+  >(null)
+
   const teacher = isTeacher(user)
 
   useEffect(() => {
     setName(user?.name ?? '')
     setOrganization(user?.organization ?? '')
   }, [user?.id, user?.name, user?.organization])
+
+  useEffect(() => {
+    if (!user || teacher || activeTab !== 'profile') return
+    let active = true
+    setLoadingLearningProfile(true)
+    setLearningProfileError(null)
+    authService
+      .getMyLearningProfile()
+      .then((profile) => {
+        if (active) setLearningProfile(profile)
+      })
+      .catch((err) => {
+        if (active) {
+          setLearningProfileError(
+            err instanceof Error
+              ? err.message
+              : 'Không thể tải phân tích học tập.',
+          )
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingLearningProfile(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [user?.id, teacher, activeTab])
 
   useEffect(() => {
     if (!user || !teacher || activeTab !== 'members') return
@@ -236,7 +273,8 @@ export default function AccountPage({
 
         <div className="account-glass-content">
           {activeTab === 'profile' && (
-            <form className="account-glass-card" onSubmit={handleSaveProfile}>
+            <>
+              <form className="account-glass-card" onSubmit={handleSaveProfile}>
               <GlassOptic tone={theme} blur={20} />
               <div className="account-glass-identity">
                 <span className="account-glass-avatar" aria-hidden="true">
@@ -333,7 +371,33 @@ export default function AccountPage({
                   {savingProfile ? 'Đang lưu…' : 'Lưu thay đổi'}
                 </button>
               </footer>
-            </form>
+              </form>
+
+              {!teacher && (
+                <section
+                  className="account-glass-card lp-account-card"
+                  aria-labelledby="lp-account-title"
+                >
+                  <GlassOptic tone={theme} blur={20} />
+                  <div className="account-glass-section-head">
+                    <h2 id="lp-account-title" className="lp-account-heading">
+                      <Sparkles size={18} aria-hidden="true" />
+                      <span>Hồ sơ học tập (AI)</span>
+                    </h2>
+                    <p>
+                      AI tự động tổng hợp điểm yếu và lộ trình khắc phục sau mỗi
+                      lần bạn bấm Tìm lỗi.
+                    </p>
+                  </div>
+                  <LearningProfileContent
+                    profile={learningProfile}
+                    loading={loadingLearningProfile}
+                    error={learningProfileError}
+                    emptyHint='Chưa có dữ liệu phân tích. Hãy thử bấm "Tìm lỗi" ở trang Tìm lỗi để AI tự động xây dựng lộ trình khắc phục cho bạn.'
+                  />
+                </section>
+              )}
+            </>
           )}
 
           {activeTab === 'security' && (

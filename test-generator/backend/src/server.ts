@@ -16,6 +16,7 @@ const app = await createApp({
   projectRepository: db.repository,
   userRepository: db.userRepository,
   exerciseRepository: db.exerciseRepository,
+  learningProfileRepository: db.learningProfileRepository,
   corsOrigin,
 })
 

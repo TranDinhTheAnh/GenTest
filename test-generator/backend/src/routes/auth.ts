@@ -9,6 +9,8 @@ import {
   type AuthService,
 } from '../services/auth-service.js'
 
+import type { LearningProfileService } from '../services/learning-profile-service.js'
+
 export async function getRequestUser(
   request: FastifyRequest,
   authService: AuthService,
@@ -55,6 +57,7 @@ export async function requireTeacher(
 export async function registerAuthRoutes(
   app: FastifyInstance,
   authService: AuthService,
+  learningProfileService?: LearningProfileService,
 ) {
   app.get('/api/auth/me', async (request) => {
     const cookies = parseCookieHeader(request.headers.cookie)
@@ -165,5 +168,31 @@ export async function registerAuthRoutes(
     const body = (request.body ?? {}) as { role?: unknown }
     const user = await authService.updateUserRole(actor.id, params.id, body.role)
     return { data: { user } }
+  })
+
+  app.get('/api/auth/learning-profile', async (request) => {
+    const currentUser = await requireAuth(request, authService)
+    const profile = learningProfileService
+      ? await learningProfileService.getProfile(currentUser.id)
+      : null
+    return { data: { profile } }
+  })
+
+  app.get('/api/auth/users/:id/learning-profile', async (request) => {
+    await requireTeacher(request, authService)
+    const params = request.params as { id: string }
+    const profile = learningProfileService
+      ? await learningProfileService.getProfile(params.id)
+      : null
+    return { data: { profile } }
+  })
+
+  app.delete('/api/auth/users/:id/learning-profile', async (request) => {
+    await requireTeacher(request, authService)
+    const params = request.params as { id: string }
+    if (learningProfileService) {
+      await learningProfileService.resetProfile(params.id)
+    }
+    return { data: { ok: true } }
   })
 }

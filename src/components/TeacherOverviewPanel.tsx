@@ -9,6 +9,7 @@ import {
   Clock,
   LogIn,
   Search,
+  Sparkles,
   Target,
   TrendingUp,
   Users,
@@ -26,6 +27,7 @@ import {
   YAxis,
 } from 'recharts'
 import { GlassOptic } from './GlassOptic'
+import { StudentLearningProfileModal } from './StudentLearningProfileModal'
 import type { TeacherClassOverview } from '../services/exerciseService'
 
 export interface TeacherOverviewPanelProps {
@@ -136,6 +138,10 @@ export function TeacherOverviewPanel({
   const gradientId = `ov-class-area-${useId().replace(/[^a-z0-9]/gi, '')}`
   const isDark = theme === 'dark'
   const [studentQuery, setStudentQuery] = useState('')
+  const [selectedProfileStudent, setSelectedProfileStudent] = useState<{
+    userId: string
+    name: string
+  } | null>(null)
   const canImpersonate = Boolean(onImpersonateStudent)
 
   const gridStroke = isDark ? 'rgb(148 163 184 / 16%)' : 'rgb(15 23 42 / 10%)'
@@ -485,6 +491,20 @@ export function TeacherOverviewPanel({
                 </div>
                 <div className="ov-student-actions">
                   <span className="ov-student-score">{student.score} điểm</span>
+                  <button
+                    type="button"
+                    className="button button--secondary ov-student-login-btn"
+                    onClick={() =>
+                      setSelectedProfileStudent({
+                        userId: student.userId,
+                        name: student.name,
+                      })
+                    }
+                    aria-label={`Xem hồ sơ cá nhân của học sinh ${student.name}`}
+                  >
+                    <Sparkles size={14} aria-hidden="true" />
+                    <span>Hồ sơ cá nhân</span>
+                  </button>
                   {onImpersonateStudent && (
                     <button
                       type="button"
@@ -558,6 +578,14 @@ export function TeacherOverviewPanel({
           </div>
         )}
       </div>
+
+      {selectedProfileStudent && (
+        <StudentLearningProfileModal
+          theme={theme}
+          student={selectedProfileStudent}
+          onClose={() => setSelectedProfileStudent(null)}
+        />
+      )}
     </div>
   )
 }

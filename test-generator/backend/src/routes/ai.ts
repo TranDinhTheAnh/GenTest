@@ -8,7 +8,13 @@ import type {
   SolverLanguage,
   SolverVideoInput,
 } from '../../../shared/src/solver.js'
-import { AIServiceError, type AIService } from '../services/ai-service.js'
+import { AIServiceError, type AIService, type DebuggerResult } from '../services/ai-service.js'
+import {
+  parseCookieHeader,
+  SESSION_COOKIE_NAME,
+  type AuthService,
+} from '../services/auth-service.js'
+import type { LearningProfileService } from '../services/learning-profile-service.js'
 import { extractSolverAttachment } from '../services/solver-attachment.js'
 
 const chatHtmlTtlMs = 60 * 60 * 1000
@@ -550,7 +556,54 @@ async function synthesizeVieNeuTTS(text: string): Promise<{ bytes: Uint8Array; t
   )
 }
 
-export async function registerAIRoutes(app: FastifyInstance, service: AIService) {
+export async function registerAIRoutes(
+  app: FastifyInstance,
+  service: AIService,
+  options?: {
+    authService?: AuthService
+    learningProfileService?: LearningProfileService
+  },
+) {
+  const triggerLearningProfileUpdate = (
+    request: FastifyRequest,
+    language: string,
+    result: DebuggerResult,
+  ) => {
+    const authService = options?.authService
+    const learningProfileService = options?.learningProfileService
+    if (!authService || !learningProfileService) return
+
+    const cookies = parseCookieHeader(request.headers.cookie)
+    const token = cookies[SESSION_COOKIE_NAME]
+    if (!token) return
+
+    void authService
+      .getSessionFromToken(token)
+      .then((session) => {
+        if (!session) return
+        if (session.user.role !== 'student') return
+        if (session.impersonator) return
+        return learningProfileService.recordDebuggerAnalysis(session.user.id, {
+          language,
+          kind: result.kind,
+          conclusion: result.conclusion,
+          issues:
+            result.kind === 'findings'
+              ? result.issues.map((issue) => ({
+                  kind: issue.kind,
+                  confidence: issue.confidence,
+                  explanation: issue.explanation,
+                }))
+              : [],
+        })
+      })
+      .catch((error) => {
+        request.log.warn(
+          { errorName: error instanceof Error ? error.name : 'UnknownError' },
+          'Background learning profile update failed',
+        )
+      })
+  }
   app.post(
     '/api/v1/tts/synthesize',
     { schema: { body: ttsSchema } },
@@ -662,17 +715,24 @@ export async function registerAIRoutes(app: FastifyInstance, service: AIService)
       const result = await withClientAbort(request, reply, (signal) =>
         service.analyzeDebugger(request.body, signal),
       )
-      return result.connected ? { data: result.value } : reply
+      if (!result.connected) return reply
+      triggerLearningProfileUpdate(request, request.body.language, result.value)
+      return { data: result.value }
     },
   )
 
   app.post(
     '/api/v1/ai/debugger/analyze-with-attachment',
     async (request, reply) => {
-      const result = await withClientAbort(request, reply, async (signal) =>
-        service.analyzeDebugger(await parseDebuggerUpload(app, request), signal),
-      )
-      return result.connected ? { data: result.value } : reply
+      let language = 'cpp'
+      const result = await withClientAbort(request, reply, async (signal) => {
+        const parsed = await parseDebuggerUpload(app, request)
+        language = parsed.language
+        return service.analyzeDebugger(parsed, signal)
+      })
+      if (!result.connected) return reply
+      triggerLearningProfileUpdate(request, language, result.value)
+      return { data: result.value }
     },
   )
 }

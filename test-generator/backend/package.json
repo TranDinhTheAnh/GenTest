@@ -12,7 +12,7 @@
     "start": "node dist/backend/src/server.js",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:migrate:d1": "tsx src/db/migrate-d1.ts",
-    "test": "tsx --test test/auth.test.ts test/projects.test.ts test/d1-project-repository.test.ts test/ai.test.ts test/solver-attachment.test.ts test/solver-response.test.ts test/solver-html.test.ts test/exercises.test.ts"
+    "test": "tsx --test test/auth.test.ts test/learning-profile.test.ts test/projects.test.ts test/d1-project-repository.test.ts test/ai.test.ts test/solver-attachment.test.ts test/solver-response.test.ts test/solver-html.test.ts test/exercises.test.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.0.0",

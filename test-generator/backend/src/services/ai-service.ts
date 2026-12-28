@@ -1,6 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type {
+  ImprovementStep,
+  LearningIssueKind,
+  LearningProfile,
+  LearningSeverity,
+  LearningWeakness,
+} from '../../../shared/src/learning-profile.js'
+import type {
   SolverAIInput,
   SolverExplainerInput,
   SolverResponse,
@@ -70,6 +77,12 @@ export type AIService = {
     messages: AIChatMessage[]
   }): Promise<AIChatReply>
   analyzeDebugger(input: DebuggerInput, signal?: AbortSignal): Promise<DebuggerResult>
+  synthesizeLearningProfile?(input: {
+    previousProfile: LearningProfile | null
+    language: string
+    conclusion: string
+    issues: { kind: string; confidence: 'high' | 'medium' | 'low'; explanation: string }[]
+  }): Promise<{ weaknesses: LearningWeakness[]; improvementPlan: ImprovementStep[] }>
 }
 
 function loadExplainerExampleHtml(): string {
@@ -1384,6 +1397,123 @@ Chỉ trả về JSON object theo đúng schema (không markdown):
           : 'code-only',
         isMock: false,
       }
+    },
+
+    async synthesizeLearningProfile(input) {
+      const profileProvider = defaultProvider.apiKey?.trim()
+        ? defaultProvider
+        : solverProvider
+
+      const userPayload = JSON.stringify({
+        previousProfile: input.previousProfile
+          ? {
+              analysisCount: input.previousProfile.analysisCount,
+              weaknesses: input.previousProfile.weaknesses,
+              improvementPlan: input.previousProfile.improvementPlan,
+            }
+          : null,
+        latestDebugRun: {
+          language: input.language,
+          conclusion: input.conclusion,
+          issues: input.issues,
+        },
+      })
+
+      const systemPrompt = `Bạn là trợ lý sư phạm lập trình thi đấu. Nhiệm vụ của bạn là cập nhật hồ sơ điểm yếu và lộ trình khắc phục cho học sinh dựa trên hồ sơ cũ và các lỗi mới phát hiện.
+Chỉ trả về JSON object thuần, không markdown. Schema:
+{
+  "weaknesses": [
+    {
+      "kind": "${issueKinds.join('|')}",
+      "description": "mô tả ngắn gọn, cụ thể thói quen sai (<= 18 từ)",
+      "severity": "low|medium|high",
+      "count": 1,
+      "improving": false
+    }
+  ],
+  "improvementPlan": [
+    {
+      "title": "tiêu đề hành động ngắn (<= 8 từ)",
+      "action": "việc cụ thể cần luyện hoặc kiểm tra trước khi nộp (<= 28 từ)",
+      "relatedKind": "${issueKinds.join('|')}"
+    }
+  ]
+}
+Quy tắc bắt buộc:
+1. Dùng giọng văn sư phạm, khích lệ, mang tính xây dựng (không phán xét, không chê bai), vì cả học sinh và giáo viên đều xem.
+2. Phân loại lai: mỗi điểm yếu BẮT BUỘC có "kind" thuộc đúng 8 nhãn chuẩn trên, kèm "description" cụ thể.
+3. Gộp các lỗi cùng bản chất với điểm yếu đã có trong previousProfile (tăng count khi tái diễn). Tối đa 6 điểm yếu trọng tâm, sắp xếp từ nghiêm trọng/thường gặp nhất đến ít hơn.
+4. Gán mức độ "severity": "low" (mới gặp 1 lần / cần theo dõi), "medium" (lặp lại 2–3 lần), "high" (lặp lại nhiều lần hoặc ảnh hưởng lớn). Nếu điểm yếu cũ không tái diễn trong lần này và count không cao, có thể giữ lại với "improving": true hoặc hạ nhẹ mức độ.
+5. "improvementPlan": 3–5 bước hành động cụ thể, sắp xếp theo mức độ ưu tiên khắc phục các điểm yếu nổi bật nhất.`
+
+      const content = await complete({
+        system: systemPrompt,
+        user: userPayload,
+        json: true,
+        maxTokens: 1600,
+        provider: profileProvider,
+      })
+
+      const parsed = parseJson(content)
+      if (!Array.isArray(parsed.weaknesses) || !Array.isArray(parsed.improvementPlan)) {
+        throw new AIServiceError(
+          'AI trả về hồ sơ học tập không đúng định dạng.',
+          'AI_INVALID_RESPONSE',
+          502,
+        )
+      }
+
+      const validKinds = new Set<string>(issueKinds)
+      const validSeverities = new Set<string>(['low', 'medium', 'high'])
+
+      const weaknesses: LearningWeakness[] = parsed.weaknesses
+        .filter((item): item is Record<string, unknown> => isRecord(item))
+        .map((item) => {
+          const kindRaw = String(item.kind ?? '')
+          const kind: LearningIssueKind = validKinds.has(kindRaw)
+            ? (kindRaw as LearningIssueKind)
+            : 'Sai cài đặt'
+          const severityRaw = String(item.severity ?? 'low')
+          const severity: LearningSeverity = validSeverities.has(severityRaw)
+            ? (severityRaw as LearningSeverity)
+            : 'low'
+          const description =
+            typeof item.description === 'string' && item.description.trim()
+              ? item.description.trim().slice(0, 240)
+              : `Cần chú ý lỗi ${kind}.`
+          const countRaw = Number(item.count)
+          const count =
+            Number.isFinite(countRaw) && countRaw >= 1 ? Math.round(countRaw) : 1
+          return {
+            kind,
+            description,
+            severity,
+            count,
+            ...(item.improving === true ? { improving: true } : {}),
+          }
+        })
+        .slice(0, 6)
+
+      const improvementPlan: ImprovementStep[] = parsed.improvementPlan
+        .filter((item): item is Record<string, unknown> => isRecord(item))
+        .map((item) => {
+          const kindRaw = String(item.relatedKind ?? '')
+          const relatedKind: LearningIssueKind = validKinds.has(kindRaw)
+            ? (kindRaw as LearningIssueKind)
+            : (weaknesses[0]?.kind ?? 'Sai cài đặt')
+          const title =
+            typeof item.title === 'string' && item.title.trim()
+              ? item.title.trim().slice(0, 120)
+              : `Luyện khắc phục ${relatedKind}`
+          const action =
+            typeof item.action === 'string' && item.action.trim()
+              ? item.action.trim().slice(0, 320)
+              : 'Rà soát lại các trường hợp biên liên quan trước khi nộp bài.'
+          return { title, action, relatedKind }
+        })
+        .slice(0, 5)
+
+      return { weaknesses, improvementPlan }
     },
   }
 }

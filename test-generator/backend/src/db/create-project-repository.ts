@@ -1,11 +1,14 @@
 import type { ExerciseRepository } from '../models/exercise-repository.js'
+import type { LearningProfileRepository } from '../models/learning-profile-repository.js'
 import type { ProjectRepository } from '../models/project-repository.js'
 import type { UserRepository } from '../models/user-repository.js'
 import { createD1ClientFromEnv } from './d1-client.js'
 import { createD1ExerciseRepository } from './d1-exercise-repository.js'
+import { createD1LearningProfileRepository } from './d1-learning-profile-repository.js'
 import { createD1ProjectRepository } from './d1-project-repository.js'
 import { createD1UserRepository } from './d1-user-repository.js'
 import { createPostgresExerciseRepository } from './exercise-repository.js'
+import { createPostgresLearningProfileRepository } from './learning-profile-repository.js'
 import { createPostgresPool } from './pool.js'
 import { createPostgresProjectRepository } from './project-repository.js'
 import { createPostgresUserRepository } from './user-repository.js'
@@ -17,6 +20,7 @@ export type ProjectRepositoryHandle = {
   repository: ProjectRepository
   userRepository: UserRepository
   exerciseRepository: ExerciseRepository
+  learningProfileRepository: LearningProfileRepository
   close(): Promise<void>
 }
 
@@ -57,6 +61,7 @@ export function createProjectRepositoryFromEnv(
       repository: createD1ProjectRepository(client),
       userRepository: createD1UserRepository(client),
       exerciseRepository: createD1ExerciseRepository(client),
+      learningProfileRepository: createD1LearningProfileRepository(client),
       async close() {
         // Stateless HTTP client — nothing to close.
       },
@@ -69,6 +74,7 @@ export function createProjectRepositoryFromEnv(
     repository: createPostgresProjectRepository(pool),
     userRepository: createPostgresUserRepository(pool),
     exerciseRepository: createPostgresExerciseRepository(pool),
+    learningProfileRepository: createPostgresLearningProfileRepository(pool),
     async close() {
       await pool.end()
     },

@@ -1,3 +1,6 @@
+import type { LearningProfile } from '../../test-generator/shared/src/learning-profile'
+
+export type { LearningProfile }
 export type UserRole = 'teacher' | 'student'
 
 export interface AuthUser {
@@ -189,5 +192,30 @@ export const authService = {
       },
     )
     return data.user
+  },
+
+  async getMyLearningProfile(): Promise<LearningProfile | null> {
+    const data = await requestJson<{ profile: LearningProfile | null }>(
+      '/api/auth/learning-profile',
+      { method: 'GET' },
+    )
+    return data.profile
+  },
+
+  async getStudentLearningProfile(
+    userId: string,
+  ): Promise<LearningProfile | null> {
+    const data = await requestJson<{ profile: LearningProfile | null }>(
+      `/api/auth/users/${encodeURIComponent(userId)}/learning-profile`,
+      { method: 'GET' },
+    )
+    return data.profile
+  },
+
+  async resetStudentLearningProfile(userId: string): Promise<void> {
+    await requestJson<{ ok: boolean }>(
+      `/api/auth/users/${encodeURIComponent(userId)}/learning-profile`,
+      { method: 'DELETE' },
+    )
   },
 }
