@@ -65,21 +65,59 @@ async function requestJson<T>(
   return envelope.data
 }
 
+export interface AuthSession {
+  user: AuthUser | null
+  impersonator: AuthUser | null
+}
+
 export const authService = {
-  async getSession(): Promise<AuthUser | null> {
+  async getSessionDetails(): Promise<AuthSession> {
     try {
       const response = await fetch(authUrl('/api/auth/me'), {
         method: 'GET',
         credentials: 'include',
       })
-      if (!response.ok) return null
+      if (!response.ok) return { user: null, impersonator: null }
       const envelope = (await response.json()) as {
-        data?: { user?: AuthUser | null }
+        data?: {
+          user?: AuthUser | null
+          impersonator?: AuthUser | null
+        }
       }
-      return envelope.data?.user ?? null
+      return {
+        user: envelope.data?.user ?? null,
+        impersonator: envelope.data?.impersonator ?? null,
+      }
     } catch {
-      return null
+      return { user: null, impersonator: null }
     }
+  },
+
+  async getSession(): Promise<AuthUser | null> {
+    const session = await this.getSessionDetails()
+    return session.user
+  },
+
+  async impersonateUser(
+    userId: string,
+  ): Promise<{ user: AuthUser; impersonator: AuthUser }> {
+    return requestJson<{ user: AuthUser; impersonator: AuthUser }>(
+      '/api/auth/impersonate',
+      {
+        method: 'POST',
+        body: JSON.stringify({ userId }),
+      },
+    )
+  },
+
+  async stopImpersonation(): Promise<AuthUser> {
+    const data = await requestJson<{ user: AuthUser }>(
+      '/api/auth/impersonate/stop',
+      {
+        method: 'POST',
+      },
+    )
+    return data.user
   },
 
   async login(input: { email: string; password: string }): Promise<AuthUser> {

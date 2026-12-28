@@ -7,6 +7,8 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  LogIn,
+  Search,
   Target,
   TrendingUp,
   Users,
@@ -30,6 +32,8 @@ export interface TeacherOverviewPanelProps {
   theme: 'dark' | 'light'
   classOverview: TeacherClassOverview
   totalExercises: number
+  switchingAccount?: boolean
+  onImpersonateStudent?: (userId: string) => void
   onOpenPendingDocs: () => void
 }
 
@@ -125,10 +129,14 @@ export function TeacherOverviewPanel({
   theme,
   classOverview,
   totalExercises,
+  switchingAccount = false,
+  onImpersonateStudent,
   onOpenPendingDocs,
 }: TeacherOverviewPanelProps) {
   const gradientId = `ov-class-area-${useId().replace(/[^a-z0-9]/gi, '')}`
   const isDark = theme === 'dark'
+  const [studentQuery, setStudentQuery] = useState('')
+  const canImpersonate = Boolean(onImpersonateStudent)
 
   const gridStroke = isDark ? 'rgb(148 163 184 / 16%)' : 'rgb(15 23 42 / 10%)'
   const axisTickColor = isDark ? '#94a3b8' : '#475569'
@@ -139,6 +147,7 @@ export function TeacherOverviewPanel({
   const studentChartData = useMemo(
     () =>
       classOverview.students.slice(0, 12).map((s) => ({
+        userId: s.userId,
         name: shortStudentName(s.name),
         fullName: s.name,
         doneCount: s.doneCount,
@@ -146,6 +155,24 @@ export function TeacherOverviewPanel({
       })),
     [classOverview.students],
   )
+
+  const filteredStudents = useMemo(() => {
+    const query = studentQuery.trim().toLowerCase()
+    if (!query) return classOverview.students
+    return classOverview.students.filter((student) =>
+      student.name.toLowerCase().includes(query),
+    )
+  }, [classOverview.students, studentQuery])
+
+  const handleBarClick = (barData: unknown) => {
+    if (!onImpersonateStudent || switchingAccount) return
+    const payload = (barData as { payload?: { userId?: string } } | null)
+      ?.payload
+    const targetId = payload?.userId
+    if (typeof targetId === 'string' && targetId.trim()) {
+      onImpersonateStudent(targetId)
+    }
+  }
 
   const dailyData = useMemo(
     () => classOverview.classDailyActivity.slice(-14),
@@ -227,7 +254,11 @@ export function TeacherOverviewPanel({
           <div className="ov-card-head">
             <div>
               <h3>So sánh tiến độ học sinh</h3>
-              <p>Bài đã làm và lời giải đã duyệt</p>
+              <p>
+                {canImpersonate
+                  ? 'Bài đã làm và lời giải đã duyệt · bấm vào cột để đăng nhập nhanh'
+                  : 'Bài đã làm và lời giải đã duyệt'}
+              </p>
             </div>
             <BarChart3 size={18} aria-hidden="true" />
           </div>
@@ -279,6 +310,11 @@ export function TeacherOverviewPanel({
                           <strong>{row.fullName}</strong>
                           <div>Bài đã làm: {row.doneCount}</div>
                           <div>Lời giải đã duyệt: {row.approvedDocs}</div>
+                          {canImpersonate && (
+                            <div className="ov-tooltip-hint">
+                              Bấm vào cột để đăng nhập nhanh
+                            </div>
+                          )}
                         </div>
                       )
                     }}
@@ -292,6 +328,8 @@ export function TeacherOverviewPanel({
                     fill={doneBarColor}
                     radius={[6, 6, 0, 0]}
                     maxBarSize={28}
+                    cursor={canImpersonate ? 'pointer' : undefined}
+                    onClick={handleBarClick}
                   />
                   <Bar
                     dataKey="approvedDocs"
@@ -299,6 +337,8 @@ export function TeacherOverviewPanel({
                     fill={approvedBarColor}
                     radius={[6, 6, 0, 0]}
                     maxBarSize={28}
+                    cursor={canImpersonate ? 'pointer' : undefined}
+                    onClick={handleBarClick}
                   />
                 </BarChart>
               </ResponsiveContainer>
@@ -386,6 +426,82 @@ export function TeacherOverviewPanel({
             </ResponsiveContainer>
           </div>
         </div>
+      </div>
+
+      <div className="ov-card">
+        <GlassOptic tone={theme} blur={20} />
+        <div className="ov-card-head ov-card-head--wrap">
+          <div>
+            <h3>Học sinh trong lớp</h3>
+            <p>
+              {classOverview.students.length > 0
+                ? `${classOverview.students.length} học sinh · bấm "Đăng nhập" để xem tổng quan dưới tài khoản học sinh.`
+                : 'Chưa có học sinh nào trong lớp.'}
+            </p>
+          </div>
+          {classOverview.students.length > 0 && (
+            <label className="ov-student-search">
+              <Search size={14} aria-hidden="true" />
+              <input
+                type="search"
+                value={studentQuery}
+                onChange={(event) => setStudentQuery(event.target.value)}
+                placeholder="Tìm tên học sinh…"
+                aria-label="Tìm kiếm học sinh trong lớp"
+              />
+            </label>
+          )}
+        </div>
+
+        {filteredStudents.length === 0 ? (
+          <div className="ov-empty-state">
+            <Users size={22} aria-hidden="true" />
+            <p>
+              {classOverview.students.length === 0
+                ? 'Chưa có dữ liệu học sinh để hiển thị.'
+                : 'Không tìm thấy học sinh phù hợp.'}
+            </p>
+          </div>
+        ) : (
+          <div className="ov-student-list">
+            {filteredStudents.map((student) => (
+              <div key={student.userId} className="ov-student-row">
+                <div className="ov-lb-avatar" aria-hidden="true">
+                  {getInitials(student.name)}
+                </div>
+                <div className="ov-lb-info">
+                  <strong>{student.name}</strong>
+                  <span>
+                    Đã làm {student.doneCount}
+                    {totalExercises > 0 ? `/${totalExercises}` : ''} bài ·{' '}
+                    {student.approvedDocs} lời giải đã duyệt
+                    {student.submittedDocs > 0
+                      ? ` · ${student.submittedDocs} chờ duyệt`
+                      : ''}
+                    {student.needsRevisionDocs > 0
+                      ? ` · ${student.needsRevisionDocs} cần sửa`
+                      : ''}
+                  </span>
+                </div>
+                <div className="ov-student-actions">
+                  <span className="ov-student-score">{student.score} điểm</span>
+                  {onImpersonateStudent && (
+                    <button
+                      type="button"
+                      className="button button--secondary ov-student-login-btn"
+                      onClick={() => onImpersonateStudent(student.userId)}
+                      disabled={switchingAccount}
+                      aria-label={`Đăng nhập tài khoản học sinh ${student.name}`}
+                    >
+                      <LogIn size={14} aria-hidden="true" />
+                      <span>Đăng nhập</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="ov-card">

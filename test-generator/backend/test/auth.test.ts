@@ -176,6 +176,114 @@ test('auth flow: register creates student, login/me/logout, profile & password, 
     })
     assert.equal(selfDemote.statusCode, 400)
     assert.equal(selfDemote.json().error.code, 'SELF_DEMOTION_FORBIDDEN')
+
+    // 11. Student cannot impersonate
+    const studentImpersonate = await app.inject({
+      method: 'POST',
+      url: '/api/auth/impersonate',
+      headers: { cookie: studentCookie },
+      payload: { userId: teacherUser.id },
+    })
+    assert.equal(studentImpersonate.statusCode, 403)
+    assert.equal(studentImpersonate.json().error.code, 'TEACHER_REQUIRED')
+
+    // 12. Teacher cannot impersonate self / non-student
+    const selfImpersonate = await app.inject({
+      method: 'POST',
+      url: '/api/auth/impersonate',
+      headers: { cookie: teacherCookie },
+      payload: { userId: teacherUser.id },
+    })
+    assert.equal(selfImpersonate.statusCode, 400)
+    assert.equal(selfImpersonate.json().error.code, 'VALIDATION_ERROR')
+
+    // 13. Teacher impersonates student
+    const impStartRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/impersonate',
+      headers: { cookie: teacherCookie },
+      payload: { userId: regBody.data.user.id },
+    })
+    assert.equal(impStartRes.statusCode, 200)
+    const impStartBody = impStartRes.json()
+    assert.equal(impStartBody.data.user.id, regBody.data.user.id)
+    assert.equal(impStartBody.data.user.role, 'student')
+    assert.equal(impStartBody.data.impersonator.id, teacherUser.id)
+    const impersonatedCookie = extractCookie(impStartRes.headers['set-cookie'])
+
+    // 14. /api/auth/me exposes both student and impersonator
+    const impMeRes = await app.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { cookie: impersonatedCookie },
+    })
+    assert.equal(impMeRes.statusCode, 200)
+    assert.equal(impMeRes.json().data.user.id, regBody.data.user.id)
+    assert.equal(impMeRes.json().data.impersonator.id, teacherUser.id)
+
+    // 15. While impersonating, teacher routes, nested impersonation, and change-password are blocked
+    const impUsersRes = await app.inject({
+      method: 'GET',
+      url: '/api/auth/users',
+      headers: { cookie: impersonatedCookie },
+    })
+    assert.equal(impUsersRes.statusCode, 403)
+    assert.equal(impUsersRes.json().error.code, 'TEACHER_REQUIRED')
+
+    const nestedImpRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/impersonate',
+      headers: { cookie: impersonatedCookie },
+      payload: { userId: regBody.data.user.id },
+    })
+    assert.equal(nestedImpRes.statusCode, 403)
+    assert.equal(nestedImpRes.json().error.code, 'IMPERSONATION_FORBIDDEN')
+
+    const impChangePwRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/change-password',
+      headers: { cookie: impersonatedCookie },
+      payload: {
+        currentPassword: 'NewPassword456!',
+        newPassword: 'AnotherPassword789!',
+      },
+    })
+    assert.equal(impChangePwRes.statusCode, 403)
+    assert.equal(impChangePwRes.json().error.code, 'IMPERSONATION_FORBIDDEN')
+
+    // 16. Stopping impersonation restores teacher session
+    const impStopRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/impersonate/stop',
+      headers: { cookie: impersonatedCookie },
+    })
+    assert.equal(impStopRes.statusCode, 200)
+    assert.equal(impStopRes.json().data.user.id, teacherUser.id)
+    assert.equal(impStopRes.json().data.impersonator, null)
+    const restoredTeacherCookie = extractCookie(
+      impStopRes.headers['set-cookie'],
+    )
+
+    const restoredMeRes = await app.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { cookie: restoredTeacherCookie },
+    })
+    assert.equal(restoredMeRes.statusCode, 200)
+    assert.equal(restoredMeRes.json().data.user.id, teacherUser.id)
+    assert.equal(restoredMeRes.json().data.impersonator, null)
+
+    // 17. Stopping impersonation when not impersonating returns 400
+    const stopInactiveRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/impersonate/stop',
+      headers: { cookie: restoredTeacherCookie },
+    })
+    assert.equal(stopInactiveRes.statusCode, 400)
+    assert.equal(
+      stopInactiveRes.json().error.code,
+      'IMPERSONATION_NOT_ACTIVE',
+    )
   } finally {
     await app.close()
   }

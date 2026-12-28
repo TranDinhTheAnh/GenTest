@@ -339,6 +339,9 @@ function App() {
   const [collapsed, setCollapsed] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null)
+  const [impersonator, setImpersonator] = useState<AuthUser | null>(null)
+  const [switchingAccount, setSwitchingAccount] = useState(false)
+  const [impersonationError, setImpersonationError] = useState<string | null>(null)
   const [authModalOpen, setAuthModalOpen] = useState(false)
   const [openPanel, setOpenPanel] = useState<'notifications' | 'account' | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
@@ -437,13 +440,57 @@ function App() {
 
   useEffect(() => {
     let active = true
-    authService.getSession().then((user) => {
-      if (active) setCurrentUser(user)
+    authService.getSessionDetails().then((session) => {
+      if (!active) return
+      setCurrentUser(session.user)
+      setImpersonator(session.impersonator)
     })
     return () => {
       active = false
     }
   }, [])
+
+  const handleImpersonateStudent = async (userId: string) => {
+    if (switchingAccount) return
+    setSwitchingAccount(true)
+    setImpersonationError(null)
+    try {
+      const session = await authService.impersonateUser(userId)
+      setCurrentUser(session.user)
+      setImpersonator(session.impersonator)
+      setOpenPanel(null)
+      handleNavigate('overview', { replace: true })
+    } catch (err) {
+      setImpersonationError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Không thể đăng nhập vào tài khoản học sinh.',
+      )
+    } finally {
+      setSwitchingAccount(false)
+    }
+  }
+
+  const handleStopImpersonation = async () => {
+    if (switchingAccount) return
+    setSwitchingAccount(true)
+    setImpersonationError(null)
+    try {
+      const teacherUser = await authService.stopImpersonation()
+      setCurrentUser(teacherUser)
+      setImpersonator(null)
+      setOpenPanel(null)
+      handleNavigate('overview', { replace: true })
+    } catch (err) {
+      setImpersonationError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Không thể quay lại tài khoản Giáo viên.',
+      )
+    } finally {
+      setSwitchingAccount(false)
+    }
+  }
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -495,6 +542,8 @@ function App() {
         onLogout={() => {
           void authService.logout()
           setCurrentUser(null)
+          setImpersonator(null)
+          setImpersonationError(null)
           setOpenPanel(null)
           if (activePage === 'account') handleNavigate('overview', { replace: true })
         }}
@@ -596,6 +645,50 @@ function App() {
           </div>
         </header>
 
+        {(impersonator && currentUser) || impersonationError ? (
+          <div className="impersonation-banner" role="status" aria-live="polite">
+            <GlassOptic tone={theme} blur={18} />
+            {impersonator && currentUser ? (
+              <>
+                <div className="impersonation-banner-copy">
+                  <UserRound size={15} aria-hidden="true" />
+                  <span>
+                    Đang đăng nhập tài khoản học sinh{' '}
+                    <strong>{currentUser.name}</strong>
+                    {impersonationError ? ` — ${impersonationError}` : ''}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="button button--primary impersonation-banner-btn"
+                  onClick={() => void handleStopImpersonation()}
+                  disabled={switchingAccount}
+                >
+                  <LogOut size={14} aria-hidden="true" />
+                  <span>
+                    {switchingAccount
+                      ? 'Đang quay lại…'
+                      : 'Quay lại Giáo viên'}
+                  </span>
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="impersonation-banner-copy">
+                  <span>{impersonationError}</span>
+                </div>
+                <button
+                  type="button"
+                  className="button button--secondary impersonation-banner-btn"
+                  onClick={() => setImpersonationError(null)}
+                >
+                  Đóng
+                </button>
+              </>
+            )}
+          </div>
+        ) : null}
+
         <main className="main-scroll">
           {visitedPages.has('overview') && (
             <div
@@ -608,6 +701,8 @@ function App() {
                 today={today}
                 user={currentUser}
                 searchQuery={searchQuery}
+                switchingAccount={switchingAccount}
+                onImpersonateStudent={handleImpersonateStudent}
                 onNavigate={(page) => {
                   handleNavigate(page)
                 }}
@@ -709,6 +804,8 @@ function App() {
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={(user) => {
           setCurrentUser(user)
+          setImpersonator(null)
+          setImpersonationError(null)
           setOpenPanel(null)
         }}
       />

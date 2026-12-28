@@ -26,6 +26,8 @@ export type AuthErrorCode =
   | 'VALIDATION_ERROR'
   | 'USER_NOT_FOUND'
   | 'SELF_DEMOTION_FORBIDDEN'
+  | 'IMPERSONATION_FORBIDDEN'
+  | 'IMPERSONATION_NOT_ACTIVE'
 
 export class AuthError extends Error {
   readonly statusCode: number
@@ -80,6 +82,12 @@ type SessionPayload = {
   sub: string
   role: UserRole
   exp: number
+  impersonatorId?: string
+}
+
+export interface AuthSession {
+  user: PublicUser
+  impersonator: PublicUser | null
 }
 
 function signToken(payload: SessionPayload, secret: string): string {
@@ -115,10 +123,15 @@ function verifyToken(token: string, secret: string): SessionPayload | null {
       return null
     }
     if (parsed.exp <= Math.floor(Date.now() / 1000)) return null
+    const impersonatorId =
+      typeof parsed.impersonatorId === 'string' && parsed.impersonatorId.trim()
+        ? parsed.impersonatorId.trim()
+        : undefined
     return {
       sub: parsed.sub,
       role: parsed.role,
       exp: parsed.exp,
+      ...(impersonatorId ? { impersonatorId } : {}),
     }
   } catch {
     return null
@@ -247,7 +260,7 @@ export function createInMemoryUserRepository(): UserRepository {
 export interface AuthService {
   ensureReady(): Promise<void>
   seedTeacherFromEnv(): Promise<void>
-  issueToken(user: PublicUser): string
+  issueToken(user: PublicUser, options?: { impersonatorId?: string }): string
   register(input: {
     name?: unknown
     email?: unknown
@@ -258,7 +271,15 @@ export interface AuthService {
     email?: unknown
     password?: unknown
   }): Promise<{ user: PublicUser; token: string }>
+  getSessionFromToken(token: string | undefined): Promise<AuthSession | null>
   getUserFromToken(token: string | undefined): Promise<PublicUser | null>
+  startImpersonation(
+    token: string | undefined,
+    targetUserId: unknown,
+  ): Promise<{ user: PublicUser; impersonator: PublicUser; token: string }>
+  stopImpersonation(
+    token: string | undefined,
+  ): Promise<{ user: PublicUser; token: string }>
   updateProfile(
     userId: string,
     input: { name?: unknown; organization?: unknown },
@@ -323,12 +344,18 @@ export function createAuthService(
     await readyPromise
   }
 
-  function issueToken(user: PublicUser): string {
+  function issueToken(
+    user: PublicUser,
+    options?: { impersonatorId?: string },
+  ): string {
     return signToken(
       {
         sub: user.id,
         role: user.role,
         exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
+        ...(options?.impersonatorId
+          ? { impersonatorId: options.impersonatorId }
+          : {}),
       },
       secret,
     )
@@ -426,13 +453,123 @@ export function createAuthService(
       return { user: publicUser, token: issueToken(publicUser) }
     },
 
-    async getUserFromToken(token) {
+    async getSessionFromToken(token) {
       if (!token) return null
       const payload = verifyToken(token, secret)
       if (!payload) return null
       await ensureReady()
       const user = await userRepository.findById(payload.sub)
-      return user ? toPublicUser(user) : null
+      if (!user) return null
+      if (payload.impersonatorId) {
+        const impersonator = await userRepository.findById(payload.impersonatorId)
+        if (!impersonator || impersonator.role !== 'teacher') {
+          return null
+        }
+        return {
+          user: toPublicUser(user),
+          impersonator: toPublicUser(impersonator),
+        }
+      }
+      return { user: toPublicUser(user), impersonator: null }
+    },
+
+    async getUserFromToken(token) {
+      const session = await this.getSessionFromToken(token)
+      return session ? session.user : null
+    },
+
+    async startImpersonation(token, targetUserId) {
+      const session = await this.getSessionFromToken(token)
+      if (!session) {
+        throw new AuthError(
+          'AUTH_REQUIRED',
+          401,
+          'Vui lòng đăng nhập để tiếp tục.',
+        )
+      }
+      if (session.impersonator) {
+        throw new AuthError(
+          'IMPERSONATION_FORBIDDEN',
+          403,
+          'Vui lòng quay lại tài khoản Giáo viên trước khi chuyển sang học sinh khác.',
+        )
+      }
+      if (session.user.role !== 'teacher') {
+        throw new AuthError(
+          'TEACHER_REQUIRED',
+          403,
+          'Chỉ Giáo viên mới có quyền đăng nhập nhanh vào tài khoản học sinh.',
+        )
+      }
+      const userId =
+        typeof targetUserId === 'string' ? targetUserId.trim() : ''
+      if (!userId) {
+        throw new AuthError(
+          'VALIDATION_ERROR',
+          400,
+          'Thiếu mã học sinh cần đăng nhập.',
+        )
+      }
+      const target = await userRepository.findById(userId)
+      if (!target) {
+        throw new AuthError(
+          'USER_NOT_FOUND',
+          404,
+          'Không tìm thấy tài khoản học sinh.',
+        )
+      }
+      if (target.role !== 'student') {
+        throw new AuthError(
+          'VALIDATION_ERROR',
+          400,
+          'Chỉ có thể đăng nhập nhanh vào tài khoản học sinh.',
+        )
+      }
+      const publicTarget = toPublicUser(target)
+      return {
+        user: publicTarget,
+        impersonator: session.user,
+        token: issueToken(publicTarget, { impersonatorId: session.user.id }),
+      }
+    },
+
+    async stopImpersonation(token) {
+      if (!token) {
+        throw new AuthError(
+          'AUTH_REQUIRED',
+          401,
+          'Vui lòng đăng nhập để tiếp tục.',
+        )
+      }
+      const payload = verifyToken(token, secret)
+      if (!payload) {
+        throw new AuthError(
+          'AUTH_REQUIRED',
+          401,
+          'Phiên đăng nhập không hợp lệ hoặc đã hết hạn.',
+        )
+      }
+      if (!payload.impersonatorId) {
+        throw new AuthError(
+          'IMPERSONATION_NOT_ACTIVE',
+          400,
+          'Phiên hiện tại không ở chế độ đóng vai học sinh.',
+        )
+      }
+      await ensureReady()
+      const teacher = await userRepository.findById(payload.impersonatorId)
+      if (!teacher || teacher.role !== 'teacher') {
+        throw new AuthError(
+          'TEACHER_REQUIRED',
+          403,
+          'Không thể khôi phục tài khoản Giáo viên.',
+        )
+      }
+      const publicTeacher = toPublicUser(teacher)
+      return {
+        user: publicTeacher,
+        token: issueToken(publicTeacher),
+      }
     },
 
     async updateProfile(userId, input) {

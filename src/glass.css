@@ -5181,6 +5181,128 @@
   background: rgb(255 255 255 / 68%);
 }
 
+/* Impersonation banner */
+.impersonation-banner {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin: 0 20px 12px;
+  padding: 10px 14px;
+  border: 1px solid rgb(56 189 248 / 45%);
+  border-radius: 14px;
+  background: rgb(14 116 144 / 16%);
+  color: var(--text-primary);
+  font-size: var(--type-secondary-size);
+  overflow: hidden;
+}
+
+.app-shell[data-theme='light'] .impersonation-banner {
+  background: rgb(224 242 254 / 82%);
+  border-color: rgb(2 132 199 / 35%);
+}
+
+.impersonation-banner-copy {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.impersonation-banner-copy svg {
+  flex-shrink: 0;
+  color: var(--app-link);
+}
+
+.impersonation-banner-btn {
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+}
+
+/* Teacher Student List */
+.ov-card-head--wrap {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.ov-student-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 220px;
+  padding: 7px 11px;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: rgb(255 255 255 / 5%);
+  color: var(--text-secondary);
+}
+
+.app-shell[data-theme='light'] .ov-student-search {
+  background: rgb(255 255 255 / 72%);
+}
+
+.ov-student-search input {
+  width: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--type-secondary-size);
+}
+
+.ov-student-list {
+  display: grid;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.ov-student-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 11px 14px;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  background: rgb(255 255 255 / 4%);
+}
+
+.app-shell[data-theme='light'] .ov-student-row {
+  background: rgb(255 255 255 / 68%);
+}
+
+.ov-student-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.ov-student-score {
+  font-size: var(--type-secondary-size);
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-student-login-btn {
+  padding: 7px 12px;
+}
+
+.ov-tooltip-hint {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--app-link);
+}
+
 /* Responsive Overview */
 @media (max-width: 1120px) {
   .ov-kpi-grid {

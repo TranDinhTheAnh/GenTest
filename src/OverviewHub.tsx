@@ -39,6 +39,8 @@ export interface OverviewHubProps {
   today: string
   user: AuthUser | null
   searchQuery: string
+  switchingAccount?: boolean
+  onImpersonateStudent?: (userId: string) => void
   onNavigate: (page: OverviewTargetPage) => void
   onOpenAuthModal: () => void
   onOpenExercisesWithFilter: (opts: { topic?: string; tab?: 'list' | 'docs' }) => void
@@ -110,6 +112,8 @@ export default function OverviewHub({
   theme,
   today,
   user,
+  switchingAccount = false,
+  onImpersonateStudent,
   onNavigate,
   onOpenAuthModal,
   onOpenExercisesWithFilter,
@@ -358,6 +362,8 @@ export default function OverviewHub({
           theme={theme}
           classOverview={stats.classOverview}
           totalExercises={totalExercises}
+          switchingAccount={switchingAccount}
+          onImpersonateStudent={onImpersonateStudent}
           onOpenPendingDocs={() => onOpenExercisesWithFilter({ tab: 'docs' })}
         />
       ) : (
