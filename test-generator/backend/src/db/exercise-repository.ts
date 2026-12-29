@@ -90,6 +90,12 @@ type PgStudentRow = {
   name: string
 }
 
+type PgTopicOrderRow = {
+  topic: string
+  exercise_code: string
+  position: number
+}
+
 function toIso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString()
 }
@@ -236,6 +242,15 @@ CREATE INDEX IF NOT EXISTS exercise_solution_unlocks_unlocked_at_idx ON exercise
 CREATE INDEX IF NOT EXISTS exercise_docs_user_id_idx ON exercise_docs (user_id);
 CREATE INDEX IF NOT EXISTS exercise_docs_status_idx ON exercise_docs (status);
 CREATE INDEX IF NOT EXISTS exercise_docs_updated_at_idx ON exercise_docs (updated_at DESC);
+CREATE TABLE IF NOT EXISTS exercise_topic_order (
+  topic text NOT NULL,
+  exercise_code varchar(64) NOT NULL,
+  position integer NOT NULL,
+  updated_by text NOT NULL DEFAULT '',
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (topic, exercise_code)
+);
+CREATE INDEX IF NOT EXISTS exercise_topic_order_topic_pos_idx ON exercise_topic_order (topic, position);
 `
 
 export function createPostgresExerciseRepository(pool: Pool): ExerciseRepository {
@@ -617,6 +632,52 @@ export function createPostgresExerciseRepository(pool: Pool): ExerciseRepository
         id: row.id,
         name: row.name,
       }))
+    },
+
+    async listTopicOrders(): Promise<Record<string, Record<string, number>>> {
+      await ensureSchema()
+      const result = await pool.query<PgTopicOrderRow>(
+        `SELECT topic, exercise_code, position
+         FROM exercise_topic_order
+         ORDER BY topic ASC, position ASC`,
+      )
+      const orders: Record<string, Record<string, number>> = {}
+      for (const row of result.rows) {
+        if (!orders[row.topic]) {
+          orders[row.topic] = {}
+        }
+        orders[row.topic][row.exercise_code] = Number(row.position)
+      }
+      return orders
+    },
+
+    async setTopicOrder(topic: string, codes: string[], updatedBy: string): Promise<void> {
+      await ensureSchema()
+      const trimmedTopic = topic.trim()
+      const trimmedBy = updatedBy.trim()
+      const client = await pool.connect()
+      try {
+        await client.query('BEGIN')
+        await client.query('DELETE FROM exercise_topic_order WHERE topic = $1', [trimmedTopic])
+        for (let i = 0; i < codes.length; i += 1) {
+          await client.query(
+            `INSERT INTO exercise_topic_order (topic, exercise_code, position, updated_by, updated_at)
+             VALUES ($1, $2, $3, $4, now())`,
+            [trimmedTopic, codes[i].trim(), i + 1, trimmedBy],
+          )
+        }
+        await client.query('COMMIT')
+      } catch (error) {
+        await client.query('ROLLBACK')
+        throw error
+      } finally {
+        client.release()
+      }
+    },
+
+    async clearTopicOrder(topic: string): Promise<void> {
+      await ensureSchema()
+      await pool.query('DELETE FROM exercise_topic_order WHERE topic = $1', [topic.trim()])
     },
   }
 }

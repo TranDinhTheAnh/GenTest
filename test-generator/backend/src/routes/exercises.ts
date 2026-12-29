@@ -28,6 +28,20 @@ export async function registerExerciseRoutes(
     return { data: { logs } }
   })
 
+  app.put('/api/exercises/topic-order', async (request) => {
+    const teacher = await requireTeacher(request, authService)
+    const body = (request.body ?? {}) as { topic?: unknown; codes?: unknown }
+    const data = await exerciseService.setTopicOrder(teacher, body)
+    return { data }
+  })
+
+  app.delete('/api/exercises/topic-order', async (request) => {
+    const teacher = await requireTeacher(request, authService)
+    const query = (request.query ?? {}) as { topic?: unknown }
+    const data = await exerciseService.clearTopicOrder(teacher, query.topic)
+    return { data }
+  })
+
   // Register static/nested /docs routes BEFORE /:code/* routes
   app.get('/api/exercises/docs', async (request) => {
     await requireTeacher(request, authService)

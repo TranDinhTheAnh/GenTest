@@ -90,6 +90,12 @@ type D1StudentRow = {
   name: string
 }
 
+type D1TopicOrderRow = {
+  topic: string
+  exercise_code: string
+  position: number
+}
+
 function normalizeDifficulty(value: string): ExerciseDifficulty {
   if (value === 'Dễ' || value === 'Khó' || value === 'Trung bình') {
     return value
@@ -232,6 +238,15 @@ CREATE INDEX IF NOT EXISTS exercise_solution_unlocks_unlocked_at_idx ON exercise
 CREATE INDEX IF NOT EXISTS exercise_docs_user_id_idx ON exercise_docs (user_id);
 CREATE INDEX IF NOT EXISTS exercise_docs_status_idx ON exercise_docs (status);
 CREATE INDEX IF NOT EXISTS exercise_docs_updated_at_idx ON exercise_docs (updated_at DESC);
+CREATE TABLE IF NOT EXISTS exercise_topic_order (
+  topic TEXT NOT NULL,
+  exercise_code TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  updated_by TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (topic, exercise_code)
+);
+CREATE INDEX IF NOT EXISTS exercise_topic_order_topic_pos_idx ON exercise_topic_order (topic, position);
 `
 
 export function createD1ExerciseRepository(client: D1Client): ExerciseRepository {
@@ -663,6 +678,43 @@ export function createD1ExerciseRepository(client: D1Client): ExerciseRepository
         id: row.id,
         name: row.name,
       }))
+    },
+
+    async listTopicOrders(): Promise<Record<string, Record<string, number>>> {
+      await ensureSchema()
+      const result = await client.query<D1TopicOrderRow>(
+        `SELECT topic, exercise_code, position
+         FROM exercise_topic_order
+         ORDER BY topic ASC, position ASC`,
+      )
+      const orders: Record<string, Record<string, number>> = {}
+      for (const row of result.results) {
+        if (!orders[row.topic]) {
+          orders[row.topic] = {}
+        }
+        orders[row.topic][row.exercise_code] = Number(row.position)
+      }
+      return orders
+    },
+
+    async setTopicOrder(topic: string, codes: string[], updatedBy: string): Promise<void> {
+      await ensureSchema()
+      const now = new Date().toISOString()
+      const trimmedTopic = topic.trim()
+      const trimmedBy = updatedBy.trim()
+      await client.query('DELETE FROM exercise_topic_order WHERE topic = ?', [trimmedTopic])
+      for (let i = 0; i < codes.length; i += 1) {
+        await client.query(
+          `INSERT INTO exercise_topic_order (topic, exercise_code, position, updated_by, updated_at)
+           VALUES (?, ?, ?, ?, ?)`,
+          [trimmedTopic, codes[i].trim(), i + 1, trimmedBy, now],
+        )
+      }
+    },
+
+    async clearTopicOrder(topic: string): Promise<void> {
+      await ensureSchema()
+      await client.query('DELETE FROM exercise_topic_order WHERE topic = ?', [topic.trim()])
     },
   }
 }

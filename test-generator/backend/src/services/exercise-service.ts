@@ -42,6 +42,7 @@ export class ExerciseError extends Error {
 export interface ExerciseItem {
   code: string
   order: number
+  topicOrder?: number
   topic: string
   title: string
   source: string
@@ -315,6 +316,7 @@ export function createInMemoryExerciseRepository(options?: {
   const progressByUser = new Map<string, Map<string, string>>()
   const unlocksByKey = new Map<string, SolutionUnlockLogRecord>()
   const docsByKey = new Map<string, ExerciseDocRecord>()
+  const topicOrders = new Map<string, Map<string, number>>()
   const seedStudents = options?.seedStudents ?? []
 
   const unlockKey = (userId: string, exerciseCode: string) =>
@@ -589,6 +591,29 @@ export function createInMemoryExerciseRepository(options?: {
       }
       return null
     },
+
+    async listTopicOrders() {
+      const result: Record<string, Record<string, number>> = {}
+      for (const [topic, map] of topicOrders.entries()) {
+        result[topic] = {}
+        for (const [code, position] of map.entries()) {
+          result[topic][code] = position
+        }
+      }
+      return result
+    },
+
+    async setTopicOrder(topic: string, codes: string[], _updatedBy: string) {
+      const map = new Map<string, number>()
+      for (let i = 0; i < codes.length; i += 1) {
+        map.set(codes[i].trim(), i + 1)
+      }
+      topicOrders.set(topic.trim(), map)
+    },
+
+    async clearTopicOrder(topic: string) {
+      topicOrders.delete(topic.trim())
+    },
   }
 }
 
@@ -637,6 +662,14 @@ export interface ExerciseService {
     input: ReviewDocInput,
   ): Promise<ExerciseDocRecord>
   getOverviewStats(user: PublicUser | null): Promise<ExerciseOverviewStats>
+  setTopicOrder(
+    teacher: PublicUser,
+    input: { topic?: unknown; codes?: unknown },
+  ): Promise<{ topic: string; codes: string[] }>
+  clearTopicOrder(
+    teacher: PublicUser,
+    rawTopic: unknown,
+  ): Promise<{ topic: string; reset: boolean }>
 }
 
 function mergeExercises(
@@ -672,6 +705,7 @@ function toExerciseItem(
     doneCodes: Set<string>
     unlockedCodes: Set<string>
     docStatuses?: Record<string, ExerciseDocStatus>
+    topicOrder?: number
   },
 ): ExerciseItem {
   const done = context.doneCodes.has(record.code)
@@ -691,6 +725,10 @@ function toExerciseItem(
     done,
     solutionUnlocked,
     canViewSolution,
+  }
+
+  if (typeof context.topicOrder === 'number') {
+    item.topicOrder = context.topicOrder
   }
 
   if (docStatus) {
@@ -816,7 +854,7 @@ export function createExerciseService(
     async list({ user, refresh = false }) {
       const isTeacher = user?.role === 'teacher'
       const forceRefresh = Boolean(refresh && isTeacher)
-      const [{ records, syncedAt }, doneList, unlockedList, docStatuses] =
+      const [{ records, syncedAt }, doneList, unlockedList, docStatuses, topicOrders] =
         await Promise.all([
           loadMergedRecords(forceRefresh),
           user ? repository.listDoneCodes(user.id) : Promise.resolve([]),
@@ -824,6 +862,7 @@ export function createExerciseService(
           user
             ? repository.listUserDocStatuses(user.id)
             : Promise.resolve({} as Record<string, ExerciseDocStatus>),
+          repository.listTopicOrders(),
         ])
 
       const doneCodes = new Set(doneList)
@@ -835,6 +874,7 @@ export function createExerciseService(
           doneCodes,
           unlockedCodes,
           docStatuses,
+          topicOrder: topicOrders[record.topic]?.[record.code],
         }),
       )
 
@@ -1432,6 +1472,98 @@ export function createExerciseService(
       }
 
       return result
+    },
+
+    async setTopicOrder(teacher, input) {
+      const topic = typeof input.topic === 'string' ? input.topic.trim() : ''
+      if (!topic || topic.length > 160) {
+        throw new ExerciseError(
+          'VALIDATION_ERROR',
+          400,
+          'Chủ đề là bắt buộc và tối đa 160 ký tự.',
+        )
+      }
+      if (!Array.isArray(input.codes) || input.codes.length === 0) {
+        throw new ExerciseError(
+          'VALIDATION_ERROR',
+          400,
+          'Danh sách mã bài tập không được để trống.',
+        )
+      }
+      if (input.codes.length > 1000) {
+        throw new ExerciseError(
+          'VALIDATION_ERROR',
+          400,
+          'Số lượng bài tập trong một chủ đề quá lớn.',
+        )
+      }
+
+      const seen = new Set<string>()
+      const codes: string[] = []
+      for (const raw of input.codes) {
+        if (typeof raw !== 'string') {
+          throw new ExerciseError(
+            'VALIDATION_ERROR',
+            400,
+            'Mã bài tập không hợp lệ.',
+          )
+        }
+        const trimmed = raw.trim()
+        if (!trimmed || trimmed.length > 64) {
+          throw new ExerciseError(
+            'VALIDATION_ERROR',
+            400,
+            'Mã bài tập không hợp lệ.',
+          )
+        }
+        if (seen.has(trimmed)) {
+          throw new ExerciseError(
+            'VALIDATION_ERROR',
+            400,
+            `Mã bài tập "${trimmed}" bị trùng lặp trong danh sách.`,
+          )
+        }
+        seen.add(trimmed)
+        codes.push(trimmed)
+      }
+
+      const { records } = await loadMergedRecords(false)
+      const validCodesInTopic = new Set(
+        records.filter((r) => r.topic === topic).map((r) => r.code),
+      )
+      if (validCodesInTopic.size === 0) {
+        throw new ExerciseError(
+          'EXERCISE_NOT_FOUND',
+          404,
+          `Không tìm thấy chủ đề "${topic}".`,
+        )
+      }
+      for (const code of codes) {
+        if (!validCodesInTopic.has(code)) {
+          throw new ExerciseError(
+            'VALIDATION_ERROR',
+            400,
+            `Bài tập "${code}" không thuộc chủ đề "${topic}".`,
+          )
+        }
+      }
+
+      await repository.setTopicOrder(topic, codes, teacher.id)
+      return { topic, codes }
+    },
+
+    async clearTopicOrder(_teacher, rawTopic) {
+      const topic = typeof rawTopic === 'string' ? rawTopic.trim() : ''
+      if (!topic || topic.length > 160) {
+        throw new ExerciseError(
+          'VALIDATION_ERROR',
+          400,
+          'Chủ đề là bắt buộc và tối đa 160 ký tự.',
+        )
+      }
+      await ensureReady()
+      await repository.clearTopicOrder(topic)
+      return { topic, reset: true }
     },
   }
 }

@@ -132,4 +132,7 @@ export interface ExerciseRepository {
   listUserDocs(userId: string): Promise<ExerciseDocRecord[]>
   listAllDoneProgress(): Promise<Array<{ userId: string; exerciseCode: string; updatedAt: string }>>
   listStudents(): Promise<Array<{ id: string; name: string }>>
+  listTopicOrders(): Promise<Record<string, Record<string, number>>>
+  setTopicOrder(topic: string, codes: string[], updatedBy: string): Promise<void>
+  clearTopicOrder(topic: string): Promise<void>
 }

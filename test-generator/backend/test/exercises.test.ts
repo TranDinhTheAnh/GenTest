@@ -999,3 +999,157 @@ test('overview-stats API: guest zeros, student streak/docs/leaderboard without e
     await app.close()
   }
 })
+
+test('topic-order API: auth/RBAC, validation, persistence in GET /api/exercises, and reset', async () => {
+  const MULTI_TOPIC_CSV = `\uFEFFSTT,Mã bài,Chủ đề,Tên bài,Nguồn,Độ khó,PDF_ID,Link đề bài,Link PDF lời giải (GV),Tên file PDF,Ý tưởng chính
+1,DP01,Quy hoạch động,Bài 1,CSES,Dễ,,https://example.com/1,,,
+2,DP02,Quy hoạch động,Bài 2,CSES,Trung bình,,https://example.com/2,,,
+3,DP03,Quy hoạch động,Bài 3,CSES,Khó,,https://example.com/3,,,
+4,GR01,Đồ thị,Bài đồ thị 1,VNOJ,Dễ,,https://example.com/4,,,
+`
+
+  const sheetLoader = createExerciseSheetLoader({
+    url: 'https://example.com/topic-order.csv',
+    fetchImpl: async () => new Response(MULTI_TOPIC_CSV, { status: 200 }),
+  })
+
+  const app = await createApp({
+    projectRepository: createStubProjectRepository(),
+    userRepository: createInMemoryUserRepository(),
+    exerciseRepository: createInMemoryExerciseRepository(),
+    exerciseSheetLoader: sheetLoader,
+    logger: false,
+  })
+
+  try {
+    // 1. Guest gets 401
+    const guestPut = await app.inject({
+      method: 'PUT',
+      url: '/api/exercises/topic-order',
+      payload: { topic: 'Quy hoạch động', codes: ['DP03', 'DP01', 'DP02'] },
+    })
+    assert.equal(guestPut.statusCode, 401)
+
+    const guestDel = await app.inject({
+      method: 'DELETE',
+      url: `/api/exercises/topic-order?topic=${encodeURIComponent('Quy hoạch động')}`,
+    })
+    assert.equal(guestDel.statusCode, 401)
+
+    // 2. Student gets 403 TEACHER_REQUIRED
+    const sReg = await app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: {
+        name: 'Học sinh Test',
+        email: 'order-student@testgen.local',
+        password: 'Password123!',
+      },
+    })
+    assert.equal(sReg.statusCode, 201)
+    const sCookie = extractCookie(sReg.headers['set-cookie'])
+
+    const sPut = await app.inject({
+      method: 'PUT',
+      url: '/api/exercises/topic-order',
+      headers: { cookie: sCookie },
+      payload: { topic: 'Quy hoạch động', codes: ['DP03', 'DP01', 'DP02'] },
+    })
+    assert.equal(sPut.statusCode, 403)
+    assert.equal(sPut.json().error.code, 'TEACHER_REQUIRED')
+
+    const sDel = await app.inject({
+      method: 'DELETE',
+      url: `/api/exercises/topic-order?topic=${encodeURIComponent('Quy hoạch động')}`,
+      headers: { cookie: sCookie },
+    })
+    assert.equal(sDel.statusCode, 403)
+    assert.equal(sDel.json().error.code, 'TEACHER_REQUIRED')
+
+    // 3. Teacher login
+    const tLogin = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { email: 'teacher@testgen.local', password: 'Teacher@123456' },
+    })
+    assert.equal(tLogin.statusCode, 200)
+    const tCookie = extractCookie(tLogin.headers['set-cookie'])
+
+    // Validation errors
+    const emptyRes = await app.inject({
+      method: 'PUT',
+      url: '/api/exercises/topic-order',
+      headers: { cookie: tCookie },
+      payload: { topic: 'Quy hoạch động', codes: [] },
+    })
+    assert.equal(emptyRes.statusCode, 400)
+
+    const dupRes = await app.inject({
+      method: 'PUT',
+      url: '/api/exercises/topic-order',
+      headers: { cookie: tCookie },
+      payload: { topic: 'Quy hoạch động', codes: ['DP01', 'DP01'] },
+    })
+    assert.equal(dupRes.statusCode, 400)
+
+    const wrongTopicRes = await app.inject({
+      method: 'PUT',
+      url: '/api/exercises/topic-order',
+      headers: { cookie: tCookie },
+      payload: { topic: 'Quy hoạch động', codes: ['DP01', 'GR01'] },
+    })
+    assert.equal(wrongTopicRes.statusCode, 400)
+
+    // 4. Teacher saves custom order (Khó -> Dễ -> Trung bình)
+    const saveRes = await app.inject({
+      method: 'PUT',
+      url: '/api/exercises/topic-order',
+      headers: { cookie: tCookie },
+      payload: { topic: 'Quy hoạch động', codes: ['DP03', 'DP01', 'DP02'] },
+    })
+    assert.equal(saveRes.statusCode, 200)
+    assert.deepEqual(saveRes.json().data, {
+      topic: 'Quy hoạch động',
+      codes: ['DP03', 'DP01', 'DP02'],
+    })
+
+    // Guest, student, and teacher all see topicOrder reflected in GET /api/exercises
+    const listRes = await app.inject({
+      method: 'GET',
+      url: '/api/exercises',
+      headers: { cookie: sCookie },
+    })
+    assert.equal(listRes.statusCode, 200)
+    const list = listRes.json().data.exercises as Array<{ code: string; topicOrder?: number }>
+    assert.equal(list.find((e) => e.code === 'DP03')?.topicOrder, 1)
+    assert.equal(list.find((e) => e.code === 'DP01')?.topicOrder, 2)
+    assert.equal(list.find((e) => e.code === 'DP02')?.topicOrder, 3)
+    assert.equal(list.find((e) => e.code === 'GR01')?.topicOrder, undefined)
+
+    // 5. Teacher resets custom order
+    const resetRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/exercises/topic-order?topic=${encodeURIComponent('Quy hoạch động')}`,
+      headers: { cookie: tCookie },
+    })
+    assert.equal(resetRes.statusCode, 200)
+    assert.deepEqual(resetRes.json().data, {
+      topic: 'Quy hoạch động',
+      reset: true,
+    })
+
+    const afterResetRes = await app.inject({
+      method: 'GET',
+      url: '/api/exercises',
+    })
+    const afterReset = afterResetRes.json().data.exercises as Array<{
+      code: string
+      topicOrder?: number
+    }>
+    for (const ex of afterReset) {
+      assert.equal(ex.topicOrder, undefined)
+    }
+  } finally {
+    await app.close()
+  }
+})

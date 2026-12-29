@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   BookOpen,
   Check,
   ChevronDown,
@@ -10,6 +13,7 @@ import {
   ExternalLink,
   FilePenLine,
   FileText,
+  GripVertical,
   History,
   LayoutList,
   Lightbulb,
@@ -18,6 +22,7 @@ import {
   LockOpen,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
   Trash2,
@@ -106,6 +111,18 @@ const DIFFICULTY_RANK: Record<ExerciseDifficulty, number> = {
 const compareDifficultyAsc = (a: ExerciseItem, b: ExerciseItem) =>
   (DIFFICULTY_RANK[a.difficulty] ?? 99) - (DIFFICULTY_RANK[b.difficulty] ?? 99)
 
+const compareInTopic = (a: ExerciseItem, b: ExerciseItem) => {
+  const aHas = typeof a.topicOrder === 'number'
+  const bHas = typeof b.topicOrder === 'number'
+  if (aHas && bHas) return a.topicOrder! - b.topicOrder!
+  if (aHas !== bHas) return aHas ? -1 : 1
+  return (
+    compareDifficultyAsc(a, b) ||
+    a.order - b.order ||
+    compareNaturalAsc(a.code, b.code)
+  )
+}
+
 const compareExercisesAsc = (a: ExerciseItem, b: ExerciseItem) =>
   compareDifficultyAsc(a, b) ||
   compareNaturalAsc(a.topic, b.topic) ||
@@ -181,6 +198,12 @@ export default function ExercisesPage({
   const [addModalOpen, setAddModalOpen] = useState(false)
   const [docModalExercise, setDocModalExercise] = useState<ExerciseItem | null>(null)
   const [pendingDocsCount, setPendingDocsCount] = useState(0)
+
+  const [reorderingTopic, setReorderingTopic] = useState<string | null>(null)
+  const [reorderDraftCodes, setReorderDraftCodes] = useState<string[]>([])
+  const [savingOrder, setSavingOrder] = useState(false)
+  const [draggedCode, setDraggedCode] = useState<string | null>(null)
+  const [dragOverCode, setDragOverCode] = useState<string | null>(null)
 
   const [logs, setLogs] = useState<SolutionUnlockLog[]>([])
   const [loadingLogs, setLoadingLogs] = useState(false)
@@ -474,12 +497,7 @@ export default function ExercisesPage({
     return Array.from(groups.entries())
       .sort(([topicA], [topicB]) => compareNaturalAsc(topicA, topicB))
       .map(([topic, items]) => {
-        const sortedItems = [...items].sort(
-          (a, b) =>
-            compareDifficultyAsc(a, b) ||
-            a.order - b.order ||
-            compareNaturalAsc(a.code, b.code),
-        )
+        const sortedItems = [...items].sort(compareInTopic)
         const doneInTopic = sortedItems.filter((item) => isExerciseDone(item)).length
         return { topic, items: sortedItems, doneInTopic }
       })
@@ -492,6 +510,14 @@ export default function ExercisesPage({
     selectedDifficulty !== 'all' ||
     selectedStatus !== 'all'
 
+  const canReorderTopics =
+    teacher &&
+    viewMode === 'topic' &&
+    searchQuery.trim() === '' &&
+    selectedSource === 'all' &&
+    selectedDifficulty === 'all' &&
+    selectedStatus === 'all'
+
   const handleResetFilters = () => {
     setSearchQuery('')
     setSelectedTopic('all')
@@ -499,6 +525,104 @@ export default function ExercisesPage({
     setSelectedDifficulty('all')
     setSelectedStatus('all')
     onRouteParamsChange?.({ tab: effectiveTab, topic: 'all', q: '', status: 'all' })
+  }
+
+  const handleStartReorder = (topic: string, items: ExerciseItem[]) => {
+    if (reorderingTopic === topic) {
+      setReorderingTopic(null)
+      setReorderDraftCodes([])
+      setDraggedCode(null)
+      setDragOverCode(null)
+      return
+    }
+    setReorderingTopic(topic)
+    setReorderDraftCodes(items.map((item) => item.code))
+    setDraggedCode(null)
+    setDragOverCode(null)
+    setExpandedTopics((prev) => ({ ...prev, [topic]: true }))
+    setActionFeedback(null)
+  }
+
+  const handleCancelReorder = () => {
+    setReorderingTopic(null)
+    setReorderDraftCodes([])
+    setDraggedCode(null)
+    setDragOverCode(null)
+  }
+
+  const handleMoveDraftItem = (fromIndex: number, toIndex: number) => {
+    setReorderDraftCodes((prev) => {
+      if (
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= prev.length ||
+        toIndex >= prev.length ||
+        fromIndex === toIndex
+      ) {
+        return prev
+      }
+      const next = [...prev]
+      const [moved] = next.splice(fromIndex, 1)
+      next.splice(toIndex, 0, moved)
+      return next
+    })
+  }
+
+  const handleSaveTopicOrder = async (topic: string) => {
+    if (reorderDraftCodes.length === 0) return
+    setSavingOrder(true)
+    setError(null)
+    try {
+      const saved = await exerciseService.setTopicOrder(topic, reorderDraftCodes)
+      const orderByCode = new Map<string, number>()
+      saved.codes.forEach((code, idx) => orderByCode.set(code, idx + 1))
+      setExercises((prev) =>
+        prev.map((row) =>
+          row.topic === topic
+            ? { ...row, topicOrder: orderByCode.get(row.code) }
+            : row,
+        ),
+      )
+      setReorderingTopic(null)
+      setReorderDraftCodes([])
+      setDraggedCode(null)
+      setDragOverCode(null)
+      setActionFeedback(`Đã lưu thứ tự cho chủ đề "${topic}".`)
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Không thể lưu thứ tự bài tập.',
+      )
+    } finally {
+      setSavingOrder(false)
+    }
+  }
+
+  const handleResetTopicOrder = async (topic: string) => {
+    setSavingOrder(true)
+    setError(null)
+    try {
+      await exerciseService.clearTopicOrder(topic)
+      setExercises((prev) =>
+        prev.map((row) =>
+          row.topic === topic ? { ...row, topicOrder: undefined } : row,
+        ),
+      )
+      setReorderingTopic(null)
+      setReorderDraftCodes([])
+      setDraggedCode(null)
+      setDragOverCode(null)
+      setActionFeedback(`Đã đặt lại thứ tự mặc định cho chủ đề "${topic}".`)
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Không thể đặt lại thứ tự bài tập.',
+      )
+    } finally {
+      setSavingOrder(false)
+    }
   }
 
   const handleToggleDone = async (item: ExerciseItem) => {
@@ -1210,19 +1334,27 @@ export default function ExercisesPage({
           ) : viewMode === 'topic' ? (
             <div className="exercises-groups">
               {groupedByTopic.map(({ topic, items, doneInTopic }) => {
-                const isOpen = hasActiveFilters
-                  ? expandedTopics[topic] !== false
-                  : Boolean(expandedTopics[topic])
+                const isReordering = canReorderTopics && reorderingTopic === topic
+                const isOpen = isReordering
+                  ? true
+                  : hasActiveFilters
+                    ? expandedTopics[topic] !== false
+                    : Boolean(expandedTopics[topic])
                 const groupPct =
                   items.length > 0 ? Math.round((doneInTopic / items.length) * 100) : 0
+                const hasCustomOrder = items.some(
+                  (item) => typeof item.topicOrder === 'number',
+                )
+                const draftItems = isReordering
+                  ? reorderDraftCodes
+                      .map((code) => items.find((item) => item.code === code))
+                      .filter((item): item is ExerciseItem => Boolean(item))
+                  : []
                 return (
                   <section key={topic} className="exercises-group">
                     <GlassOptic tone={theme} blur={18} />
-                    <button
-                      type="button"
+                    <div
                       className={`exercises-group-header${groupPct >= 100 ? ' exercises-group-header--complete' : ''}`}
-                      aria-expanded={isOpen}
-                      onClick={() => toggleTopicAccordion(topic)}
                     >
                       {groupPct > 0 && (
                         <span
@@ -1242,16 +1374,48 @@ export default function ExercisesPage({
                           <span className="exercises-group-bubble exercises-group-bubble--6" />
                         </span>
                       )}
-                      <span className="exercises-group-chevron" aria-hidden="true">
-                        {isOpen ? <ChevronDown size={17} /> : <ChevronRight size={17} />}
-                      </span>
-                      <span className="exercises-group-title">{topic}</span>
-                      <span className="exercises-group-meta">
-                        <span className="exercises-group-count">
-                          {doneInTopic}/{items.length} bài · {groupPct}%
+                      <button
+                        type="button"
+                        className="exercises-group-toggle"
+                        aria-expanded={isOpen}
+                        onClick={() => toggleTopicAccordion(topic)}
+                      >
+                        <span className="exercises-group-chevron" aria-hidden="true">
+                          {isOpen ? <ChevronDown size={17} /> : <ChevronRight size={17} />}
                         </span>
-                      </span>
-                    </button>
+                        <span className="exercises-group-title">{topic}</span>
+                        <span className="exercises-group-meta">
+                          {hasCustomOrder && (
+                            <span
+                              className="exercises-group-custom-badge"
+                              title="Thứ tự đã được giáo viên tùy chỉnh"
+                            >
+                              Đã sắp xếp
+                            </span>
+                          )}
+                          <span className="exercises-group-count">
+                            {doneInTopic}/{items.length} bài · {groupPct}%
+                          </span>
+                        </span>
+                      </button>
+
+                      {canReorderTopics && (items.length > 1 || hasCustomOrder) && (
+                        <button
+                          type="button"
+                          className={`exercises-reorder-trigger${isReordering ? ' exercises-reorder-trigger--active' : ''}`}
+                          aria-pressed={isReordering}
+                          title={
+                            isReordering
+                              ? 'Đóng chế độ sắp xếp'
+                              : `Sắp xếp thứ tự bài trong chủ đề ${topic}`
+                          }
+                          onClick={() => handleStartReorder(topic, items)}
+                        >
+                          <ArrowUpDown size={13} aria-hidden="true" />
+                          <span>{isReordering ? 'Đang sắp xếp' : 'Sắp xếp'}</span>
+                        </button>
+                      )}
+                    </div>
 
                     <AnimatePresence initial={false}>
                       {isOpen && (
@@ -1262,7 +1426,146 @@ export default function ExercisesPage({
                           exit={isReducedMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
                           transition={{ duration: isReducedMotion ? 0.08 : 0.2 }}
                         >
-                          {items.map((item) => renderExerciseRow(item, false))}
+                          {isReordering ? (
+                            <div className="exercises-reorder-panel">
+                              <div className="exercises-reorder-bar">
+                                <span className="exercises-reorder-hint">
+                                  Kéo thả hoặc dùng mũi tên để đổi thứ tự bài trong chủ đề.
+                                </span>
+                                <div className="exercises-reorder-actions">
+                                  {hasCustomOrder && (
+                                    <button
+                                      type="button"
+                                      className="exercises-reorder-reset"
+                                      disabled={savingOrder}
+                                      onClick={() => void handleResetTopicOrder(topic)}
+                                    >
+                                      <RotateCcw size={13} aria-hidden="true" />
+                                      <span>Đặt lại mặc định</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="exercises-reorder-cancel"
+                                    disabled={savingOrder}
+                                    onClick={handleCancelReorder}
+                                  >
+                                    Hủy
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="button button--primary exercises-reorder-save"
+                                    disabled={savingOrder}
+                                    onClick={() => void handleSaveTopicOrder(topic)}
+                                  >
+                                    {savingOrder ? 'Đang lưu…' : 'Lưu thứ tự'}
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="exercises-reorder-list">
+                                {draftItems.map((item, idx) => {
+                                  const isDragging = draggedCode === item.code
+                                  const isDragOver =
+                                    dragOverCode === item.code && draggedCode !== item.code
+                                  return (
+                                    <div
+                                      key={item.code}
+                                      draggable={!savingOrder}
+                                      onDragStart={(event) => {
+                                        setDraggedCode(item.code)
+                                        event.dataTransfer.effectAllowed = 'move'
+                                        event.dataTransfer.setData('text/plain', item.code)
+                                      }}
+                                      onDragOver={(event) => {
+                                        event.preventDefault()
+                                        event.dataTransfer.dropEffect = 'move'
+                                        if (dragOverCode !== item.code) {
+                                          setDragOverCode(item.code)
+                                        }
+                                      }}
+                                      onDragLeave={() => {
+                                        if (dragOverCode === item.code) {
+                                          setDragOverCode(null)
+                                        }
+                                      }}
+                                      onDrop={(event) => {
+                                        event.preventDefault()
+                                        const fromCode =
+                                          draggedCode ||
+                                          event.dataTransfer.getData('text/plain')
+                                        const fromIdx = reorderDraftCodes.indexOf(fromCode)
+                                        if (fromIdx !== -1 && fromIdx !== idx) {
+                                          handleMoveDraftItem(fromIdx, idx)
+                                        }
+                                        setDraggedCode(null)
+                                        setDragOverCode(null)
+                                      }}
+                                      onDragEnd={() => {
+                                        setDraggedCode(null)
+                                        setDragOverCode(null)
+                                      }}
+                                      className={`exercises-reorder-row${isDragging ? ' exercises-reorder-row--dragging' : ''}${isDragOver ? ' exercises-reorder-row--over' : ''}`}
+                                    >
+                                      <span
+                                        className="exercises-reorder-grip"
+                                        aria-hidden="true"
+                                      >
+                                        <GripVertical size={15} />
+                                      </span>
+                                      <span className="exercises-reorder-index">
+                                        {idx + 1}
+                                      </span>
+                                      <div className="exercises-reorder-info">
+                                        <span className="exercises-reorder-title">
+                                          {item.title}
+                                        </span>
+                                        <div className="exercises-item-meta">
+                                          <span className="exercises-code">{item.code}</span>
+                                          {item.source && (
+                                            <span className="exercises-source-tag">
+                                              {item.source}
+                                            </span>
+                                          )}
+                                          <span
+                                            className={`exercises-difficulty exercises-difficulty--${difficultyTone(item.difficulty)}`}
+                                          >
+                                            {item.difficulty}
+                                          </span>
+                                        </div>
+                                      </div>
+                                      <div className="exercises-reorder-arrows">
+                                        <button
+                                          type="button"
+                                          className="exercises-reorder-arrow"
+                                          disabled={savingOrder || idx === 0}
+                                          aria-label={`Di chuyển bài ${item.code} lên`}
+                                          title="Di chuyển lên"
+                                          onClick={() => handleMoveDraftItem(idx, idx - 1)}
+                                        >
+                                          <ArrowUp size={14} aria-hidden="true" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="exercises-reorder-arrow"
+                                          disabled={
+                                            savingOrder || idx === draftItems.length - 1
+                                          }
+                                          aria-label={`Di chuyển bài ${item.code} xuống`}
+                                          title="Di chuyển xuống"
+                                          onClick={() => handleMoveDraftItem(idx, idx + 1)}
+                                        >
+                                          <ArrowDown size={14} aria-hidden="true" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )
+                                })}
+                              </div>
+                            </div>
+                          ) : (
+                            items.map((item) => renderExerciseRow(item, false))
+                          )}
                         </motion.div>
                       )}
                     </AnimatePresence>

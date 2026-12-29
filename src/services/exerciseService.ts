@@ -38,6 +38,7 @@ export interface ReviewExerciseDocInput {
 export interface ExerciseItem {
   code: string
   order: number
+  topicOrder?: number
   topic: string
   title: string
   source: string
@@ -408,5 +409,29 @@ export const exerciseService = {
     return requestJson<ExerciseOverviewStats>('/api/exercises/overview-stats', {
       method: 'GET',
     })
+  },
+
+  async setTopicOrder(
+    topic: string,
+    codes: string[],
+  ): Promise<{ topic: string; codes: string[] }> {
+    return requestJson<{ topic: string; codes: string[] }>(
+      '/api/exercises/topic-order',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ topic, codes }),
+      },
+    )
+  },
+
+  async clearTopicOrder(
+    topic: string,
+  ): Promise<{ topic: string; reset: boolean }> {
+    return requestJson<{ topic: string; reset: boolean }>(
+      `/api/exercises/topic-order?topic=${encodeURIComponent(topic)}`,
+      {
+        method: 'DELETE',
+      },
+    )
   },
 }
