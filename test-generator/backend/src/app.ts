@@ -116,33 +116,63 @@ const AUTH_RATE_LIMITED_PATHS = new Set([
   '/api/auth/change-password',
 ])
 
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]'
+}
+
 function isAllowedOrigin(
   originHeader: string,
   hostHeader: string | undefined,
+  forwardedHostHeader: string | string[] | undefined,
   corsOrigin: CorsOriginOption,
 ): boolean {
   const normalized = originHeader.trim().replace(/\/+$/, '')
   if (!normalized) return false
 
-  if (typeof corsOrigin === 'string') {
-    if (normalized === corsOrigin.trim().replace(/\/+$/, '')) return true
-  } else if (Array.isArray(corsOrigin)) {
-    if (
-      corsOrigin.some(
-        (allowed) => normalized === allowed.trim().replace(/\/+$/, ''),
-      )
-    ) {
-      return true
+  let originUrl: URL
+  try {
+    originUrl = new URL(normalized)
+  } catch {
+    return false
+  }
+
+  const allowedOrigins =
+    typeof corsOrigin === 'string'
+      ? [corsOrigin]
+      : Array.isArray(corsOrigin)
+        ? corsOrigin
+        : []
+
+  for (const rawAllowed of allowedOrigins) {
+    const allowed = rawAllowed.trim().replace(/\/+$/, '')
+    if (!allowed) continue
+    if (normalized === allowed) return true
+    try {
+      const allowedUrl = new URL(allowed)
+      if (
+        isLoopbackHost(originUrl.hostname) &&
+        isLoopbackHost(allowedUrl.hostname) &&
+        originUrl.port === allowedUrl.port
+      ) {
+        return true
+      }
+    } catch {
+      // Ignore invalid allowed origin entries.
     }
   }
 
-  if (hostHeader) {
-    try {
-      const originHost = new URL(normalized).host
-      if (originHost === hostHeader.trim()) return true
-    } catch {
-      return false
-    }
+  const candidateHosts: string[] = []
+  if (hostHeader) candidateHosts.push(hostHeader.trim())
+  const forwardedRaw = Array.isArray(forwardedHostHeader)
+    ? forwardedHostHeader[0]
+    : forwardedHostHeader
+  if (forwardedRaw) {
+    const firstForwarded = forwardedRaw.split(',')[0]?.trim()
+    if (firstForwarded) candidateHosts.push(firstForwarded)
+  }
+
+  for (const candidate of candidateHosts) {
+    if (originUrl.host === candidate) return true
   }
 
   return false
@@ -200,20 +230,28 @@ export async function createApp({
     if (!pathname.startsWith('/api/')) return
 
     if (STATE_CHANGING_METHODS.has(request.method)) {
+      const fetchSite = request.headers['sec-fetch-site']
+      const isSameOriginFetch = fetchSite === 'same-origin'
       const originHeader = request.headers.origin
-      if (typeof originHeader === 'string' && originHeader.trim()) {
-        if (!isAllowedOrigin(originHeader, request.headers.host, corsOrigin)) {
-          return reply.code(403).send({
-            error: {
-              code: 'CSRF_ORIGIN_MISMATCH',
-              message: 'Nguồn yêu cầu không hợp lệ.',
-              requestId: request.id,
-            },
-          })
-        }
-      } else {
-        const fetchSite = request.headers['sec-fetch-site']
-        if (
+      if (!isSameOriginFetch) {
+        if (typeof originHeader === 'string' && originHeader.trim()) {
+          if (
+            !isAllowedOrigin(
+              originHeader,
+              request.headers.host,
+              request.headers['x-forwarded-host'],
+              corsOrigin,
+            )
+          ) {
+            return reply.code(403).send({
+              error: {
+                code: 'CSRF_ORIGIN_MISMATCH',
+                message: 'Nguồn yêu cầu không hợp lệ.',
+                requestId: request.id,
+              },
+            })
+          }
+        } else if (
           typeof fetchSite === 'string' &&
           fetchSite !== 'same-origin' &&
           fetchSite !== 'none'

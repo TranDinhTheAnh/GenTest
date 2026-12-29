@@ -183,7 +183,7 @@ export const authService = {
     } catch {
       throw new Error('Không thể kết nối tới máy chủ để đăng xuất. Vui lòng thử lại.')
     }
-    if (!response.ok) {
+    if (!response.ok && response.status !== 401) {
       throw new Error(await parseErrorMessage(response))
     }
   },
