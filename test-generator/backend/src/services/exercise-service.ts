@@ -555,6 +555,10 @@ export function createInMemoryExerciseRepository(options?: {
   }
 }
 
+export interface TeacherExerciseDoc extends ExerciseDocRecord {
+  problemUrl?: string
+}
+
 export interface ExerciseService {
   list(options: {
     user: PublicUser | null
@@ -587,7 +591,7 @@ export interface ExerciseService {
   listAllDocs(filter?: {
     status?: unknown
     userId?: unknown
-  }): Promise<ExerciseDocRecord[]>
+  }): Promise<TeacherExerciseDoc[]>
   reviewDoc(
     teacher: PublicUser,
     docId: string,
@@ -728,6 +732,33 @@ export function createExerciseService(
       additions,
       deletedCodes,
       syncedAt: sheetData.syncedAt,
+    }
+  }
+
+  async function loadProblemUrlMap(): Promise<Map<string, string>> {
+    const urlByCode = new Map<string, string>()
+    try {
+      const { records } = await loadMergedRecords(false)
+      for (const record of records) {
+        const trimmed = record.problemUrl.trim()
+        if (trimmed) {
+          urlByCode.set(record.code.trim().toLowerCase(), trimmed)
+        }
+      }
+      return urlByCode
+    } catch {
+      try {
+        const additions = await repository.listAdditions()
+        for (const addition of additions) {
+          const trimmed = addition.problemUrl.trim()
+          if (trimmed) {
+            urlByCode.set(addition.code.trim().toLowerCase(), trimmed)
+          }
+        }
+      } catch {
+        // Ignore enrichment errors so teacher doc listing never fails
+      }
+      return urlByCode
     }
   }
 
@@ -1021,7 +1052,13 @@ export function createExerciseService(
       if (typeof filter?.userId === 'string' && filter.userId.trim()) {
         parsed.userId = filter.userId.trim()
       }
-      return repository.listAllDocs(parsed)
+      const docs = await repository.listAllDocs(parsed)
+      if (docs.length === 0) return docs
+      const urlByCode = await loadProblemUrlMap()
+      return docs.map((doc) => {
+        const problemUrl = urlByCode.get(doc.exerciseCode.trim().toLowerCase())
+        return problemUrl ? { ...doc, problemUrl } : doc
+      })
     },
 
     async reviewDoc(teacher, rawDocId, input) {

@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   Code2,
+  ExternalLink,
   FileText,
   Lightbulb,
   MessageSquarePlus,
@@ -39,11 +40,13 @@ import {
   exerciseService,
   type ExerciseDoc,
   type ExerciseDocStatus,
+  type ExerciseItem,
 } from '../services/exerciseService'
 import { scoreSearchMatch } from '../lib/search'
 
 export interface TeacherDocsPanelProps {
   theme: 'dark' | 'light'
+  exercises?: ExerciseItem[]
   initialQuery?: string
   onPendingCountChange?: (count: number) => void
   onDocReviewed?: (doc: ExerciseDoc) => void
@@ -108,8 +111,23 @@ function truncateQuote(quote: string, maxLen = 78): string {
   return `${clean.slice(0, maxLen)}…`
 }
 
+function toSafeExternalUrl(raw?: string | null): string | null {
+  const trimmed = raw?.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href
+    }
+  } catch {
+    // Invalid URL
+  }
+  return null
+}
+
 export function TeacherDocsPanel({
   theme,
+  exercises,
   initialQuery,
   onPendingCountChange,
   onDocReviewed,
@@ -281,6 +299,25 @@ export function TeacherDocsPanel({
     }
     return filteredDocs[0] ?? null
   }, [filteredDocs, selectedId])
+
+  const problemUrlByCode = useMemo(() => {
+    const map = new Map<string, string>()
+    if (!exercises) return map
+    for (const item of exercises) {
+      const safeUrl = toSafeExternalUrl(item.problemUrl)
+      if (safeUrl) {
+        map.set(item.code.trim().toLowerCase(), safeUrl)
+      }
+    }
+    return map
+  }, [exercises])
+
+  const selectedProblemUrl = useMemo(() => {
+    if (!selectedDoc) return null
+    const directUrl = toSafeExternalUrl(selectedDoc.problemUrl)
+    if (directUrl) return directUrl
+    return problemUrlByCode.get(selectedDoc.exerciseCode.trim().toLowerCase()) ?? null
+  }, [selectedDoc, problemUrlByCode])
 
   const parsedContent = useMemo(
     () => parseExerciseDocContent(selectedDoc?.content),
@@ -461,7 +498,11 @@ export function TeacherDocsPanel({
         teacherFeedback: serialized,
       })
       setDocs((prev) =>
-        prev.map((doc) => (doc.id === updated.id ? updated : doc)),
+        prev.map((doc) =>
+          doc.id === updated.id
+            ? { ...updated, problemUrl: updated.problemUrl ?? doc.problemUrl }
+            : doc,
+        ),
       )
       setFeedbackDrafts((prev) => ({
         ...prev,
@@ -700,6 +741,19 @@ export function TeacherDocsPanel({
               <div className="exrev-detail-exercise">
                 <span className="exrev-item-code">{selectedDoc.exerciseCode}</span>
                 <h3 className="exrev-detail-title">{selectedDoc.exerciseTitle}</h3>
+                {selectedProblemUrl && (
+                  <a
+                    href={selectedProblemUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="exrev-problem-link"
+                    title={`Mở đề bài: ${selectedProblemUrl}`}
+                    aria-label={`Mở đề bài ${selectedDoc.exerciseTitle} trong tab mới`}
+                  >
+                    <ExternalLink size={13} aria-hidden="true" />
+                    <span>Mở đề bài</span>
+                  </a>
+                )}
               </div>
 
               <div className="exrev-tip-bar">

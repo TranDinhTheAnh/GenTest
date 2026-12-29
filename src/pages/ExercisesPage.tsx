@@ -1119,6 +1119,7 @@ export default function ExercisesPage({
       ) : effectiveTab === 'docs' ? (
         <TeacherDocsPanel
           theme={theme}
+          exercises={exercises}
           initialQuery={searchQuery}
           onPendingCountChange={setPendingDocsCount}
           onDocReviewed={handleDocReviewed}

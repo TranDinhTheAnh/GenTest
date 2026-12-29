@@ -647,6 +647,10 @@ test('exercise docs API: guest 401, draft/submitted lifecycle, student privacy, 
     assert.equal(submittedDocs.length, 1)
     assert.equal(submittedDocs[0].id, submittedDoc.id)
     assert.equal(submittedDocs[0].userEmail, 'studenta@testgen.local')
+    assert.equal(
+      submittedDocs[0].problemUrl,
+      'https://cses.fi/problemset/task/1140',
+    )
 
     const reviseRes = await app.inject({
       method: 'PATCH',

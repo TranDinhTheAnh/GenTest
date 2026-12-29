@@ -15,6 +15,7 @@ export interface ExerciseDoc {
   userEmail: string
   exerciseCode: string
   exerciseTitle: string
+  problemUrl?: string
   content: string
   status: ExerciseDocStatus
   teacherFeedback: string
