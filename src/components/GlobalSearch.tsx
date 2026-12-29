@@ -35,7 +35,7 @@ import {
   splitHighlightSegments,
 } from '../lib/search'
 import { type ExercisesTab, type Page } from '../lib/router'
-import { algorithms } from '../lib/visualizer/algorithms'
+import { visualizerMeta } from '../lib/visualizer/meta'
 import {
   activityStore,
   type ActivityTool,
@@ -165,8 +165,14 @@ export function GlobalSearch({
   const [activeIndex, setActiveIndex] = useState(0)
   const [recents, setRecents] = useState<string[]>(() => getRecentSearches())
   const [activities, setActivities] = useState<LocalActivity[]>([])
-  const [exercises, setExercises] = useState<ExerciseItem[]>([])
-  const [teacherDocs, setTeacherDocs] = useState<ExerciseDoc[]>([])
+  const [exerciseCache, setExerciseCache] = useState<{
+    key: string
+    items: ExerciseItem[]
+  }>({ key: '', items: [] })
+  const [teacherDocCache, setTeacherDocCache] = useState<{
+    key: string
+    items: ExerciseDoc[]
+  }>({ key: '', items: [] })
   const [loadingRemote, setLoadingRemote] = useState(false)
 
   const containerRef = useRef<HTMLDivElement>(null)
@@ -174,38 +180,45 @@ export function GlobalSearch({
   const listRef = useRef<HTMLDivElement>(null)
   const loadedUserKeyRef = useRef<string | null>(null)
   const docsLoadedForRef = useRef<string | null>(null)
-  const fetchingRef = useRef(false)
+  const inFlightKeyRef = useRef<string | null>(null)
+  const requestIdRef = useRef(0)
+  const latestUserKeyRef = useRef('')
   const listboxId = useId()
 
   const isTeacher = user?.role === 'teacher'
   const userCacheKey = `${user?.id ?? 'guest'}:${user?.role ?? 'guest'}`
+
+  const exercises = useMemo(
+    () => (exerciseCache.key === userCacheKey ? exerciseCache.items : []),
+    [exerciseCache, userCacheKey],
+  )
+  const teacherDocs = useMemo(
+    () =>
+      isTeacher && teacherDocCache.key === userCacheKey
+        ? teacherDocCache.items
+        : [],
+    [isTeacher, teacherDocCache, userCacheKey],
+  )
+
+  useEffect(() => {
+    latestUserKeyRef.current = userCacheKey
+  }, [userCacheKey])
 
   const refreshLocalData = useCallback(() => {
     setRecents(getRecentSearches())
     setActivities(activityStore.list())
   }, [])
 
-  // Invalidate remote caches when user or role changes so teacher docs never leak.
-  useEffect(() => {
-    if (loadedUserKeyRef.current !== null && loadedUserKeyRef.current !== userCacheKey) {
-      loadedUserKeyRef.current = null
-      setExercises([])
-    }
-    if (!isTeacher) {
-      docsLoadedForRef.current = null
-      setTeacherDocs([])
-    } else if (docsLoadedForRef.current !== userCacheKey) {
-      docsLoadedForRef.current = null
-      setTeacherDocs([])
-    }
-  }, [isTeacher, userCacheKey])
-
   const ensureRemoteDataLoaded = useCallback(async () => {
-    const needExercises = loadedUserKeyRef.current !== userCacheKey
-    const needDocs = isTeacher && docsLoadedForRef.current !== userCacheKey
-    if ((!needExercises && !needDocs) || fetchingRef.current) return
+    const targetKey = userCacheKey
+    const targetIsTeacher = isTeacher
+    const needExercises = loadedUserKeyRef.current !== targetKey
+    const needDocs = targetIsTeacher && docsLoadedForRef.current !== targetKey
+    if (!needExercises && !needDocs) return
+    if (inFlightKeyRef.current === targetKey) return
 
-    fetchingRef.current = true
+    const reqId = ++requestIdRef.current
+    inFlightKeyRef.current = targetKey
     setLoadingRemote(true)
     try {
       const tasks: Promise<void>[] = []
@@ -214,8 +227,14 @@ export function GlobalSearch({
           exerciseService
             .list()
             .then((res) => {
-              loadedUserKeyRef.current = userCacheKey
-              setExercises(res.exercises ?? [])
+              if (
+                requestIdRef.current !== reqId ||
+                latestUserKeyRef.current !== targetKey
+              ) {
+                return
+              }
+              loadedUserKeyRef.current = targetKey
+              setExerciseCache({ key: targetKey, items: res.exercises ?? [] })
             })
             .catch(() => {
               // Fail quietly; user can still search local items and retry on next open.
@@ -227,8 +246,14 @@ export function GlobalSearch({
           exerciseService
             .listDocs()
             .then((docs) => {
-              docsLoadedForRef.current = userCacheKey
-              setTeacherDocs(docs ?? [])
+              if (
+                requestIdRef.current !== reqId ||
+                latestUserKeyRef.current !== targetKey
+              ) {
+                return
+              }
+              docsLoadedForRef.current = targetKey
+              setTeacherDocCache({ key: targetKey, items: docs ?? [] })
             })
             .catch(() => {
               // Fail quietly.
@@ -237,13 +262,25 @@ export function GlobalSearch({
       }
       await Promise.all(tasks)
     } finally {
-      fetchingRef.current = false
-      setLoadingRemote(false)
+      if (requestIdRef.current === reqId) {
+        inFlightKeyRef.current = null
+        setLoadingRemote(false)
+      }
     }
   }, [isTeacher, userCacheKey])
 
+  // Re-fetch when user or role changes while dropdown is already open
+  useEffect(() => {
+    if (!open) return
+    const timer = window.setTimeout(() => {
+      void ensureRemoteDataLoaded()
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [open, userCacheKey, isTeacher, ensureRemoteDataLoaded])
+
   const openSearch = useCallback(() => {
     setOpen(true)
+    setActiveIndex(0)
     refreshLocalData()
     void ensureRemoteDataLoaded()
   }, [ensureRemoteDataLoaded, refreshLocalData])
@@ -255,7 +292,15 @@ export function GlobalSearch({
   // Keyboard shortcut: Ctrl+K / Cmd+K focuses & opens
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === 'k'
+      ) {
+        const target = event.target as Element | null
+        if (target?.closest('.monaco-editor')) return
+        if (document.querySelector('[aria-modal="true"]')) return
         event.preventDefault()
         inputRef.current?.focus()
         openSearch()
@@ -265,10 +310,10 @@ export function GlobalSearch({
     return () => window.removeEventListener('keydown', handleShortcut)
   }, [openSearch])
 
-  // Close when clicking outside
+  // Close when clicking/tapping outside
   useEffect(() => {
     if (!open) return
-    const handlePointerDown = (event: MouseEvent) => {
+    const handlePointerDown = (event: PointerEvent) => {
       if (
         containerRef.current &&
         !containerRef.current.contains(event.target as Node)
@@ -276,8 +321,8 @@ export function GlobalSearch({
         setOpen(false)
       }
     }
-    document.addEventListener('mousedown', handlePointerDown)
-    return () => document.removeEventListener('mousedown', handlePointerDown)
+    document.addEventListener('pointerdown', handlePointerDown)
+    return () => document.removeEventListener('pointerdown', handlePointerDown)
   }, [open])
 
   const recordAndClose = useCallback((rawQuery: string, action: () => void) => {
@@ -455,7 +500,11 @@ export function GlobalSearch({
         seeAllLabel: 'Xem tất cả',
         onSeeAll: () =>
           recordAndClose(trimmedQuery, () =>
-            onNavigate('exercises', { q: trimmedQuery }),
+            onNavigate('exercises', {
+              q: trimmedQuery,
+              tab: 'list',
+              topic: 'all',
+            }),
           ),
         items: matchedExercises.slice(0, MAX_EXERCISE_ITEMS).map(({ ex }) => ({
           id: `ex-${ex.code}`,
@@ -468,22 +517,26 @@ export function GlobalSearch({
           kind: 'exercise',
           onSelect: () =>
             recordAndClose(trimmedQuery, () =>
-              onNavigate('exercises', { q: ex.code || ex.title }),
+              onNavigate('exercises', {
+                q: ex.code || ex.title,
+                tab: 'list',
+                topic: 'all',
+              }),
             ),
         })),
       })
     }
 
     // 3. 3D Algorithms
-    const matchedAlgos = algorithms
+    const matchedAlgos = visualizerMeta
       .map((algo) => ({
         algo,
         score: scoreSearchMatch(trimmedQuery, [
           { text: algo.title, weight: 4 },
           { text: algo.id, weight: 3 },
-          { text: algo.topic ?? '', weight: 2.5 },
+          { text: algo.topic, weight: 2.5 },
           { text: algo.group, weight: 2 },
-          { text: (algo.tags ?? []).join(' '), weight: 2.5 },
+          { text: algo.tags.join(' '), weight: 2.5 },
           { text: algo.summary, weight: 1 },
         ]),
       }))
@@ -502,10 +555,8 @@ export function GlobalSearch({
           id: `algo-${algo.id}`,
           group: 'algorithms',
           title: algo.title,
-          subtitle: [algo.topic ?? algo.group, algo.level]
-            .filter(Boolean)
-            .join(' · '),
-          meta: algo.complexity?.time,
+          subtitle: [algo.topic, algo.level].filter(Boolean).join(' · '),
+          meta: algo.timeComplexity,
           Icon: Box,
           highlightQuery: true,
           kind: 'algorithm',
@@ -618,20 +669,22 @@ export function GlobalSearch({
     [groups],
   )
 
-  useEffect(() => {
-    setActiveIndex(0)
-  }, [trimmedQuery, open])
+  const safeActiveIndex = flatItems.length
+    ? Math.min(activeIndex, flatItems.length - 1)
+    : 0
 
   // Keep active option visible during arrow navigation
   useEffect(() => {
     if (!open || !listRef.current) return
     const activeEl = listRef.current.querySelector<HTMLElement>(
-      `[data-gs-index="${activeIndex}"]`,
+      `[data-gs-index="${safeActiveIndex}"]`,
     )
     activeEl?.scrollIntoView({ block: 'nearest' })
-  }, [activeIndex, open])
+  }, [safeActiveIndex, open])
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return
+
     if (event.key === 'Escape') {
       event.preventDefault()
       if (open) {
@@ -669,14 +722,18 @@ export function GlobalSearch({
         openSearch()
         return
       }
-      const target = flatItems[activeIndex]
+      const target = flatItems[safeActiveIndex]
       if (target) {
         event.preventDefault()
         target.onSelect()
       } else if (trimmedQuery) {
         event.preventDefault()
         recordAndClose(trimmedQuery, () =>
-          onNavigate('exercises', { q: trimmedQuery }),
+          onNavigate('exercises', {
+            q: trimmedQuery,
+            tab: 'list',
+            topic: 'all',
+          }),
         )
       }
     }
@@ -684,14 +741,23 @@ export function GlobalSearch({
 
   let runningIndex = 0
   const activeOptionId =
-    open && flatItems[activeIndex]
-      ? `${listboxId}-opt-${flatItems[activeIndex].id}`
+    open && flatItems[safeActiveIndex]
+      ? `${listboxId}-opt-${flatItems[safeActiveIndex].id}`
       : undefined
 
   return (
     <div
       ref={containerRef}
       className={`gs-root${open ? ' gs-root--open' : ''}`}
+      onBlur={(event) => {
+        if (
+          open &&
+          containerRef.current &&
+          !containerRef.current.contains(event.relatedTarget as Node | null)
+        ) {
+          setOpen(false)
+        }
+      }}
     >
       <form
         className="global-search"
@@ -717,6 +783,7 @@ export function GlobalSearch({
           onFocus={openSearch}
           onChange={(event) => {
             setQuery(event.target.value)
+            setActiveIndex(0)
             if (!open) openSearch()
           }}
           onKeyDown={handleKeyDown}
@@ -728,6 +795,7 @@ export function GlobalSearch({
             aria-label="Xóa từ khóa tìm kiếm"
             onClick={() => {
               setQuery('')
+              setActiveIndex(0)
               inputRef.current?.focus()
             }}
           >
@@ -762,7 +830,11 @@ export function GlobalSearch({
                   className="gs-empty-action"
                   onClick={() =>
                     recordAndClose(trimmedQuery, () =>
-                      onNavigate('exercises', { q: trimmedQuery }),
+                      onNavigate('exercises', {
+                        q: trimmedQuery,
+                        tab: 'list',
+                        topic: 'all',
+                      }),
                     )
                   }
                 >
@@ -807,8 +879,52 @@ export function GlobalSearch({
                   <div className="gs-group-items">
                     {group.items.map((item) => {
                       const itemIndex = runningIndex++
-                      const isActive = itemIndex === activeIndex
+                      const isActive = itemIndex === safeActiveIndex
                       const ItemIcon = item.Icon
+                      if (item.kind === 'recent' && item.recentValue) {
+                        return (
+                          <div
+                            key={item.id}
+                            className={`gs-item${isActive ? ' gs-item--active' : ''}`}
+                            onMouseEnter={() => setActiveIndex(itemIndex)}
+                            onMouseDown={(event) => event.preventDefault()}
+                          >
+                            <div
+                              id={`${listboxId}-opt-${item.id}`}
+                              role="option"
+                              aria-selected={isActive}
+                              data-gs-index={itemIndex}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 'inherit',
+                                flex: 1,
+                                minWidth: 0,
+                                cursor: 'pointer',
+                              }}
+                              onClick={item.onSelect}
+                            >
+                              <span className="gs-item-icon" aria-hidden="true">
+                                <ItemIcon size={15} strokeWidth={1.85} />
+                              </span>
+                              <span className="gs-item-copy">
+                                <span className="gs-item-title">{item.title}</span>
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              className="gs-recent-remove"
+                              aria-label={`Xóa "${item.recentValue}" khỏi lịch sử`}
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                setRecents(removeRecentSearch(item.recentValue!))
+                              }}
+                            >
+                              <X size={13} aria-hidden="true" />
+                            </button>
+                          </div>
+                        )
+                      }
                       return (
                         <div
                           key={item.id}
@@ -850,19 +966,6 @@ export function GlobalSearch({
                           </span>
                           {item.meta && (
                             <span className="gs-item-meta">{item.meta}</span>
-                          )}
-                          {item.kind === 'recent' && item.recentValue && (
-                            <button
-                              type="button"
-                              className="gs-recent-remove"
-                              aria-label={`Xóa "${item.recentValue}" khỏi lịch sử`}
-                              onClick={(event) => {
-                                event.stopPropagation()
-                                setRecents(removeRecentSearch(item.recentValue!))
-                              }}
-                            >
-                              <X size={13} aria-hidden="true" />
-                            </button>
                           )}
                         </div>
                       )

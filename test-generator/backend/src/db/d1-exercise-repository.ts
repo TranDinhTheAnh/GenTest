@@ -1,6 +1,7 @@
 import type {
   CreateExerciseRecordInput,
   ExerciseDifficulty,
+  ExerciseDocMeta,
   ExerciseDocRecord,
   ExerciseDocStatus,
   ExerciseRecord,
@@ -59,6 +60,13 @@ type D1ExerciseDocRow = {
   reviewed_at: string | null
   created_at: string
   updated_at: string
+}
+
+type D1ExerciseDocMetaRow = Omit<D1ExerciseDocRow, 'content'>
+
+type D1ApprovedDocCountRow = {
+  user_id: string
+  count: number
 }
 
 type D1ExerciseDocStatusRow = {
@@ -129,6 +137,23 @@ function normalizeDocStatus(value: string): ExerciseDocStatus {
     return value
   }
   return 'draft'
+}
+
+function mapDocMetaRow(row: D1ExerciseDocMetaRow): ExerciseDocMeta {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    userName: row.user_name ?? '',
+    userEmail: row.user_email ?? '',
+    exerciseCode: row.exercise_code,
+    exerciseTitle: row.exercise_title ?? '',
+    status: normalizeDocStatus(row.status),
+    teacherFeedback: row.teacher_feedback ?? '',
+    reviewedBy: row.reviewed_by ?? null,
+    reviewedAt: row.reviewed_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
 }
 
 function mapDocRow(row: D1ExerciseDocRow): ExerciseDocRecord {
@@ -430,6 +455,8 @@ export function createD1ExerciseRepository(client: D1Client): ExerciseRepository
       await ensureSchema()
       const now = new Date().toISOString()
       const exerciseCode = input.exerciseCode.trim()
+      // When a student resubmits a doc, clear stale review metadata (reviewed_by / reviewed_at)
+      // while preserving teacher_feedback so past revision comments remain visible in the UI.
       await client.query(
         `INSERT INTO exercise_docs
           (id, user_id, user_name, user_email, exercise_code, exercise_title, content, status, teacher_feedback, reviewed_by, reviewed_at, created_at, updated_at)
@@ -440,6 +467,8 @@ export function createD1ExerciseRepository(client: D1Client): ExerciseRepository
            exercise_title = excluded.exercise_title,
            content = excluded.content,
            status = excluded.status,
+           reviewed_by = NULL,
+           reviewed_at = NULL,
            updated_at = excluded.updated_at`,
         [
           input.id,
@@ -477,14 +506,73 @@ export function createD1ExerciseRepository(client: D1Client): ExerciseRepository
         params.push(filter.userId)
       }
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
+      let paginationClause = ''
+      if (typeof filter?.limit === 'number' && Number.isFinite(filter.limit)) {
+        const safeLimit = Math.max(1, Math.min(1000, Math.floor(filter.limit)))
+        paginationClause += ' LIMIT ?'
+        params.push(safeLimit)
+      }
+      if (typeof filter?.offset === 'number' && Number.isFinite(filter.offset)) {
+        const safeOffset = Math.max(0, Math.floor(filter.offset))
+        paginationClause += ' OFFSET ?'
+        params.push(safeOffset)
+      }
       const result = await client.query<D1ExerciseDocRow>(
         `SELECT id, user_id, user_name, user_email, exercise_code, exercise_title, content, status, teacher_feedback, reviewed_by, reviewed_at, created_at, updated_at
          FROM exercise_docs
          ${whereClause}
-         ORDER BY updated_at DESC`,
+         ORDER BY updated_at DESC${paginationClause}`,
         params,
       )
       return result.results.map(mapDocRow)
+    },
+
+    async listAllDocMetas(filter?: ListExerciseDocsFilter): Promise<ExerciseDocMeta[]> {
+      await ensureSchema()
+      const conditions: string[] = []
+      const params: unknown[] = []
+      if (filter?.status) {
+        conditions.push('status = ?')
+        params.push(filter.status)
+      }
+      if (filter?.userId) {
+        conditions.push('user_id = ?')
+        params.push(filter.userId)
+      }
+      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
+      let paginationClause = ''
+      if (typeof filter?.limit === 'number' && Number.isFinite(filter.limit)) {
+        const safeLimit = Math.max(1, Math.min(1000, Math.floor(filter.limit)))
+        paginationClause += ' LIMIT ?'
+        params.push(safeLimit)
+      }
+      if (typeof filter?.offset === 'number' && Number.isFinite(filter.offset)) {
+        const safeOffset = Math.max(0, Math.floor(filter.offset))
+        paginationClause += ' OFFSET ?'
+        params.push(safeOffset)
+      }
+      const result = await client.query<D1ExerciseDocMetaRow>(
+        `SELECT id, user_id, user_name, user_email, exercise_code, exercise_title, status, teacher_feedback, reviewed_by, reviewed_at, created_at, updated_at
+         FROM exercise_docs
+         ${whereClause}
+         ORDER BY updated_at DESC${paginationClause}`,
+        params,
+      )
+      return result.results.map(mapDocMetaRow)
+    },
+
+    async countApprovedDocsByUser(): Promise<Array<{ userId: string; count: number }>> {
+      await ensureSchema()
+      const result = await client.query<D1ApprovedDocCountRow>(
+        `SELECT user_id, COUNT(*) AS count
+         FROM exercise_docs
+         WHERE status = 'approved'
+         GROUP BY user_id`,
+      )
+      return result.results.map((row) => ({
+        userId: row.user_id,
+        count: Number(row.count) || 0,
+      }))
     },
 
     async findDocById(id: string): Promise<ExerciseDocRecord | null> {

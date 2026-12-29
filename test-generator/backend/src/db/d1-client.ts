@@ -96,6 +96,7 @@ export function createD1Client(config: D1ClientConfig): D1Client {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(15_000),
     })
 
     let envelope: D1ApiEnvelope<TRow> | null = null

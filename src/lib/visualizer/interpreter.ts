@@ -116,8 +116,9 @@ function lex(src: string, aliases: Set<string>): Tok[] {
       while (i < n && src[i] !== '\n') i++
       const text = src.slice(start, i)
       const define = /^#\s*define\s+(\w+)\s+(.+)$/.exec(text)
-      if (define && define[2].split(/\s+/).every((w) => BASE_TYPES.has(w))) aliases.add(define[1])
-      else if (define && /^\(?-?\d+(\.\d+)?\)?$/.test(define[2].trim())) defines.set(define[1], define[2].trim().replace(/[()]/g, ''))
+      const rhs = define ? define[2].trim() : ''
+      if (define && rhs.split(/\s+/).every((w) => BASE_TYPES.has(w))) aliases.add(define[1])
+      else if (define && /^\(?-?\d+(\.\d+)?\)?$/.test(rhs)) defines.set(define[1], rhs.replace(/[()]/g, ''))
       continue
     }
     const start = i
@@ -342,8 +343,7 @@ class Parser {
     if (!this.isOp(')')) {
       do {
         const ty = this.parseType()
-        if (this.isId('void') && this.peek().v === ')') {
-          this.p++
+        if (ty.base === 'void' && !ty.vec && this.isOp(')')) {
           break
         }
         const pname = this.expectId()
@@ -930,8 +930,24 @@ class Interp {
     const raw = this.srcOf(e)
     const cmpOps = new Set(['<', '>', '<=', '>=', '==', '!='])
     if (e.k === 'bin' && cmpOps.has(e.op)) {
-      const lv = this.evalExpr(e.l)
-      const rv = this.evalExpr(e.r)
+      const evalOperand = (expr: Expr): { val: Val; info?: { arr: string; idx: number } } => {
+        if (expr.k === 'index' && expr.a.k === 'id') {
+          const variable = this.lookup(expr.a.name, expr.line)
+          if (variable.type === 'string') {
+            const s = variable.v as string
+            const idx = Math.trunc(toNum(this.evalExpr(expr.i)))
+            if (idx < 0 || idx >= s.length) throw new TraceError(`Truy cập ngoài chuỗi: ${expr.a.name}[${idx}] nhưng chuỗi dài ${s.length}.`, expr.line)
+            return { val: s.charCodeAt(idx), info: { arr: expr.a.name, idx } }
+          }
+          const { arr, idx } = this.indexTarget(expr)
+          return { val: this.elemOut(arr, arr.data[idx]), info: { arr: expr.a.name, idx } }
+        }
+        return { val: this.evalExpr(expr) }
+      }
+      const leftOp = evalOperand(e.l)
+      const rightOp = evalOperand(e.r)
+      const lv = leftOp.val
+      const rv = rightOp.val
       const resVal = this.arith(e.op, lv, rv, e.line, this.isCharExpr(e.r))
       const ok = this.truthy(resVal)
       this.comparisons++
@@ -940,8 +956,8 @@ class Interp {
       const evaluated = `${leftStr} ${e.op} ${rightStr}`
 
       // Detect array comparisons for 3D visual arches / target plane
-      const lIdx = e.l.k === 'index' && e.l.a.k === 'id' ? { arr: e.l.a.name, idx: Math.trunc(toNum(this.evalExpr(e.l.i))) } : undefined
-      const rIdx = e.r.k === 'index' && e.r.a.k === 'id' ? { arr: e.r.a.name, idx: Math.trunc(toNum(this.evalExpr(e.r.i))) } : undefined
+      const lIdx = leftOp.info
+      const rIdx = rightOp.info
       const sym = ok ? '✓' : '✗'
       if (lIdx && rIdx && lIdx.arr === rIdx.arr) {
         this.pendingCompare = {
@@ -1187,7 +1203,19 @@ class Interp {
       }
     } catch (error) {
       if (error instanceof StepLimit) {
-        this.steps.push({ ...this.steps[this.steps.length - 1], note: `Đã dừng sau ${MAX_STEPS} bước để tránh quá dài. Hãy dùng dữ liệu nhỏ hơn để xem trọn vẹn.` })
+        const last = this.steps[this.steps.length - 1]
+        if (last) {
+          this.steps.push({
+            ...last,
+            action: 'done',
+            headline: `Đã dừng sau ${MAX_STEPS} bước`,
+            note: `Đã dừng sau ${MAX_STEPS} bước để tránh quá dài. Hãy dùng dữ liệu nhỏ hơn để xem trọn vẹn.`,
+            reason: undefined,
+            expr: undefined,
+            question: undefined,
+            delta: undefined,
+          })
+        }
         return
       }
       if (error instanceof BreakSignal || error instanceof ContinueSignal || error instanceof ExitSignal) return
@@ -1456,6 +1484,7 @@ class Interp {
         arr.data = item.init.items.map((e) => this.elemIn(arr, this.evalExpr(e)))
         if (typeof item.dim === 'object') {
           size = Math.trunc(toNum(this.evalExpr(item.dim)))
+          if (!Number.isFinite(size) || size < 0 || size > 5000) throw new TraceError('Mảng quá lớn để mô phỏng (tối đa 5000 phần tử).', s.line)
           while (arr.data.length < size) arr.data.push(0)
         }
       } else if (item.init) {
@@ -1464,13 +1493,15 @@ class Interp {
         arr.data = [...other.data]
       } else if (item.ctor) {
         size = Math.trunc(toNum(this.evalExpr(item.ctor[0])))
+        if (!Number.isFinite(size) || size < 0 || size > 5000) throw new TraceError('Mảng quá lớn để mô phỏng (tối đa 5000 phần tử).', s.line)
         fill = item.ctor[1] ? toNum(this.evalExpr(item.ctor[1])) : 0
         arr.data = Array.from({ length: size }, () => fill)
       } else if (typeof item.dim === 'object') {
         size = Math.trunc(toNum(this.evalExpr(item.dim)))
+        if (!Number.isFinite(size) || size < 0 || size > 5000) throw new TraceError('Mảng quá lớn để mô phỏng (tối đa 5000 phần tử).', s.line)
         arr.data = Array.from({ length: size }, () => 0)
       }
-      if (arr.data.length > 5000 || arr.data.length < 0) throw new TraceError('Mảng quá lớn để mô phỏng (tối đa 5000 phần tử).', s.line)
+      if (!Number.isFinite(arr.data.length) || arr.data.length > 5000 || arr.data.length < 0) throw new TraceError('Mảng quá lớn để mô phỏng (tối đa 5000 phần tử).', s.line)
       this.define(item.name, { type: 'array', v: arr })
       this.emit(s.line, `Khai báo ${ty.vec ? 'vector' : 'mảng'} \`${item.name}\` gồm ${arr.data.length} phần tử${arr.data.length ? `: ${arr.data.slice(0, 8).join(', ')}${arr.data.length > 8 ? ', …' : ''}` : ''}.`)
       return
@@ -1679,22 +1710,51 @@ class Interp {
   }
 
   evalAssign(e: Extract<Expr, { k: 'assign' }>): Val {
-    let value: Val
     if (e.op === '=' && e.r.k === 'init' && e.l.k === 'id') {
       const v = this.lookup(e.l.name, e.line)
       if (v.type === 'array') {
         const arr = v.v as Arr
+        if (e.r.items.length > 5000) throw new TraceError('Mảng quá lớn để mô phỏng (tối đa 5000 phần tử).', e.line)
         arr.data = e.r.items.map((item) => this.elemIn(arr, this.evalExpr(item)))
         return arr
       }
     }
-    if (e.op === '=') value = this.evalExpr(e.r)
-    else {
-      const op = e.op.slice(0, -1)
-      value = this.arith(op, this.evalExpr(e.l), this.evalExpr(e.r), e.line, this.isCharExpr(e.r))
+    if (e.op === '=') {
+      const value = this.evalExpr(e.r)
+      this.store(e.l, value)
+      return value
     }
-    this.store(e.l, value)
-    return this.evalExpr(e.l)
+    const op = e.op.slice(0, -1)
+    const rhsChar = this.isCharExpr(e.r)
+    if (e.l.k === 'id') {
+      const v = this.lookup(e.l.name, e.l.line)
+      const value = this.arith(op, v.v, this.evalExpr(e.r), e.line, rhsChar)
+      v.v = this.coerce(v.type, value, e.l.line)
+      this.writes++
+      return v.v
+    }
+    if (e.l.k === 'index') {
+      if (e.l.a.k === 'id') {
+        const variable = this.lookup(e.l.a.name, e.l.line)
+        if (variable.type === 'string') {
+          const s = variable.v as string
+          const idx = Math.trunc(toNum(this.evalExpr(e.l.i)))
+          if (idx < 0 || idx >= s.length) throw new TraceError(`Truy cập ngoài chuỗi: ${e.l.a.name}[${idx}].`, e.l.line)
+          const value = this.arith(op, s.charCodeAt(idx), this.evalExpr(e.r), e.line, rhsChar)
+          const ch = typeof value === 'string' ? (value[0] ?? '\0') : String.fromCharCode(Math.trunc(toNum(value)))
+          variable.v = s.slice(0, idx) + ch + s.slice(idx + 1)
+          this.writes++
+          return ch.charCodeAt(0)
+        }
+      }
+      const { arr, idx } = this.indexTarget(e.l)
+      const cur = this.elemOut(arr, arr.data[idx])
+      const value = this.arith(op, cur, this.evalExpr(e.r), e.line, rhsChar)
+      arr.data[idx] = this.elemIn(arr, value)
+      this.writes++
+      return this.elemOut(arr, arr.data[idx])
+    }
+    throw new TraceError('Vế trái của phép gán không hợp lệ.', e.l.line)
   }
 
   arith(op: string, a: Val, b: Val, line: number, rhsChar = false): Val {
@@ -1735,9 +1795,12 @@ class Interp {
       if (op === '+') return { iter: a, idx: Math.trunc(toNum(b)) }
     }
     if (typeof a === 'string' && op === '+') {
-      if (typeof b === 'string') return a + b
-      if (rhsChar) return a + String.fromCharCode(Math.trunc(toNum(b)))
-      return a + String(toNum(b))
+      let next: string
+      if (typeof b === 'string') next = a + b
+      else if (rhsChar) next = a + String.fromCharCode(Math.trunc(toNum(b)))
+      else next = a + String(toNum(b))
+      if (next.length > 10_000) throw new TraceError('Chuỗi quá dài để mô phỏng (tối đa 10000 ký tự).', line)
+      return next
     }
     if (typeof a === 'string' && typeof b === 'string') {
       if (op === '==') return a === b ? 1 : 0
@@ -1762,7 +1825,12 @@ class Interp {
       case '*':
         return float ? { f: x * y } : x * y
       case '/':
-        if (float) return { f: x / y }
+        if (float) {
+          if (y === 0) throw new TraceError('Chia cho 0.', line)
+          const res = x / y
+          if (!Number.isFinite(res)) throw new TraceError('Kết quả chia số thực không hữu hạn.', line)
+          return { f: res }
+        }
         if (y === 0) throw new TraceError('Chia cho 0.', line)
         return Math.trunc(x / y)
       case '%':
@@ -1786,10 +1854,16 @@ class Interp {
         return x | y
       case '^':
         return x ^ y
-      case '<<':
-        return x * 2 ** y
-      case '>>':
+      case '<<': {
+        if (!Number.isFinite(y) || y < 0 || y > 62) throw new TraceError('Số bit dịch trái không hợp lệ.', line)
+        const res = x * 2 ** y
+        if (!Number.isFinite(res)) throw new TraceError('Kết quả dịch trái vượt giới hạn số.', line)
+        return res
+      }
+      case '>>': {
+        if (!Number.isFinite(y) || y < 0 || y > 62) throw new TraceError('Số bit dịch phải không hợp lệ.', line)
         return Math.floor(x / 2 ** y)
+      }
       default:
         throw new TraceError(`Phép toán "${op}" chưa được hỗ trợ.`, line)
     }
@@ -1808,7 +1882,9 @@ class Interp {
       }
       if (typeof value === 'string') this.output += value
       else if (isF(value) && this.coutPrecision !== undefined) {
-        this.output += this.coutFixed ? value.f.toFixed(this.coutPrecision) : value.f.toPrecision(this.coutPrecision)
+        this.output += this.coutFixed
+          ? value.f.toFixed(Math.max(0, Math.min(20, this.coutPrecision)))
+          : value.f.toPrecision(Math.max(1, Math.min(21, this.coutPrecision)))
       } else if (isArr(value)) this.output += this.show(value)
       else if (this.isCharExpr(e.r)) this.output += String.fromCharCode(toNum(value))
       else this.output += this.show(value)
@@ -1824,6 +1900,13 @@ class Interp {
         current = variable.type === 'string' ? token : variable.type === 'char' ? token.charCodeAt(0) : Number(token) || 0
         this.store(target, current)
       } else if (target.k === 'index') {
+        if (target.a.k === 'id') {
+          const variable = this.lookup(target.a.name, target.line)
+          if (variable.type === 'string' || (variable.type === 'array' && (variable.v as Arr).ty === 'char')) {
+            this.store(target, token.charCodeAt(0) || 0)
+            return INPUT_STREAM as unknown as Val
+          }
+        }
         this.store(target, Number(token) || 0)
       } else throw new TraceError('Sau cin >> cần là một biến.', e.line)
       return INPUT_STREAM as unknown as Val
@@ -1835,6 +1918,15 @@ class Interp {
     const v = this.evalExpr(e)
     if (!isArr(v)) throw new TraceError(`\`${this.srcOf(e)}\` không phải mảng/vector.`, e.line)
     return v
+  }
+
+  requireRangeArr(range: { arr?: Arr }, fnName: string, line: number): Arr {
+    if (!range.arr) throw new TraceError(`Hàm ${fnName}() yêu cầu iterator của mảng/vector.`, line)
+    return range.arr
+  }
+
+  requireArgs(e: Extract<Expr, { k: 'call' }>, min: number) {
+    if (e.args.length < min) throw new TraceError(`Hàm ${e.f}() cần ít nhất ${min} tham số.`, e.line)
   }
 
   resolveRange(firstExpr: Expr, secondExpr: Expr | undefined, line: number): { arr?: Arr; strVar?: string; strVal?: string; start: number; end: number } {
@@ -1860,7 +1952,7 @@ class Interp {
   evalMember(e: Extract<Expr, { k: 'member' }>): Val {
     const target = this.evalExpr(e.o)
     if (target === (INPUT_STREAM as unknown as Val) || target === (OUTPUT_STREAM as unknown as Val)) {
-      if (e.name === 'precision' && e.args.length > 0) this.coutPrecision = Math.max(0, Math.trunc(toNum(this.evalExpr(e.args[0]))))
+      if (e.name === 'precision' && e.args.length > 0) this.coutPrecision = Math.max(0, Math.min(21, Math.trunc(toNum(this.evalExpr(e.args[0])))))
       if (e.name === 'tie' || e.name === 'precision' || e.name === 'setf' || e.name === 'width' || e.name === 'fill' || e.name === 'flush' || e.name === 'sync_with_stdio' || e.name === 'ignore' || e.name === 'clear') {
         return 0
       }
@@ -1869,6 +1961,7 @@ class Interp {
     if (typeof target === 'string') {
       const varName = e.o.k === 'id' ? e.o.name : undefined
       const writeStr = (next: string) => {
+        if (next.length > 10_000) throw new TraceError('Chuỗi quá dài để mô phỏng (tối đa 10000 ký tự).', e.line)
         if (varName) {
           const v = this.lookup(varName, e.line)
           v.v = next
@@ -1930,8 +2023,10 @@ class Interp {
           return next
         }
         case 'insert': {
+          if (e.args.length < 2) throw new TraceError('Hàm .insert() trên string cần 2 tham số.', e.line)
           const pos = Math.max(0, Math.min(target.length, Math.trunc(toNum(this.evalExpr(e.args[0])))))
           const sub = String(this.evalExpr(e.args[1]))
+          if (target.length + sub.length > 10_000) throw new TraceError('Chuỗi quá dài để mô phỏng (tối đa 10000 ký tự).', e.line)
           const next = target.slice(0, pos) + sub + target.slice(pos)
           writeStr(next)
           return next
@@ -1955,6 +2050,8 @@ class Interp {
         return target.data.length ? 0 : 1
       case 'push_back':
       case 'emplace_back':
+        if (e.args.length < 1) throw new TraceError(`Hàm .${e.name}() cần 1 tham số.`, e.line)
+        if (target.data.length >= 5000) throw new TraceError('Mảng quá lớn để mô phỏng (tối đa 5000 phần tử).', e.line)
         target.data.push(this.elemIn(target, this.evalExpr(e.args[0])))
         return 0
       case 'pop_back':
@@ -1990,6 +2087,8 @@ class Interp {
         return 0
       }
       case 'insert': {
+        if (e.args.length < 2) throw new TraceError('Hàm .insert() cần 2 tham số.', e.line)
+        if (target.data.length >= 5000) throw new TraceError('Mảng quá lớn để mô phỏng (tối đa 5000 phần tử).', e.line)
         const pos = Math.max(0, Math.min(target.data.length, Math.trunc(toNum(this.evalExpr(e.args[0])))))
         const val = this.elemIn(target, this.evalExpr(e.args[1]))
         target.data.splice(pos, 0, val)
@@ -2027,7 +2126,8 @@ class Interp {
       case 'freopen':
         return 0
       case 'setprecision':
-        return { manip: 'precision', value: Math.max(0, Math.trunc(num(0))) }
+        this.requireArgs(e, 1)
+        return { manip: 'precision', value: Math.max(0, Math.min(21, Math.trunc(num(0)))) }
       case 'setw':
         return { manip: 'noop' }
       case 'exit':
@@ -2220,23 +2320,61 @@ class Interp {
 
       /* STL algorithms */
       case 'swap': {
-        const a = this.evalExpr(e.args[0])
-        const b = this.evalExpr(e.args[1])
-        this.store(e.args[0], b)
-        this.store(e.args[1], a)
+        this.requireArgs(e, 2)
+        const resolveSlot = (arg: Expr) => {
+          if (arg.k === 'index' && arg.a.k === 'id') {
+            const variable = this.lookup(arg.a.name, arg.line)
+            if (variable.type === 'string') {
+              const s = variable.v as string
+              const idx = Math.trunc(toNum(this.evalExpr(arg.i)))
+              if (idx < 0 || idx >= s.length) throw new TraceError(`Truy cập ngoài chuỗi: ${arg.a.name}[${idx}].`, arg.line)
+              return {
+                val: s.charCodeAt(idx) as Val,
+                write: (nv: Val) => {
+                  const cur = variable.v as string
+                  const ch = typeof nv === 'string' ? (nv[0] ?? '\0') : String.fromCharCode(Math.trunc(toNum(nv)))
+                  variable.v = cur.slice(0, idx) + ch + cur.slice(idx + 1)
+                  this.writes++
+                },
+                arrName: arg.a.name,
+                idx,
+              }
+            }
+            const { arr, idx } = this.indexTarget(arg)
+            return {
+              val: this.elemOut(arr, arr.data[idx]),
+              write: (nv: Val) => {
+                arr.data[idx] = this.elemIn(arr, nv)
+                this.writes++
+              },
+              arrName: arg.a.name,
+              idx,
+            }
+          }
+          if (arg.k === 'index') {
+            const { arr, idx } = this.indexTarget(arg)
+            return {
+              val: this.elemOut(arr, arr.data[idx]),
+              write: (nv: Val) => {
+                arr.data[idx] = this.elemIn(arr, nv)
+                this.writes++
+              },
+            }
+          }
+          return {
+            val: this.evalExpr(arg),
+            write: (nv: Val) => this.store(arg, nv),
+          }
+        }
+        const s0 = resolveSlot(e.args[0])
+        const s1 = resolveSlot(e.args[1])
+        s0.write(s1.val)
+        s1.write(s0.val)
         this.swaps++
-        if (
-          e.args[0].k === 'index' &&
-          e.args[0].a.k === 'id' &&
-          e.args[1].k === 'index' &&
-          e.args[1].a.k === 'id' &&
-          e.args[0].a.name === e.args[1].a.name
-        ) {
-          const i1 = Math.trunc(toNum(this.evalExpr(e.args[0].i)))
-          const i2 = Math.trunc(toNum(this.evalExpr(e.args[1].i)))
+        if (s0.arrName && s1.arrName && s0.arrName === s1.arrName && s0.idx !== undefined && s1.idx !== undefined) {
           this.pendingSwap = {
-            arrName: e.args[0].a.name,
-            swap: { from: i1, to: i2, label: `${this.show(a)} ↔ ${this.show(b)}` },
+            arrName: s0.arrName,
+            swap: { from: s0.idx, to: s1.idx, label: `${this.show(s0.val)} ↔ ${this.show(s1.val)}` },
           }
         }
         return 0
@@ -2244,6 +2382,7 @@ class Interp {
       case 'sort':
       case 'stable_sort':
       case 'reverse': {
+        this.requireArgs(e, 2)
         const range = this.resolveRange(e.args[0], e.args[1], e.line)
         if (range.strVal !== undefined) {
           const chars = [...range.strVal]
@@ -2254,7 +2393,7 @@ class Interp {
           if (range.strVar) this.lookup(range.strVar, e.line).v = chars.join('')
           return 0
         }
-        const arr = range.arr!
+        const arr = this.requireRangeArr(range, e.f, e.line)
         const part = arr.data.slice(range.start, range.end)
         if (e.f === 'reverse') {
           part.reverse()
@@ -2288,8 +2427,9 @@ class Interp {
       case 'lower_bound':
       case 'upper_bound':
       case 'binary_search': {
+        this.requireArgs(e, 3)
         const range = this.resolveRange(e.args[0], e.args[1], e.line)
-        const arr = range.arr!
+        const arr = this.requireRangeArr(range, e.f, e.line)
         const x = toNum(this.evalExpr(e.args[2]))
         let lo = range.start
         let hi = range.end
@@ -2303,8 +2443,9 @@ class Interp {
         return { iter: arr, idx: lo }
       }
       case 'find': {
+        this.requireArgs(e, 3)
         const range = this.resolveRange(e.args[0], e.args[1], e.line)
-        const arr = range.arr!
+        const arr = this.requireRangeArr(range, e.f, e.line)
         const x = toNum(this.evalExpr(e.args[2]))
         for (let i = range.start; i < range.end; i++) {
           if (arr.data[i] === x) return { iter: arr, idx: i }
@@ -2312,29 +2453,33 @@ class Interp {
         return { iter: arr, idx: range.end }
       }
       case 'count': {
+        this.requireArgs(e, 3)
         const range = this.resolveRange(e.args[0], e.args[1], e.line)
-        const arr = range.arr!
+        const arr = this.requireRangeArr(range, e.f, e.line)
         const x = toNum(this.evalExpr(e.args[2]))
         let c = 0
         for (let i = range.start; i < range.end; i++) if (arr.data[i] === x) c++
         return c
       }
       case 'accumulate': {
+        this.requireArgs(e, 3)
         const range = this.resolveRange(e.args[0], e.args[1], e.line)
-        const arr = range.arr!
+        const arr = this.requireRangeArr(range, e.f, e.line)
         const init = this.evalExpr(e.args[2])
         let sum = toNum(init)
         for (let i = range.start; i < range.end; i++) sum += arr.data[i]
         return isF(init) ? { f: sum } : sum
       }
       case 'fill': {
+        this.requireArgs(e, 3)
         const range = this.resolveRange(e.args[0], e.args[1], e.line)
-        const arr = range.arr!
+        const arr = this.requireRangeArr(range, e.f, e.line)
         const val = this.elemIn(arr, this.evalExpr(e.args[2]))
         for (let i = range.start; i < range.end; i++) arr.data[i] = val
         return 0
       }
       case 'memset': {
+        this.requireArgs(e, 2)
         const arr = this.arrayOf(e.args[0])
         const raw = Math.trunc(num(1))
         const fill = raw === 0 ? 0 : raw === -1 ? -1 : raw
@@ -2343,8 +2488,9 @@ class Interp {
       }
       case 'min_element':
       case 'max_element': {
+        this.requireArgs(e, 2)
         const range = this.resolveRange(e.args[0], e.args[1], e.line)
-        const arr = range.arr!
+        const arr = this.requireRangeArr(range, e.f, e.line)
         let best = range.start
         for (let i = range.start + 1; i < range.end; i++) {
           if (e.f === 'min_element' ? arr.data[i] < arr.data[best] : arr.data[i] > arr.data[best]) best = i
@@ -2353,8 +2499,9 @@ class Interp {
       }
       case 'next_permutation':
       case 'prev_permutation': {
+        this.requireArgs(e, 2)
         const range = this.resolveRange(e.args[0], e.args[1], e.line)
-        const arr = range.arr!
+        const arr = this.requireRangeArr(range, e.f, e.line)
         const a = arr.data
         const l = range.start
         const r = range.end
@@ -2373,8 +2520,9 @@ class Interp {
         return 1
       }
       case 'unique': {
+        this.requireArgs(e, 2)
         const range = this.resolveRange(e.args[0], e.args[1], e.line)
-        const arr = range.arr!
+        const arr = this.requireRangeArr(range, e.f, e.line)
         if (range.end <= range.start) return { iter: arr, idx: range.start }
         let write = range.start + 1
         for (let i = range.start + 1; i < range.end; i++) {
@@ -2553,12 +2701,30 @@ export function traceProgram(source: string, input = ''): TraceResult {
     interp.run(program)
   } catch (err) {
     if (err instanceof TraceError) error = { line: err.line, message: err.message }
-    else if (err instanceof RangeError) error = { line: 1, message: 'Đệ quy quá sâu (có thể thiếu điều kiện dừng).' }
-    else error = { line: 1, message: 'Lỗi không xác định khi chạy mô phỏng.' }
+    else if (err instanceof RangeError) {
+      error = {
+        line: 1,
+        message: /stack|recursion/i.test(err.message)
+          ? 'Đệ quy quá sâu (có thể thiếu điều kiện dừng).'
+          : `Vượt giới hạn bộ nhớ/giá trị trong mô phỏng: ${err.message}`,
+      }
+    } else error = { line: 1, message: 'Lỗi không xác định khi chạy mô phỏng.' }
   }
   if (error) {
     const last = interp.steps[interp.steps.length - 1]
-    if (last) interp.steps.push({ ...last, line: error.line - 1, note: `Lỗi khi chạy: ${error.message}` })
+    if (last) {
+      interp.steps.push({
+        ...last,
+        line: error.line - 1,
+        action: 'done',
+        headline: `Lỗi khi chạy (dòng ${error.line})`,
+        note: `Lỗi khi chạy: ${error.message}`,
+        reason: undefined,
+        expr: undefined,
+        question: undefined,
+        delta: undefined,
+      })
+    }
   }
   let callNodes: CallNode[] | undefined
   const hasCalls = interp.callNodes.length > 1

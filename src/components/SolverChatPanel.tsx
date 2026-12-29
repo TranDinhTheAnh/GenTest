@@ -18,15 +18,30 @@ import {
 import { api, type AIChatMessage } from '../lib/api'
 import '../SolverPage.css'
 
+const downloadedHtmlCsp =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+
 function downloadHtml(html: string) {
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+  doc.querySelectorAll('meta[http-equiv="content-security-policy" i], meta[http-equiv="refresh" i], base').forEach((node) => node.remove())
+  if (!doc.head) {
+    const head = doc.createElement('head')
+    doc.documentElement.prepend(head)
+  }
+  const meta = doc.createElement('meta')
+  meta.setAttribute('http-equiv', 'Content-Security-Policy')
+  meta.setAttribute('content', downloadedHtmlCsp)
+  doc.head.prepend(meta)
+  const serialized = `<!doctype html>\n${doc.documentElement.outerHTML}`
+
   const url = URL.createObjectURL(
-    new Blob([html], { type: 'text/html;charset=utf-8' }),
+    new Blob([serialized], { type: 'text/html;charset=utf-8' }),
   )
   const link = document.createElement('a')
   link.href = url
   link.download = 'response.html'
   link.click()
-  window.setTimeout(() => URL.revokeObjectURL(url), 0)
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }
 
 export function HtmlPreview({
@@ -181,7 +196,7 @@ function saveChatMarkdown(messages: AIChatMessage[]) {
   link.href = url
   link.download = 'hoi-ai.md'
   link.click()
-  window.setTimeout(() => URL.revokeObjectURL(url), 0)
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }
 
 function SolverChatPanel({
@@ -198,12 +213,19 @@ function SolverChatPanel({
   onWidthChange,
 }: SolverChatPanelProps) {
   const [menuOpen, setMenuOpen] = useState(false)
+  const [prevOpen, setPrevOpen] = useState(open)
+  if (open !== prevOpen) {
+    setPrevOpen(open)
+    if (!open) setMenuOpen(false)
+  }
   const [draft, setDraft] = useState('')
   const [previewNotice, setPreviewNotice] = useState('')
   const [messages, setMessages] = useState<AIChatMessage[]>([])
   const [sending, setSending] = useState(false)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const menuWrapRef = useRef<HTMLDivElement>(null)
+  const requestControllerRef = useRef<AbortController | null>(null)
   const isDebugger = variant === 'debugger'
   const isHintLocked = !isDebugger && Boolean(hintScope?.isLocked)
 
@@ -214,32 +236,86 @@ function SolverChatPanel({
     }
   }, [open, hasSolution])
 
+  useEffect(() => {
+    if (!menuOpen) return
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        event.target instanceof Node &&
+        !menuWrapRef.current?.contains(event.target)
+      ) {
+        setMenuOpen(false)
+      }
+    }
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMenuOpen(false)
+      }
+    }
+    window.addEventListener('mousedown', handlePointerDown)
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown)
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [menuOpen])
+
+  useEffect(
+    () => () => {
+      requestControllerRef.current?.abort()
+      requestControllerRef.current = null
+    },
+    [],
+  )
+
   const resizeFromPointer = (event: PointerEvent<HTMLDivElement>) => {
     if (event.buttons !== 1) return
     onWidthChange(Math.min(640, Math.max(340, window.innerWidth - event.clientX)))
   }
 
+  const resetComposerHeight = () => {
+    if (inputRef.current) {
+      inputRef.current.style.height = 'auto'
+    }
+  }
+
   const submitPreview = async () => {
     const content = draft.trim()
     if (!content || !hasSolution || sending) return
-    const conversation = [
-      ...messages,
-      { id: crypto.randomUUID(), role: 'user' as const, content },
-    ]
+    const previousDraft = draft
+    const userMessage: AIChatMessage = {
+      id: crypto.randomUUID(),
+      role: 'user',
+      content,
+    }
+    const conversation = [...messages, userMessage]
+    const recentConversation = conversation.slice(-20)
+    const latestAssistantIdInSlice = [...recentConversation]
+      .reverse()
+      .find((item) => item.role === 'assistant' && item.html)?.id
+
+    requestControllerRef.current?.abort()
+    const controller = new AbortController()
+    requestControllerRef.current = controller
+
     setMessages(conversation)
     setDraft('')
+    resetComposerHeight()
     setPreviewNotice('')
     setSending(true)
     try {
-    const response = await api.chatWithAI({
-        variant,
-        context,
-        messages: conversation.map(({ role, content: message, html }) => ({
-          role,
-          content: message,
-          ...(html ? { html } : {}),
-        })),
-      })
+      const response = await api.chatWithAI(
+        {
+          variant,
+          context,
+          messages: recentConversation.map(({ id, role, content: message, html }) => ({
+            role,
+            content: message,
+            ...(role === 'assistant' && html && id === latestAssistantIdInSlice ? { html } : {}),
+          })),
+        },
+        controller.signal,
+      )
+      if (controller.signal.aborted) return
       const { html, previewId } = response
       setMessages((current) => [
         ...current,
@@ -252,11 +328,19 @@ function SolverChatPanel({
         },
       ])
     } catch (error) {
+      if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+        return
+      }
+      setMessages((current) => current.filter((item) => item.id !== userMessage.id))
+      setDraft(previousDraft)
       setPreviewNotice(
         error instanceof Error ? error.message : 'Không thể gửi câu hỏi tới AI.',
       )
     } finally {
-      setSending(false)
+      if (requestControllerRef.current === controller) {
+        requestControllerRef.current = null
+        setSending(false)
+      }
     }
   }
 
@@ -328,7 +412,7 @@ function SolverChatPanel({
             <p title={problemTitle}>{problemTitle || 'Bài toán hiện tại'}</p>
           </div>
           <div className="solver-chat-header-actions">
-            <div className="solver-chat-menu-wrap">
+            <div className="solver-chat-menu-wrap" ref={menuWrapRef}>
               <button
                 type="button"
                 className="solver-chat-icon-button"
@@ -345,6 +429,9 @@ function SolverChatPanel({
                     type="button"
                     role="menuitem"
                     onClick={() => {
+                      requestControllerRef.current?.abort()
+                      requestControllerRef.current = null
+                      setSending(false)
                       setMessages([])
                       setPreviewNotice('')
                       setMenuOpen(false)
@@ -515,6 +602,7 @@ function SolverChatPanel({
                 ref={inputRef}
                 value={draft}
                 disabled={!hasSolution}
+                maxLength={4000}
                 rows={1}
                 placeholder={
                   isDebugger

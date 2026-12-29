@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
   BookOpen,
@@ -27,11 +27,14 @@ import { ExerciseAddModal } from '../components/ExerciseAddModal'
 import { ExerciseDocModal } from '../components/ExerciseDocModal'
 import { TeacherDocsPanel } from '../components/TeacherDocsPanel'
 import { scoreSearchMatch } from '../lib/search'
+import type { ExercisesStatusFilter } from '../lib/router'
+import { notifyWorkspaceUpdated } from '../services/activityStore'
 import { isTeacher, type AuthUser } from '../services/authService'
 import {
   exerciseService,
   getGuestDoneCodes,
   setGuestDone,
+  toSafeExternalUrl,
   type ExerciseDifficulty,
   type ExerciseDoc,
   type ExerciseDocStatus,
@@ -42,7 +45,7 @@ import {
 type PageTab = 'list' | 'docs' | 'logs'
 type ViewMode = 'topic' | 'table'
 type DifficultyFilter = 'all' | ExerciseDifficulty
-type StatusFilter = 'all' | 'todo' | 'done'
+type StatusFilter = ExercisesStatusFilter
 
 const DIFFICULTY_OPTIONS: Array<{ value: DifficultyFilter; label: string }> = [
   { value: 'all', label: 'Tất cả' },
@@ -117,6 +120,7 @@ export default function ExercisesPage({
   initialTopic,
   initialTab,
   initialQuery,
+  initialStatus,
   onInitialPresetConsumed,
   onRouteParamsChange,
   onOpenAuthModal,
@@ -127,8 +131,14 @@ export default function ExercisesPage({
   initialTopic?: string | null
   initialTab?: 'list' | 'docs' | 'logs' | null
   initialQuery?: string
+  initialStatus?: StatusFilter | null
   onInitialPresetConsumed?: () => void
-  onRouteParamsChange?: (params: { tab: PageTab; topic: string; q?: string }) => void
+  onRouteParamsChange?: (params: {
+    tab: PageTab
+    topic: string
+    q?: string
+    status?: StatusFilter
+  }) => void
   onOpenAuthModal: () => void
   onExerciseCountChange?: (count: number) => void
 }) {
@@ -151,7 +161,9 @@ export default function ExercisesPage({
   const [selectedTopic, setSelectedTopic] = useState(() => initialTopic || 'all')
   const [selectedSource, setSelectedSource] = useState('all')
   const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyFilter>('all')
-  const [selectedStatus, setSelectedStatus] = useState<StatusFilter>('all')
+  const [selectedStatus, setSelectedStatus] = useState<StatusFilter>(
+    () => initialStatus ?? 'all',
+  )
 
   const [guestDoneCodes, setGuestDoneCodes] = useState<string[]>(() =>
     getGuestDoneCodes(),
@@ -174,25 +186,48 @@ export default function ExercisesPage({
   const [loadingLogs, setLoadingLogs] = useState(false)
   const [logsError, setLogsError] = useState<string | null>(null)
 
+  const loadSeqRef = useRef(0)
+  const prevUserIdRef = useRef<string | undefined>(user?.id)
+
   const effectiveTab: PageTab = teacher ? activeTab : 'list'
 
-  useEffect(() => {
-    if (!initialTopic && !initialTab && initialQuery === undefined) return
-    if (initialTab) {
-      setActiveTab(initialTab)
-    }
+  const hasIncomingPreset =
+    Boolean(initialTopic) ||
+    Boolean(initialTab) ||
+    initialQuery !== undefined ||
+    Boolean(initialStatus)
+  const incomingPresetKey = hasIncomingPreset
+    ? `${initialTab ?? ''}\0${initialTopic ?? ''}\0${initialQuery ?? ''}\0${initialStatus ?? ''}`
+    : null
+  const [prevPresetKey, setPrevPresetKey] = useState<string | null>(incomingPresetKey)
+
+  if (incomingPresetKey !== null && incomingPresetKey !== prevPresetKey) {
+    setPrevPresetKey(incomingPresetKey)
+    setActiveTab(initialTab ?? 'list')
     if (initialTopic) {
       setSelectedTopic(initialTopic)
       setExpandedTopics((prev) => ({ ...prev, [initialTopic]: true }))
+    } else if (initialQuery !== undefined || initialStatus) {
+      setSelectedTopic('all')
     }
     if (initialQuery !== undefined) {
       setSearchQuery(initialQuery)
     }
+    if (initialStatus) {
+      setSelectedStatus(initialStatus)
+    }
+  } else if (incomingPresetKey === null && prevPresetKey !== null) {
+    setPrevPresetKey(null)
+  }
+
+  useEffect(() => {
+    if (!hasIncomingPreset) return
     onInitialPresetConsumed?.()
-  }, [initialTopic, initialTab, initialQuery, onInitialPresetConsumed])
+  }, [hasIncomingPreset, incomingPresetKey, onInitialPresetConsumed])
 
   const loadExercises = useCallback(
     async (refresh = false) => {
+      const seq = ++loadSeqRef.current
       if (refresh) {
         setRefreshing(true)
       } else {
@@ -201,6 +236,7 @@ export default function ExercisesPage({
       setError(null)
       try {
         const res = await exerciseService.list({ refresh })
+        if (seq !== loadSeqRef.current) return
         const sortedTopics = sortTopicsAsc(res.topics)
         setExercises(res.exercises)
         setTopics(sortedTopics)
@@ -208,25 +244,40 @@ export default function ExercisesPage({
         setSyncedAt(res.syncedAt)
         onExerciseCountChange?.(res.total)
       } catch (err) {
+        if (seq !== loadSeqRef.current) return
         setError(
           err instanceof Error && err.message.trim()
             ? err.message
             : 'Không thể tải danh sách bài tập.',
         )
       } finally {
-        setLoading(false)
-        setRefreshing(false)
+        if (seq === loadSeqRef.current) {
+          setLoading(false)
+          setRefreshing(false)
+        }
       }
     },
     [onExerciseCountChange],
   )
 
   useEffect(() => {
-    let active = true
+    const seq = ++loadSeqRef.current
+    if (prevUserIdRef.current !== user?.id) {
+      prevUserIdRef.current = user?.id
+      setExpandedSolutions({})
+      setConfirmDeleteCode(null)
+      setDocModalExercise(null)
+      setPendingDocsCount(0)
+      setLogs([])
+      setLogsError(null)
+      setActionFeedback(null)
+      setError(null)
+    }
+
     const run = async () => {
       try {
         const res = await exerciseService.list()
-        if (!active) return
+        if (seq !== loadSeqRef.current) return
         const sortedTopics = sortTopicsAsc(res.topics)
         setExercises(res.exercises)
         setTopics(sortedTopics)
@@ -235,21 +286,40 @@ export default function ExercisesPage({
         onExerciseCountChange?.(res.total)
         setError(null)
       } catch (err) {
-        if (!active) return
+        if (seq !== loadSeqRef.current) return
         setError(
           err instanceof Error && err.message.trim()
             ? err.message
             : 'Không thể tải danh sách bài tập.',
         )
       } finally {
-        if (active) setLoading(false)
+        if (seq === loadSeqRef.current) setLoading(false)
       }
     }
     void run()
     return () => {
-      active = false
+      if (loadSeqRef.current === seq) {
+        loadSeqRef.current += 1
+      }
     }
   }, [user?.id, onExerciseCountChange])
+
+  useEffect(() => {
+    if (!teacher) return
+    let active = true
+    exerciseService
+      .listDocs({ status: 'submitted' })
+      .then((list) => {
+        if (!active) return
+        setPendingDocsCount(list.length)
+      })
+      .catch(() => {
+        // Non-fatal: badge will update when the teacher opens the docs tab.
+      })
+    return () => {
+      active = false
+    }
+  }, [teacher, user?.id])
 
   const loadUnlockLogs = useCallback(async () => {
     setLoadingLogs(true)
@@ -268,22 +338,60 @@ export default function ExercisesPage({
     }
   }, [])
 
+  useEffect(() => {
+    if (effectiveTab !== 'logs' || !teacher) return
+    let active = true
+    exerciseService
+      .listUnlockLogs()
+      .then((list) => {
+        if (!active) return
+        setLogs(list)
+        setLogsError(null)
+      })
+      .catch((err) => {
+        if (!active) return
+        setLogsError(
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : 'Không thể tải nhật ký xem lời giải.',
+        )
+      })
+      .finally(() => {
+        if (active) setLoadingLogs(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [effectiveTab, teacher, user?.id])
+
   const handleSwitchTab = (tab: PageTab) => {
     setActiveTab(tab)
-    onRouteParamsChange?.({ tab, topic: selectedTopic, q: searchQuery })
-    if (tab === 'logs' && teacher) {
-      void loadUnlockLogs()
-    }
+    onRouteParamsChange?.({
+      tab,
+      topic: selectedTopic,
+      q: searchQuery,
+      status: selectedStatus,
+    })
   }
 
   const handleSelectTopic = (topic: string) => {
     setSelectedTopic(topic)
-    onRouteParamsChange?.({ tab: effectiveTab, topic, q: searchQuery })
+    onRouteParamsChange?.({
+      tab: effectiveTab,
+      topic,
+      q: searchQuery,
+      status: selectedStatus,
+    })
   }
 
   const handleSearchChange = (value: string) => {
     setSearchQuery(value)
-    onRouteParamsChange?.({ tab: effectiveTab, topic: selectedTopic, q: value })
+    onRouteParamsChange?.({
+      tab: effectiveTab,
+      topic: selectedTopic,
+      q: value,
+      status: selectedStatus,
+    })
   }
 
   const guestDoneSet = useMemo(() => new Set(guestDoneCodes), [guestDoneCodes])
@@ -311,6 +419,14 @@ export default function ExercisesPage({
       const done = isExerciseDone(item)
       if (selectedStatus === 'done' && !done) continue
       if (selectedStatus === 'todo' && done) continue
+      if (selectedStatus === 'doc_approved' && item.docStatus !== 'approved') continue
+      if (
+        selectedStatus === 'doc_pending' &&
+        item.docStatus !== 'submitted' &&
+        item.docStatus !== 'needs_revision'
+      ) {
+        continue
+      }
 
       if (query) {
         const fields = [
@@ -382,7 +498,7 @@ export default function ExercisesPage({
     setSelectedSource('all')
     setSelectedDifficulty('all')
     setSelectedStatus('all')
-    onRouteParamsChange?.({ tab: effectiveTab, topic: 'all', q: '' })
+    onRouteParamsChange?.({ tab: effectiveTab, topic: 'all', q: '', status: 'all' })
   }
 
   const handleToggleDone = async (item: ExerciseItem) => {
@@ -464,11 +580,9 @@ export default function ExercisesPage({
     setError(null)
     try {
       await exerciseService.remove(item.code)
-      setExercises((prev) => {
-        const next = prev.filter((row) => row.code !== item.code)
-        onExerciseCountChange?.(next.length)
-        return next
-      })
+      const nextExercises = exercises.filter((row) => row.code !== item.code)
+      setExercises(nextExercises)
+      onExerciseCountChange?.(nextExercises.length)
       setConfirmDeleteCode(null)
       setActionFeedback(`Đã xóa bài ${item.code}.`)
     } catch (err) {
@@ -487,17 +601,17 @@ export default function ExercisesPage({
   }
 
   const handleCreatedExercise = (created: ExerciseItem) => {
-    setExercises((prev) => {
-      const filtered = prev.filter((item) => item.code !== created.code)
-      const next = [created, ...filtered]
-      onExerciseCountChange?.(next.length)
-      return next
-    })
+    const filtered = exercises.filter((item) => item.code !== created.code)
+    const nextExercises = [created, ...filtered]
+    setExercises(nextExercises)
+    onExerciseCountChange?.(nextExercises.length)
     setTopics((prev) =>
-      prev.includes(created.topic) ? prev : [...prev, created.topic].sort(),
+      prev.includes(created.topic) ? prev : sortTopicsAsc([...prev, created.topic]),
     )
     setSources((prev) =>
-      prev.includes(created.source) ? prev : [...prev, created.source].sort(),
+      prev.includes(created.source)
+        ? prev
+        : [...prev, created.source].sort(compareNaturalAsc),
     )
     setExpandedTopics((prev) => ({ ...prev, [created.topic]: true }))
     setActionFeedback(`Đã thêm bài tập mới ${created.code} — ${created.title}.`)
@@ -517,6 +631,7 @@ export default function ExercisesPage({
         row.code === doc.exerciseCode ? { ...row, docStatus: doc.status } : row,
       ),
     )
+    notifyWorkspaceUpdated()
     setActionFeedback(
       doc.status === 'submitted'
         ? `Đã gửi bài làm ${doc.exerciseCode} cho Giáo viên xem.`
@@ -538,12 +653,18 @@ export default function ExercisesPage({
             : row,
         ),
       )
+      notifyWorkspaceUpdated()
     },
     [user?.id],
   )
 
   const toggleTopicAccordion = (topic: string) => {
-    setExpandedTopics((prev) => ({ ...prev, [topic]: !prev[topic] }))
+    setExpandedTopics((prev) => {
+      const currentlyOpen = hasActiveFilters
+        ? prev[topic] !== false
+        : Boolean(prev[topic])
+      return { ...prev, [topic]: !currentlyOpen }
+    })
   }
 
   const toggleSolutionDetails = (code: string) => {
@@ -554,7 +675,7 @@ export default function ExercisesPage({
     const canView = teacher || item.solutionUnlocked || item.canViewSolution
     const isExpanded = Boolean(expandedSolutions[item.code])
     const isUnlocking = Boolean(unlockingCodes[item.code])
-    const hasPdf = Boolean(item.pdfSolutionUrl?.trim())
+    const safePdfUrl = toSafeExternalUrl(item.pdfSolutionUrl)
     const hasIdea = Boolean(item.mainIdea?.trim())
 
     if (!canView) {
@@ -575,9 +696,9 @@ export default function ExercisesPage({
     return (
       <div className="exercises-solution-unlocked">
         <div className="exercises-solution-actions">
-          {hasPdf ? (
+          {safePdfUrl ? (
             <a
-              href={item.pdfSolutionUrl}
+              href={safePdfUrl}
               target="_blank"
               rel="noreferrer"
               className="exercises-pdf-link"
@@ -674,20 +795,23 @@ export default function ExercisesPage({
 
           <div className="exercises-item-content">
             <div className="exercises-item-top">
-              {item.problemUrl?.trim() ? (
-                <a
-                  href={item.problemUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="exercises-title exercises-title--link"
-                  title={`Mở đề bài ${item.title}`}
-                >
-                  <span>{item.title}</span>
-                  <ExternalLink size={13} className="exercises-title-icon" aria-hidden="true" />
-                </a>
-              ) : (
-                <span className="exercises-title">{item.title}</span>
-              )}
+              {(() => {
+                const safeProblemUrl = toSafeExternalUrl(item.problemUrl)
+                return safeProblemUrl ? (
+                  <a
+                    href={safeProblemUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="exercises-title exercises-title--link"
+                    title={`Mở đề bài ${item.title}`}
+                  >
+                    <span>{item.title}</span>
+                    <ExternalLink size={13} className="exercises-title-icon" aria-hidden="true" />
+                  </a>
+                ) : (
+                  <span className="exercises-title">{item.title}</span>
+                )
+              })()}
               {item.origin === 'custom' && (
                 <span className="exercises-new-badge">
                   <Sparkles size={11} aria-hidden="true" />
@@ -698,7 +822,7 @@ export default function ExercisesPage({
 
             <div className="exercises-item-meta">
               {showTopic && <span className="exercises-topic-tag">{item.topic}</span>}
-              <span className="exercises-source-tag">{item.source}</span>
+              {item.source && <span className="exercises-source-tag">{item.source}</span>}
               <span
                 className={`exercises-difficulty exercises-difficulty--${difficultyTone(item.difficulty)}`}
               >
@@ -723,8 +847,8 @@ export default function ExercisesPage({
                 title={
                   user
                     ? item.docStatus
-                      ? 'Sửa lời giải Markdown / LaTeX của bạn'
-                      : 'Ghi lời giải Markdown / LaTeX gửi Giáo viên'
+                      ? 'Sửa lời giải (ý tưởng, độ phức tạp, code C++) của bạn'
+                      : 'Ghi lời giải (ý tưởng, độ phức tạp, code C++) gửi Giáo viên'
                     : 'Đăng nhập để ghi lời giải'
                 }
               >
@@ -843,13 +967,23 @@ export default function ExercisesPage({
       {error && (
         <div className="exercises-alert exercises-alert--error" role="alert">
           <span>{error}</span>
-          <button
-            type="button"
-            className="exercises-alert-dismiss"
-            onClick={() => setError(null)}
-          >
-            Đóng
-          </button>
+          <div className="exercises-alert-actions">
+            <button
+              type="button"
+              className="exercises-alert-dismiss"
+              disabled={loading || refreshing}
+              onClick={() => void loadExercises(false)}
+            >
+              Thử lại
+            </button>
+            <button
+              type="button"
+              className="exercises-alert-dismiss"
+              onClick={() => setError(null)}
+            >
+              Đóng
+            </button>
+          </div>
         </div>
       )}
 
@@ -960,13 +1094,22 @@ export default function ExercisesPage({
                 className="exercises-select"
                 aria-label="Lọc theo trạng thái"
                 value={selectedStatus}
-                onChange={(event) =>
-                  setSelectedStatus(event.target.value as StatusFilter)
-                }
+                onChange={(event) => {
+                  const nextStatus = event.target.value as StatusFilter
+                  setSelectedStatus(nextStatus)
+                  onRouteParamsChange?.({
+                    tab: effectiveTab,
+                    topic: selectedTopic,
+                    q: searchQuery,
+                    status: nextStatus,
+                  })
+                }}
               >
                 <option value="all">Mọi trạng thái</option>
                 <option value="todo">Chưa làm</option>
                 <option value="done">Đã làm</option>
+                <option value="doc_approved">Lời giải đã duyệt</option>
+                <option value="doc_pending">Chờ duyệt / Cần sửa</option>
               </select>
             </div>
 
@@ -980,6 +1123,7 @@ export default function ExercisesPage({
                     <button
                       key={option.value}
                       type="button"
+                      aria-pressed={active}
                       className={`exercises-filter-pill exercises-filter-pill--${tone}${active ? ' exercises-filter-pill--active' : ''}`}
                       onClick={() => setSelectedDifficulty(option.value)}
                     >
@@ -1005,6 +1149,7 @@ export default function ExercisesPage({
                 <div className="exercises-view-toggle" role="group" aria-label="Chế độ hiển thị">
                   <button
                     type="button"
+                    aria-pressed={viewMode === 'topic'}
                     className={`exercises-view-btn${viewMode === 'topic' ? ' exercises-view-btn--active' : ''}`}
                     onClick={() => setViewMode('topic')}
                   >
@@ -1013,6 +1158,7 @@ export default function ExercisesPage({
                   </button>
                   <button
                     type="button"
+                    aria-pressed={viewMode === 'table'}
                     className={`exercises-view-btn${viewMode === 'table' ? ' exercises-view-btn--active' : ''}`}
                     onClick={() => setViewMode('table')}
                   >
@@ -1029,6 +1175,21 @@ export default function ExercisesPage({
               <GlassOptic tone={theme} blur={18} />
               <RefreshCw size={22} className="exercises-spin" aria-hidden="true" />
               <p>Đang tải danh sách bài tập…</p>
+            </div>
+          ) : error && exercises.length === 0 ? (
+            <div className="exercises-empty-card">
+              <GlassOptic tone={theme} blur={18} />
+              <RefreshCw size={24} aria-hidden="true" />
+              <h3>Không thể tải danh sách bài tập</h3>
+              <p>{error}</p>
+              <button
+                type="button"
+                className="button button--secondary"
+                disabled={loading || refreshing}
+                onClick={() => void loadExercises(false)}
+              >
+                Thử lại
+              </button>
             </div>
           ) : filteredExercises.length === 0 ? (
             <div className="exercises-empty-card">
@@ -1049,7 +1210,9 @@ export default function ExercisesPage({
           ) : viewMode === 'topic' ? (
             <div className="exercises-groups">
               {groupedByTopic.map(({ topic, items, doneInTopic }) => {
-                const isOpen = hasActiveFilters || Boolean(expandedTopics[topic])
+                const isOpen = hasActiveFilters
+                  ? expandedTopics[topic] !== false
+                  : Boolean(expandedTopics[topic])
                 const groupPct =
                   items.length > 0 ? Math.round((doneInTopic / items.length) * 100) : 0
                 return (

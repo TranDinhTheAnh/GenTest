@@ -35,15 +35,29 @@ export function getCodeFileExtension(language: CodeLanguage) {
   return 'pas'
 }
 
+export const MAX_CODE_FILE_BYTES = 256 * 1024
+export const MAX_CODE_FILE_CHARS = 30_000
+
 export async function readCodeFile(file: File) {
   const language = getCodeLanguageFromFileName(file.name)
   if (!language) {
     throw new Error('Chỉ nhận tệp code C++ (.cpp/.cc/.cxx), Python (.py) hoặc Pascal (.pas/.pp).')
   }
+  if (file.size <= 0) {
+    throw new Error(`Tệp ${file.name} đang rỗng.`)
+  }
+  if (file.size > MAX_CODE_FILE_BYTES) {
+    throw new Error(`Tệp ${file.name} vượt quá giới hạn 256 KB.`)
+  }
 
+  let code: string
   try {
-    return { language, code: await file.text() }
+    code = await file.text()
   } catch {
     throw new Error(`Không thể đọc tệp ${file.name}.`)
   }
+  if (code.length > MAX_CODE_FILE_CHARS) {
+    throw new Error(`Tệp ${file.name} vượt quá giới hạn 30.000 ký tự.`)
+  }
+  return { language, code }
 }

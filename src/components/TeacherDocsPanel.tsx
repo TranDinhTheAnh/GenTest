@@ -38,6 +38,7 @@ import {
 } from '../lib/exerciseDocCodec'
 import {
   exerciseService,
+  toSafeExternalUrl,
   type ExerciseDoc,
   type ExerciseDocStatus,
   type ExerciseItem,
@@ -111,20 +112,6 @@ function truncateQuote(quote: string, maxLen = 78): string {
   return `${clean.slice(0, maxLen)}…`
 }
 
-function toSafeExternalUrl(raw?: string | null): string | null {
-  const trimmed = raw?.trim()
-  if (!trimmed) return null
-  try {
-    const parsed = new URL(trimmed)
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return parsed.href
-    }
-  } catch {
-    // Invalid URL
-  }
-  return null
-}
-
 export function TeacherDocsPanel({
   theme,
   exercises,
@@ -140,11 +127,13 @@ export function TeacherDocsPanel({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [studentFilter, setStudentFilter] = useState<string>('all')
   const [searchQuery, setSearchQuery] = useState(() => initialQuery ?? '')
-
-  useEffect(() => {
-    if (initialQuery === undefined) return
-    setSearchQuery(initialQuery)
-  }, [initialQuery])
+  const [prevInitialQuery, setPrevInitialQuery] = useState(initialQuery)
+  if (initialQuery !== prevInitialQuery) {
+    setPrevInitialQuery(initialQuery)
+    if (initialQuery !== undefined) {
+      setSearchQuery(initialQuery)
+    }
+  }
 
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [feedbackDrafts, setFeedbackDrafts] = useState<
@@ -163,6 +152,9 @@ export function TeacherDocsPanel({
   const [reviewSuccess, setReviewSuccess] = useState<string | null>(null)
 
   const onPendingCountChangeRef = useRef(onPendingCountChange)
+  const listRequestSeqRef = useRef(0)
+  const selectedDocIdRef = useRef<string | null>(null)
+  const popoverRef = useRef<HTMLDivElement>(null)
   const ideaRef = useRef<HTMLDivElement>(null)
   const timeRef = useRef<HTMLDivElement>(null)
   const codeRef = useRef<HTMLDivElement>(null)
@@ -176,6 +168,12 @@ export function TeacherDocsPanel({
   useEffect(() => {
     onPendingCountChangeRef.current = onPendingCountChange
   }, [onPendingCountChange])
+
+  useEffect(() => {
+    return () => {
+      monacoRef.current = null
+    }
+  }, [])
 
   const applyLoadedDocs = useCallback((list: ExerciseDoc[]) => {
     setDocs(list)
@@ -193,32 +191,37 @@ export function TeacherDocsPanel({
   }, [docs, loading])
 
   const handleRefresh = useCallback(async () => {
+    const seq = ++listRequestSeqRef.current
     setRefreshing(true)
     setError(null)
     try {
       const list = await exerciseService.listDocs()
+      if (seq !== listRequestSeqRef.current) return
       applyLoadedDocs(list)
     } catch (err) {
+      if (seq !== listRequestSeqRef.current) return
       setError(
         err instanceof Error
           ? err.message
           : 'Không thể tải danh sách bài làm học sinh.',
       )
     } finally {
-      setRefreshing(false)
+      if (seq === listRequestSeqRef.current) {
+        setRefreshing(false)
+      }
     }
   }, [applyLoadedDocs])
 
   useEffect(() => {
-    let active = true
+    const seq = ++listRequestSeqRef.current
     exerciseService
       .listDocs()
       .then((list) => {
-        if (!active) return
+        if (seq !== listRequestSeqRef.current) return
         applyLoadedDocs(list)
       })
       .catch((err) => {
-        if (!active) return
+        if (seq !== listRequestSeqRef.current) return
         setError(
           err instanceof Error
             ? err.message
@@ -226,10 +229,12 @@ export function TeacherDocsPanel({
         )
       })
       .finally(() => {
-        if (active) setLoading(false)
+        if (seq === listRequestSeqRef.current) setLoading(false)
       })
     return () => {
-      active = false
+      if (listRequestSeqRef.current === seq) {
+        listRequestSeqRef.current += 1
+      }
     }
   }, [applyLoadedDocs])
 
@@ -299,6 +304,27 @@ export function TeacherDocsPanel({
     }
     return filteredDocs[0] ?? null
   }, [filteredDocs, selectedId])
+
+  const currentSelectedDocId = selectedDoc?.id ?? null
+  const [prevSelectedDocId, setPrevSelectedDocId] = useState<string | null>(
+    currentSelectedDocId,
+  )
+  if (currentSelectedDocId !== prevSelectedDocId) {
+    setPrevSelectedDocId(currentSelectedDocId)
+    setPendingSelection(null)
+    setComposerOpen(false)
+    setComposerText('')
+    setActiveCommentId(null)
+    setReviewError(null)
+    setReviewSuccess(null)
+  }
+
+  useEffect(() => {
+    selectedDocIdRef.current = currentSelectedDocId
+    if (!currentSelectedDocId) {
+      monacoRef.current = null
+    }
+  }, [currentSelectedDocId])
 
   const problemUrlByCode = useMemo(() => {
     const map = new Map<string, string>()
@@ -413,10 +439,43 @@ export function TeacherDocsPanel({
     setReviewSuccess(null)
   }
 
+  const handleCancelSelection = useCallback(() => {
+    setPendingSelection(null)
+    setComposerOpen(false)
+    setComposerText('')
+  }, [])
+
+  useEffect(() => {
+    if (!pendingSelection) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        handleCancelSelection()
+      }
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      if (popoverRef.current?.contains(event.target as Node)) return
+      handleCancelSelection()
+    }
+    const onScrollOrResize = () => {
+      handleCancelSelection()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('scroll', onScrollOrResize, true)
+    window.addEventListener('resize', onScrollOrResize)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('scroll', onScrollOrResize, true)
+      window.removeEventListener('resize', onScrollOrResize)
+    }
+  }, [pendingSelection, handleCancelSelection])
+
   const handleCaptureSelection = (
     section: DocSectionKey,
     selection: CapturedTextSelection,
   ) => {
+    if (reviewingStatus !== null) return
     setPendingSelection({
       section,
       ...selection,
@@ -425,14 +484,8 @@ export function TeacherDocsPanel({
     setComposerText('')
   }
 
-  const handleCancelSelection = () => {
-    setPendingSelection(null)
-    setComposerOpen(false)
-    setComposerText('')
-  }
-
   const handleAddComment = () => {
-    if (!pendingSelection || !composerText.trim()) return
+    if (!pendingSelection || !composerText.trim() || reviewingStatus !== null) return
     const newComment: DocInlineComment = {
       id: createCommentId(),
       section: pendingSelection.section,
@@ -453,6 +506,7 @@ export function TeacherDocsPanel({
   }
 
   const handleDeleteComment = (commentId: string) => {
+    if (reviewingStatus !== null) return
     updateCurrentDraft((prev) => ({
       ...prev,
       comments: prev.comments.filter((c) => c.id !== commentId),
@@ -487,13 +541,14 @@ export function TeacherDocsPanel({
 
   const handleReview = async (status: 'approved' | 'needs_revision') => {
     if (!selectedDoc || reviewingStatus) return
+    const targetDocId = selectedDoc.id
     setReviewingStatus(status)
     setReviewError(null)
     setReviewSuccess(null)
 
     try {
       const serialized = serializeTeacherFeedback(currentFeedbackState)
-      const updated = await exerciseService.reviewDoc(selectedDoc.id, {
+      const updated = await exerciseService.reviewDoc(targetDocId, {
         status,
         teacherFeedback: serialized,
       })
@@ -504,22 +559,28 @@ export function TeacherDocsPanel({
             : doc,
         ),
       )
-      setFeedbackDrafts((prev) => ({
-        ...prev,
-        [updated.id]: parseTeacherFeedback(updated.teacherFeedback),
-      }))
-      setReviewSuccess(
-        status === 'approved'
-          ? 'Đã duyệt bài và tự động đánh dấu Đã làm cho học sinh.'
-          : 'Đã gửi yêu cầu sửa kèm nhận xét cho học sinh.',
-      )
+      setFeedbackDrafts((prev) => {
+        if (!(updated.id in prev)) return prev
+        const next = { ...prev }
+        delete next[updated.id]
+        return next
+      })
+      if (selectedDocIdRef.current === updated.id) {
+        setReviewSuccess(
+          status === 'approved'
+            ? 'Đã duyệt bài và tự động đánh dấu Đã làm cho học sinh.'
+            : 'Đã gửi yêu cầu sửa kèm nhận xét cho học sinh.',
+        )
+      }
       onDocReviewed?.(updated)
     } catch (err) {
-      setReviewError(
-        err instanceof Error
-          ? err.message
-          : 'Không thể lưu kết quả đánh giá. Vui lòng thử lại.',
-      )
+      if (selectedDocIdRef.current === targetDocId) {
+        setReviewError(
+          err instanceof Error
+            ? err.message
+            : 'Không thể lưu kết quả đánh giá. Vui lòng thử lại.',
+        )
+      }
     } finally {
       setReviewingStatus(null)
     }
@@ -531,13 +592,22 @@ export function TeacherDocsPanel({
     searchQuery.trim().length > 0
 
   const popoverStyle = pendingSelection
-    ? {
-        top: Math.max(12, pendingSelection.rect.top - 10),
-        left: Math.min(
-          Math.max(150, pendingSelection.rect.left),
-          (typeof window !== 'undefined' ? window.innerWidth : 1200) - 180,
-        ),
-      }
+    ? (() => {
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1200
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 800
+        const flipBelow = pendingSelection.rect.top < 260
+        const top = flipBelow
+          ? Math.min(vh - 24, pendingSelection.rect.top + 32)
+          : Math.max(12, pendingSelection.rect.top - 10)
+        const minLeft = Math.min(160, Math.floor(vw / 2))
+        const maxLeft = Math.max(minLeft, vw - Math.min(180, Math.floor(vw / 2)))
+        const left = Math.min(Math.max(minLeft, pendingSelection.rect.left), maxLeft)
+        return {
+          top,
+          left,
+          ...(flipBelow ? { transform: 'translate(-50%, 0)' } : {}),
+        }
+      })()
     : undefined
 
   return (
@@ -891,6 +961,7 @@ export function TeacherDocsPanel({
                           role="button"
                           tabIndex={0}
                           onKeyDown={(e) => {
+                            if (e.target !== e.currentTarget) return
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault()
                               handleJumpToComment(cmt)
@@ -904,6 +975,7 @@ export function TeacherDocsPanel({
                             <button
                               type="button"
                               className="exdoc-cmt-delete-btn"
+                              disabled={reviewingStatus !== null}
                               onClick={(e) => {
                                 e.stopPropagation()
                                 handleDeleteComment(cmt.id)
@@ -1002,6 +1074,7 @@ export function TeacherDocsPanel({
       {/* Floating selection comment trigger / popover */}
       {pendingSelection && popoverStyle && (
         <div
+          ref={popoverRef}
           className="exrev-float-popover"
           style={popoverStyle}
           role="dialog"
@@ -1072,7 +1145,7 @@ export function TeacherDocsPanel({
                   type="button"
                   className="button button--primary button--compact"
                   onClick={handleAddComment}
-                  disabled={!composerText.trim()}
+                  disabled={!composerText.trim() || reviewingStatus !== null}
                 >
                   Thêm nhận xét
                 </button>

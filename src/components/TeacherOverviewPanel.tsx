@@ -121,6 +121,15 @@ function formatDateTime(iso: string): string {
   }).format(date)
 }
 
+function normalizeSearchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+}
+
 function shortStudentName(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean)
   if (parts.length <= 2) return name.trim()
@@ -163,19 +172,28 @@ export function TeacherOverviewPanel({
   )
 
   const filteredStudents = useMemo(() => {
-    const query = studentQuery.trim().toLowerCase()
+    const query = normalizeSearchText(studentQuery.trim())
     if (!query) return classOverview.students
     return classOverview.students.filter((student) =>
-      student.name.toLowerCase().includes(query),
+      normalizeSearchText(student.name).includes(query),
     )
   }, [classOverview.students, studentQuery])
 
   const handleBarClick = (barData: unknown) => {
     if (!onImpersonateStudent || switchingAccount) return
-    const payload = (barData as { payload?: { userId?: string } } | null)
-      ?.payload
+    const payload = (
+      barData as { payload?: { userId?: string; fullName?: string } } | null
+    )?.payload
     const targetId = payload?.userId
     if (typeof targetId === 'string' && targetId.trim()) {
+      const label = payload?.fullName?.trim() || 'học sinh này'
+      if (
+        !window.confirm(
+          `Đăng nhập vào tài khoản học sinh "${label}" để xem tổng quan?`,
+        )
+      ) {
+        return
+      }
       onImpersonateStudent(targetId)
     }
   }
@@ -261,6 +279,7 @@ export function TeacherOverviewPanel({
             <div>
               <h3>So sánh tiến độ học sinh</h3>
               <p>
+                {classOverview.students.length > 12 ? 'Top 12 học sinh · ' : ''}
                 {canImpersonate
                   ? 'Bài đã làm và lời giải đã duyệt · bấm vào cột để đăng nhập nhanh'
                   : 'Bài đã làm và lời giải đã duyệt'}
@@ -362,75 +381,82 @@ export function TeacherOverviewPanel({
             <TrendingUp size={18} aria-hidden="true" />
           </div>
 
-          <div className="ov-chart-box" style={{ width: '100%', height: 260 }}>
-            <ResponsiveContainer width="100%" height={260}>
-              <AreaChart
-                data={dailyData}
-                margin={{ top: 8, right: 8, left: -16, bottom: 4 }}
-              >
-                <defs>
-                  <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-                    <stop
-                      offset="0%"
-                      stopColor={areaStrokeColor}
-                      stopOpacity={isDark ? 0.42 : 0.32}
-                    />
-                    <stop
-                      offset="100%"
-                      stopColor={areaStrokeColor}
-                      stopOpacity={0.02}
-                    />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid
-                  strokeDasharray="3 3"
-                  stroke={gridStroke}
-                  vertical={false}
-                />
-                <XAxis
-                  dataKey="label"
-                  tick={{ fill: axisTickColor, fontSize: 12 }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <YAxis
-                  allowDecimals={false}
-                  tick={{ fill: axisTickColor, fontSize: 12 }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <Tooltip
-                  content={({ active, payload }) => {
-                    if (!active || !payload?.length) return null
-                    const point = payload[0]?.payload as {
-                      date: string
-                      label: string
-                      doneCount: number
-                      docCount: number
-                      total: number
-                    }
-                    return (
-                      <div className="ov-tooltip">
-                        <strong>Ngày {point.label}</strong>
-                        <div>Tổng hoạt động: {point.total}</div>
-                        <div>Bài đã làm: {point.doneCount}</div>
-                        <div>Cập nhật lời giải: {point.docCount}</div>
-                      </div>
-                    )
-                  }}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="total"
-                  name="Tổng hoạt động"
-                  stroke={areaStrokeColor}
-                  strokeWidth={2.2}
-                  fill={`url(#${gradientId})`}
-                  activeDot={{ r: 5, strokeWidth: 0 }}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
+          {dailyData.length === 0 ? (
+            <div className="ov-empty-state" role="status">
+              <TrendingUp size={22} aria-hidden="true" />
+              <p>Chưa có dữ liệu nhịp học cả lớp trong 14 ngày gần nhất.</p>
+            </div>
+          ) : (
+            <div className="ov-chart-box" style={{ width: '100%', height: 260 }}>
+              <ResponsiveContainer width="100%" height={260}>
+                <AreaChart
+                  data={dailyData}
+                  margin={{ top: 8, right: 8, left: -16, bottom: 4 }}
+                >
+                  <defs>
+                    <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                      <stop
+                        offset="0%"
+                        stopColor={areaStrokeColor}
+                        stopOpacity={isDark ? 0.42 : 0.32}
+                      />
+                      <stop
+                        offset="100%"
+                        stopColor={areaStrokeColor}
+                        stopOpacity={0.02}
+                      />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    stroke={gridStroke}
+                    vertical={false}
+                  />
+                  <XAxis
+                    dataKey="label"
+                    tick={{ fill: axisTickColor, fontSize: 12 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    allowDecimals={false}
+                    tick={{ fill: axisTickColor, fontSize: 12 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip
+                    content={({ active, payload }) => {
+                      if (!active || !payload?.length) return null
+                      const point = payload[0]?.payload as {
+                        date: string
+                        label: string
+                        doneCount: number
+                        docCount: number
+                        total: number
+                      }
+                      return (
+                        <div className="ov-tooltip">
+                          <strong>Ngày {point.label}</strong>
+                          <div>Tổng hoạt động: {point.total}</div>
+                          <div>Bài đã làm: {point.doneCount}</div>
+                          <div>Cập nhật lời giải: {point.docCount}</div>
+                        </div>
+                      )
+                    }}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="total"
+                    name="Tổng hoạt động"
+                    stroke={areaStrokeColor}
+                    strokeWidth={2.2}
+                    fill={`url(#${gradientId})`}
+                    activeDot={{ r: 5, strokeWidth: 0 }}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </div>
       </div>
 

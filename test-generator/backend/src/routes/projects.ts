@@ -1,9 +1,11 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type {
   CreateProjectInput,
   UpdateProjectInput,
 } from '../../../shared/src/project.js'
+import type { AuthService } from '../services/auth-service.js'
 import type { ProjectService } from '../services/project-service.js'
+import { requireAuth } from './auth.js'
 
 const projectIdParamsSchema = {
   type: 'object',
@@ -51,16 +53,27 @@ const updateProjectSchema = {
 export async function registerProjectRoutes(
   app: FastifyInstance,
   service: ProjectService,
+  authService?: AuthService,
 ) {
-  app.get('/api/v1/projects', async () => ({
-    data: await service.list(),
-  }))
+  const resolveOwnerId = async (
+    request: FastifyRequest,
+  ): Promise<string | undefined> => {
+    if (!authService) return undefined
+    const user = await requireAuth(request, authService)
+    return user.id
+  }
+
+  app.get('/api/v1/projects', async (request) => {
+    const ownerId = await resolveOwnerId(request)
+    return { data: await service.list(ownerId) }
+  })
 
   app.post<{ Body: CreateProjectInput }>(
     '/api/v1/projects',
     { schema: { body: createProjectSchema } },
     async (request, reply) => {
-      const project = await service.create(request.body)
+      const ownerId = await resolveOwnerId(request)
+      const project = await service.create(request.body, ownerId)
       return reply.code(201).send({ data: project })
     },
   )
@@ -68,22 +81,29 @@ export async function registerProjectRoutes(
   app.get<{ Params: { id: string } }>(
     '/api/v1/projects/:id',
     { schema: { params: projectIdParamsSchema } },
-    async (request) => ({ data: await service.get(request.params.id) }),
+    async (request) => {
+      const ownerId = await resolveOwnerId(request)
+      return { data: await service.get(request.params.id, ownerId) }
+    },
   )
 
   app.patch<{ Params: { id: string }; Body: UpdateProjectInput }>(
     '/api/v1/projects/:id',
     { schema: { params: projectIdParamsSchema, body: updateProjectSchema } },
-    async (request) => ({
-      data: await service.update(request.params.id, request.body),
-    }),
+    async (request) => {
+      const ownerId = await resolveOwnerId(request)
+      return {
+        data: await service.update(request.params.id, request.body, ownerId),
+      }
+    },
   )
 
   app.delete<{ Params: { id: string } }>(
     '/api/v1/projects/:id',
     { schema: { params: projectIdParamsSchema } },
     async (request) => {
-      await service.delete(request.params.id)
+      const ownerId = await resolveOwnerId(request)
+      await service.delete(request.params.id, ownerId)
       return { data: { deleted: true } }
     },
   )

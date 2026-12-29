@@ -21,6 +21,7 @@ export interface DocAnnotatedTextProps {
   onSelectComment?: (commentId: string) => void
   onSelectionCapture?: (selection: CapturedTextSelection) => void
   emptyText?: string
+  markTitle?: string
   className?: string
   inline?: boolean
 }
@@ -32,6 +33,7 @@ export function DocAnnotatedText({
   onSelectComment,
   onSelectionCapture,
   emptyText = 'Chưa có nội dung.',
+  markTitle = 'Nhấn để xem nhận xét',
   className = '',
   inline = false,
 }: DocAnnotatedTextProps) {
@@ -101,12 +103,21 @@ export function DocAnnotatedText({
           <mark
             key={index}
             data-comment-id={primaryId}
+            role="button"
+            tabIndex={0}
             className={`exdoc-mark${isActive ? ' exdoc-mark--active' : ''}`}
             onClick={(event) => {
               event.stopPropagation()
               onSelectComment?.(primaryId)
             }}
-            title="Nhấn để xem nhận xét của giáo viên"
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                event.stopPropagation()
+                onSelectComment?.(primaryId)
+              }
+            }}
+            title={markTitle}
           >
             {seg.text}
           </mark>

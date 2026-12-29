@@ -13,8 +13,6 @@
     "@fontsource/be-vietnam-pro": "^5.3.0",
     "@fontsource/ibm-plex-mono": "^5.3.0",
     "@monaco-editor/react": "^4.7.0",
-    "@neon/config": "^1.14.14",
-    "@neon/env": "^2.1.17",
     "@react-three/drei": "^10.7.9",
     "@react-three/fiber": "^9.8.2",
     "fflate": "^0.8.3",
@@ -32,13 +30,13 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@neon/config": "^1.14.14",
     "@tailwindcss/vite": "^4.1.0",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^6.3.0",
-    "fragma-ui": "https://fragmaui.io.vn/fragma-ui-1.0.0.tgz",
     "oxlint": "^1.94.0",
     "tailwindcss": "^4.1.0",
     "typescript": "~7.0.2",

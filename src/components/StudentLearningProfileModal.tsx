@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { RotateCcw, Sparkles, X } from 'lucide-react'
 import type { LearningProfile } from '../../test-generator/shared/src/learning-profile'
 import { authService } from '../services/authService'
@@ -17,14 +17,19 @@ export function StudentLearningProfileModal({
   const [profile, setProfile] = useState<LearningProfile | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [resetError, setResetError] = useState<string | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
   const [resetting, setResetting] = useState(false)
   const [prevUserId, setPrevUserId] = useState(student.userId)
+  const closeButtonRef = useRef<HTMLButtonElement>(null)
 
   if (student.userId !== prevUserId) {
     setPrevUserId(student.userId)
+    setProfile(null)
+    setResetting(false)
     setLoading(true)
     setError(null)
+    setResetError(null)
     setConfirmReset(false)
   }
 
@@ -53,22 +58,36 @@ export function StudentLearningProfileModal({
   }, [student.userId])
 
   useEffect(() => {
+    const previousActive =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    closeButtonRef.current?.focus()
+    return () => {
+      document.body.style.overflow = previousOverflow
+      previousActive?.focus()
+    }
+  }, [])
+
+  useEffect(() => {
     const handleKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape' && !resetting) onClose()
     }
     window.addEventListener('keydown', handleKey)
     return () => window.removeEventListener('keydown', handleKey)
-  }, [onClose])
+  }, [onClose, resetting])
 
   const handleReset = async () => {
     setResetting(true)
-    setError(null)
+    setResetError(null)
     try {
       await authService.resetStudentLearningProfile(student.userId)
       setProfile(null)
       setConfirmReset(false)
     } catch (err) {
-      setError(
+      setResetError(
         err instanceof Error
           ? err.message
           : 'Không thể đặt lại hồ sơ học sinh.',
@@ -85,7 +104,7 @@ export function StudentLearningProfileModal({
       aria-modal="true"
       aria-labelledby="lp-modal-title"
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose()
+        if (event.target === event.currentTarget && !resetting) onClose()
       }}
     >
       <div className="lp-modal-card">
@@ -101,9 +120,13 @@ export function StudentLearningProfileModal({
             </div>
           </div>
           <button
+            ref={closeButtonRef}
             type="button"
             className="lp-modal-close"
-            onClick={onClose}
+            onClick={() => {
+              if (!resetting) onClose()
+            }}
+            disabled={resetting}
             aria-label="Đóng hộp thoại hồ sơ cá nhân"
           >
             <X size={18} aria-hidden="true" />
@@ -111,6 +134,11 @@ export function StudentLearningProfileModal({
         </header>
 
         <div className="lp-modal-content">
+          {resetError && (
+            <p className="auth-error" role="alert">
+              {resetError}
+            </p>
+          )}
           <LearningProfileContent
             profile={profile}
             loading={loading}
@@ -119,14 +147,17 @@ export function StudentLearningProfileModal({
         </div>
 
         <footer className="lp-modal-footer">
-          {profile && profile.analysisCount > 0 ? (
+          {!loading && !error && profile && profile.analysisCount > 0 ? (
             confirmReset ? (
               <div className="lp-reset-confirm">
                 <span>Xóa toàn bộ phân tích AI của học sinh này?</span>
                 <button
                   type="button"
                   className="button button--secondary"
-                  onClick={() => setConfirmReset(false)}
+                  onClick={() => {
+                    setConfirmReset(false)
+                    setResetError(null)
+                  }}
                   disabled={resetting}
                 >
                   Hủy
@@ -144,7 +175,10 @@ export function StudentLearningProfileModal({
               <button
                 type="button"
                 className="button button--secondary lp-btn-reset"
-                onClick={() => setConfirmReset(true)}
+                onClick={() => {
+                  setResetError(null)
+                  setConfirmReset(true)
+                }}
               >
                 <RotateCcw size={14} aria-hidden="true" />
                 <span>Đặt lại hồ sơ</span>
@@ -156,7 +190,10 @@ export function StudentLearningProfileModal({
           <button
             type="button"
             className="button button--secondary"
-            onClick={onClose}
+            onClick={() => {
+              if (!resetting) onClose()
+            }}
+            disabled={resetting}
           >
             Đóng
           </button>

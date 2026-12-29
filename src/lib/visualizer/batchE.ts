@@ -935,7 +935,7 @@ const fenwickTreeAlgo: Algorithm = {
                   prompt: `Đang ở i = ${i} (${toBin(i)}₂) với lowbit = ${lowbit} (đã cộng xong đoạn [${segL}..${segR}]). Bước nhảy tiếp theo i -= i & -i sẽ đưa i tới đâu?`,
                   options: [
                     `i = ${nextI} (ngay sát bên trái đoạn [${segL}..${segR}])`,
-                    `i = ${i - 1} (lùi từng bước một)`,
+                    nextI !== i - 1 ? `i = ${i - 1} (lùi từng bước một)` : `i = ${Math.max(0, i - 2)} (nhảy lùi 2 bước)`,
                     `i = ${Math.floor(i / 2)} (chia đôi i)`,
                   ],
                   correctIndex: 0,
@@ -1012,7 +1012,7 @@ const fenwickTreeAlgo: Algorithm = {
                   prompt: `Đang cập nhật tại i = ${i} (${toBin(i)}₂, lowbit = ${lowbit}). Nút BIT tiếp theo bao trùm vị trí ${idx} là gì?`,
                   options: [
                     `i = ${i} + ${lowbit} = ${nextI}`,
-                    `i = ${i} + 1 = ${i + 1}`,
+                    lowbit !== 1 ? `i = ${i} + 1 = ${i + 1}` : `i = ${i} + 2 = ${i + 2}`,
                     `i = ${i} × 2 = ${i * 2}`,
                   ],
                   correctIndex: 0,
@@ -1080,7 +1080,7 @@ const dsuUnionFindAlgo: Algorithm = {
       kind: 'select',
       value: 'standard',
       options: [
-        { value: 'standard', label: 'Gộp theo kích thước + Nén đường find(1)', shortLabel: 'Chuẩn' },
+        { value: 'standard', label: 'Gộp theo kích thước + Nén đường find(2)', shortLabel: 'Chuẩn' },
         { value: 'deep-compress', label: 'Nén chuỗi sâu 1 → 2 → 3 → 4 → 5 trong 1 lệnh find(1)', shortLabel: 'Nén chuỗi sâu' },
       ],
     },

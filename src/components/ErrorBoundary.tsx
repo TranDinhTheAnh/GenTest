@@ -4,25 +4,52 @@ import { AlertTriangle, Home, RotateCcw } from 'lucide-react'
 interface ErrorBoundaryProps {
   children: ReactNode
   sectionName?: string
+  resetKey?: string | number
   onResetHome?: () => void
 }
 
 interface ErrorBoundaryState {
   hasError: boolean
   error: Error | null
+  prevResetKey?: string | number
+}
+
+function isChunkLoadError(error: Error | null): boolean {
+  if (!error) return false
+  const text = `${error.name} ${error.message}`
+  return (
+    text.includes('Failed to fetch dynamically imported module') ||
+    text.includes('Importing a module script failed') ||
+    text.includes('ChunkLoadError')
+  )
 }
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   state: ErrorBoundaryState = {
     hasError: false,
     error: null,
+    prevResetKey: this.props.resetKey,
   }
 
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+  static getDerivedStateFromError(error: Error): Partial<ErrorBoundaryState> {
     return {
       hasError: true,
       error,
     }
+  }
+
+  static getDerivedStateFromProps(
+    props: ErrorBoundaryProps,
+    state: ErrorBoundaryState,
+  ): Partial<ErrorBoundaryState> | null {
+    if (props.resetKey !== state.prevResetKey) {
+      return {
+        hasError: false,
+        error: null,
+        prevResetKey: props.resetKey,
+      }
+    }
+    return null
   }
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo) {
@@ -31,6 +58,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   private handleRetry = () => {
+    if (isChunkLoadError(this.state.error)) {
+      window.location.reload()
+      return
+    }
     this.setState({ hasError: false, error: null })
   }
 
@@ -46,7 +77,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
     const { sectionName, onResetHome } = this.props
     const errorMessage = this.state.error?.message?.trim()
-    const errorDetail = this.state.error?.stack?.trim() || errorMessage
+    const errorDetail = import.meta.env.DEV
+      ? this.state.error?.stack?.trim() || errorMessage
+      : errorMessage
 
     return (
       <section

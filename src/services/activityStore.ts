@@ -13,6 +13,13 @@ const validActivityTools = new Set<ActivityTool>([
 
 export type ActivityKind = 'created' | 'completed' | 'opened' | 'issue'
 
+const validActivityKinds = new Set<ActivityKind>([
+  'created',
+  'completed',
+  'opened',
+  'issue',
+])
+
 export interface LocalActivity {
   id: string
   tool: ActivityTool
@@ -27,65 +34,32 @@ const MAX_ACTIVITIES = 24
 export const WORKSPACE_UPDATED_EVENT = 'testgen:workspace-updated'
 
 const STORAGE_KEY = 'testgen-activities'
-const LEGACY_PREFIX = 'testgen-activities-'
-const LEGACY_SESSION_KEY = 'testgen-auth-session'
 
-function readLegacyArray(key: string): string | null {
+function generateActivityId(): string {
   try {
-    const raw = localStorage.getItem(key)
-    if (!raw) return null
-    const parsed: unknown = JSON.parse(raw)
-    return Array.isArray(parsed) ? raw : null
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID()
+    }
+  } catch {
+    // Fallback for non-HTTPS LAN origins where randomUUID may be unavailable.
+  }
+  return `act-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function readRawActivities(): string | null {
+  try {
+    return localStorage.getItem(STORAGE_KEY)
   } catch {
     return null
   }
 }
 
-function readRawActivities(): string | null {
+function writeRawActivities(activities: LocalActivity[]): boolean {
   try {
-    const current = localStorage.getItem(STORAGE_KEY)
-    if (current !== null) return current
-
-    const candidates: string[] = []
-    try {
-      const sessionRaw = localStorage.getItem(LEGACY_SESSION_KEY)
-      if (sessionRaw) {
-        const session = JSON.parse(sessionRaw) as { id?: unknown }
-        if (typeof session.id === 'string' && session.id) {
-          candidates.push(`${LEGACY_PREFIX}${session.id}`)
-        }
-      }
-    } catch {
-      // Bỏ qua nếu dữ liệu session cũ không hợp lệ.
-    }
-
-    candidates.push(`${LEGACY_PREFIX}local-guest`)
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const key = localStorage.key(i)
-      if (key && key.startsWith(LEGACY_PREFIX) && !candidates.includes(key)) {
-        candidates.push(key)
-      }
-    }
-
-    let firstValid: string | null = null
-    for (const key of candidates) {
-      const raw = readLegacyArray(key)
-      if (!raw) continue
-      if (firstValid === null) firstValid = raw
-      const parsed = JSON.parse(raw) as unknown[]
-      if (parsed.length > 0) {
-        localStorage.setItem(STORAGE_KEY, raw)
-        return raw
-      }
-    }
-
-    if (firstValid !== null) {
-      localStorage.setItem(STORAGE_KEY, firstValid)
-      return firstValid
-    }
-    return null
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(activities))
+    return true
   } catch {
-    return null
+    return false
   }
 }
 
@@ -103,8 +77,10 @@ function isValidActivity(value: unknown): value is LocalActivity {
     typeof item.tool === 'string' &&
     validActivityTools.has(item.tool as ActivityTool) &&
     typeof item.kind === 'string' &&
+    validActivityKinds.has(item.kind as ActivityKind) &&
     typeof item.title === 'string' &&
     typeof item.detail === 'string' &&
+    (item.projectName === undefined || typeof item.projectName === 'string') &&
     typeof item.createdAt === 'string'
   )
 }
@@ -118,7 +94,13 @@ export const activityStore = {
       if (!Array.isArray(parsed)) return []
       return parsed
         .filter(isValidActivity)
-        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+        .sort((a, b) => {
+          const timeA = Date.parse(a.createdAt)
+          const timeB = Date.parse(b.createdAt)
+          const safeA = Number.isFinite(timeA) ? timeA : 0
+          const safeB = Number.isFinite(timeB) ? timeB : 0
+          return safeB - safeA
+        })
     } catch {
       return []
     }
@@ -127,25 +109,27 @@ export const activityStore = {
   record(input: Omit<LocalActivity, 'id' | 'createdAt'>): LocalActivity | null {
     const entry: LocalActivity = {
       ...input,
-      id: crypto.randomUUID(),
+      id: generateActivityId(),
       createdAt: new Date().toISOString(),
     }
     const next = [entry, ...this.list()].slice(0, MAX_ACTIVITIES)
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
-      notifyWorkspaceUpdated()
-    } catch {
+    if (!writeRawActivities(next)) {
       return null
     }
+    notifyWorkspaceUpdated()
     return entry
   },
 
   clear(): void {
     try {
-      localStorage.removeItem(STORAGE_KEY)
+      localStorage.setItem(STORAGE_KEY, '[]')
       notifyWorkspaceUpdated()
     } catch {
-      // Bỏ qua nếu trình duyệt chặn localStorage.
+      // Bỏ qua nếu trình duyệt chặn localStorage hoặc đầy bộ nhớ.
     }
+  },
+
+  clearForLogout(): void {
+    this.clear()
   },
 }

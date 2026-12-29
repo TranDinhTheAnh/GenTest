@@ -7,5 +7,21 @@ export function createPostgresPool(env: NodeJS.ProcessEnv = process.env): Pool {
     throw new Error('DATABASE_URL chưa được cấu hình.')
   }
 
-  return new Pool({ connectionString })
+  const parsedMax = Number(env.PG_POOL_MAX ?? 10)
+  const max = Number.isFinite(parsedMax) && parsedMax > 0 ? Math.floor(parsedMax) : 10
+
+  const pool = new Pool({
+    connectionString,
+    max,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 10_000,
+  })
+
+  pool.on('error', (error) => {
+    console.error(
+      `Unexpected Postgres pool error: ${error instanceof Error ? error.name : 'UnknownError'}`,
+    )
+  })
+
+  return pool
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import MonacoEditor from './editor/MonacoEditor'
 import ReactMarkdown from 'react-markdown'
 import SolverPdfPreview from './components/SolverPdfPreview'
@@ -35,6 +35,10 @@ import {
   type SolverResult,
 } from './lib/api'
 import { solverHtmlToText } from './lib/solverHtml'
+import {
+  normalizePastedAttachmentFile,
+  validateProblemAttachmentSize,
+} from './lib/problemAttachment'
 import SolverChatPanel, { HtmlPreview } from './components/SolverChatPanel'
 import 'katex/dist/katex.min.css'
 import './SolverPage.css'
@@ -44,6 +48,7 @@ const stages = ['Mình đang đọc đề và chuẩn bị các bước gợi ý
 type StageStatus = 'pending' | 'active' | 'complete' | 'stopped'
 type SolverPageProps = {
   theme: 'dark' | 'light'
+  isActive?: boolean
 }
 
 function getErrorMessage(error: unknown) {
@@ -133,32 +138,48 @@ function normalizeSolverMath(value: string) {
     .join('')
 }
 
-function SolverMarkdown({
+const SOLVER_REMARK_PLUGINS = [remarkGfm, remarkMath]
+const SOLVER_REHYPE_PLUGINS = [rehypeKatex]
+const SOLVER_INLINE_COMPONENTS = {
+  p: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+}
+
+const SolverMarkdown = memo(function SolverMarkdown({
   value,
   inline = false,
 }: {
   value: string
   inline?: boolean
 }) {
+  const normalized = useMemo(() => normalizeSolverMath(value), [value])
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkGfm, remarkMath]}
-      rehypePlugins={[rehypeKatex]}
-      components={
-        inline ? { p: ({ children }) => <span>{children}</span> } : undefined
-      }
+      remarkPlugins={SOLVER_REMARK_PLUGINS}
+      rehypePlugins={SOLVER_REHYPE_PLUGINS}
+      components={inline ? SOLVER_INLINE_COMPONENTS : undefined}
     >
-      {normalizeSolverMath(value)}
+      {normalized}
     </ReactMarkdown>
   )
-}
+})
 
 function SolverInlineMarkdown({ value }: { value: string }) {
   return <SolverMarkdown value={value} inline />
 }
 
-const solverHtmlPreviewCsp =
-  "default-src 'none'; script-src 'unsafe-inline'; script-src-attr 'unsafe-inline'; script-src-elem 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+function generatePreviewNonce() {
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  let binary = ''
+  bytes.forEach((b) => {
+    binary += String.fromCharCode(b)
+  })
+  return btoa(binary).replace(/[+/=]/g, '')
+}
+
+function buildSolverHtmlPreviewCsp(nonce: string) {
+  return `default-src 'none'; script-src 'nonce-${nonce}'; script-src-attr 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'`
+}
 
 const solverHtmlThemes = {
   dark: '--bg:#0D1117;--fg:#F1F5F9;--mut:#94A3B8;--line:rgba(148,163,184,.2);--card:#18202B;--acc:#60A5FA;--ok:#34D399;--bad:#F87171;--warn:#FBBF24;--idea-ask:#60A5FA;--idea-guess:#FBBF24;--idea-check:#34D399;color-scheme:dark',
@@ -173,7 +194,7 @@ type SolverHtmlTocItem = {
 
 // Báo chiều cao, tiêu đề và vị trí tiêu đề cho trang cha mà không đọc nội dung
 // iframe từ bên ngoài sandbox.
-const solverHtmlResizeScript = (frameId: string) => `<script>
+const solverHtmlResizeScriptBody = (frameId: string) => `
 (function () {
   var id = ${JSON.stringify(frameId)}
   function send(type, data) {
@@ -285,17 +306,9 @@ const solverHtmlResizeScript = (frameId: string) => `<script>
     setup()
   }
 })()
-</script>`
+`
 
-// Ghi đè biến màu của trang AI bằng token của website để lời giải cùng giao diện
-// (chèn cuối <head> nên thắng khai báo mặc định trong trang; bản tải về vẫn tự chứa).
-function createSolverHtmlPreview(
-  html: string,
-  theme: 'dark' | 'light',
-  frameId: string,
-) {
-  const policy = `<meta http-equiv="Content-Security-Policy" content="${solverHtmlPreviewCsp}">`
-  const themeStyle = `<style>
+const solverHtmlThemeStyle = (theme: 'dark' | 'light') => `
 :root,:root[data-theme]{${solverHtmlThemes[theme]};--type-body-size:1.0625rem;--type-heading-size:1.125rem;--type-title-size:1.3125rem;--type-display-size:1.75rem}
 html,body{height:auto!important;min-height:0!important;overflow:hidden!important;background:transparent!important}
 body{margin:0;color:var(--fg);font-family:'Be Vietnam Pro','Segoe UI',system-ui,sans-serif;font-size:var(--type-body-size);line-height:1.72;-webkit-font-smoothing:antialiased}
@@ -322,11 +335,65 @@ code,pre,kbd,samp{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace}
 p code,li code,td code{padding:2px 6px;border:1px solid var(--line);border-radius:6px;background:var(--card);font-size:.88em}
 blockquote{margin:14px 0;padding:12px 16px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--mut)}
 @media(max-width:700px){:root,:root[data-theme]{--type-body-size:1rem;--type-title-size:1.2rem;--type-heading-size:1.0625rem;--type-display-size:1.5rem}main{padding:18px 16px 22px!important}table{font-size:.9rem}th,td{padding:9px 10px}}
-</style>`
-  return html
-    .replace(/<head(?:\s[^>]*)?>/i, (head) => `${head}${policy}`)
-    .replace(/<\/head\s*>/i, (end) => `${themeStyle}${end}`)
-    .replace(/<\/body\s*>/i, (end) => `${solverHtmlResizeScript(frameId)}${end}`)
+`
+
+// Lọc HTML không tin cậy bằng DOMParser, chèn CSP nonce không dùng unsafe-inline,
+// rồi áp dụng biến màu theo theme của website.
+function createSolverHtmlPreview(
+  html: string,
+  theme: 'dark' | 'light',
+  frameId: string,
+) {
+  const nonce = generatePreviewNonce()
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+
+  doc
+    .querySelectorAll('script, base, form, iframe, meta[http-equiv="refresh" i], meta[http-equiv="content-security-policy" i]')
+    .forEach((node) => node.remove())
+
+  doc.querySelectorAll('*').forEach((element) => {
+    for (const attr of Array.from(element.attributes)) {
+      const name = attr.name.toLowerCase()
+      const value = attr.value.trim()
+      if (name.startsWith('on')) {
+        element.removeAttribute(attr.name)
+        continue
+      }
+      if (name === 'src' || name === 'href') {
+        const lower = value.toLowerCase()
+        const isSafeHref = name === 'href' && lower.startsWith('#')
+        const isSafeSrc = name === 'src' && lower.startsWith('data:')
+        if (!isSafeHref && !isSafeSrc) {
+          element.removeAttribute(attr.name)
+        }
+      }
+    }
+  })
+
+  if (!doc.head) {
+    const head = doc.createElement('head')
+    doc.documentElement.prepend(head)
+  }
+  if (!doc.body) {
+    const body = doc.createElement('body')
+    doc.documentElement.append(body)
+  }
+
+  const cspMeta = doc.createElement('meta')
+  cspMeta.setAttribute('http-equiv', 'Content-Security-Policy')
+  cspMeta.setAttribute('content', buildSolverHtmlPreviewCsp(nonce))
+  doc.head.prepend(cspMeta)
+
+  const styleEl = doc.createElement('style')
+  styleEl.textContent = solverHtmlThemeStyle(theme)
+  doc.head.append(styleEl)
+
+  const scriptEl = doc.createElement('script')
+  scriptEl.setAttribute('nonce', nonce)
+  scriptEl.textContent = solverHtmlResizeScriptBody(frameId)
+  doc.body.append(scriptEl)
+
+  return `<!doctype html>\n${doc.documentElement.outerHTML}`
 }
 
 function SolverHtmlAnswer({
@@ -509,7 +576,37 @@ function SolverCode({
   )
 }
 
-function SolverPage({ theme }: SolverPageProps) {
+function clampTimeLimit(raw: string | number) {
+  const num = Number(raw)
+  if (!Number.isFinite(num)) return 1
+  return Math.min(60, Math.max(1, Math.round(num)))
+}
+
+function clampMemoryLimit(raw: string | number) {
+  const num = Number(raw)
+  if (!Number.isFinite(num)) return 256
+  return Math.min(4096, Math.max(16, Math.round(num)))
+}
+
+function fallbackCopyText(text: string): boolean {
+  try {
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.setAttribute('readonly', '')
+    textarea.style.position = 'fixed'
+    textarea.style.left = '-9999px'
+    textarea.style.top = '0'
+    document.body.appendChild(textarea)
+    textarea.select()
+    const ok = document.execCommand('copy')
+    textarea.remove()
+    return ok
+  } catch {
+    return false
+  }
+}
+
+function SolverPage({ theme, isActive = true }: SolverPageProps) {
   const [statement, setStatement] = useState('')
   const [problemAttachment, setProblemAttachment] = useState<{
     file: File
@@ -519,7 +616,9 @@ function SolverPage({ theme }: SolverPageProps) {
   const attachmentPreviewUrlRef = useRef<string | null>(null)
   const [language, setLanguage] = useState<SolverLanguage>('cpp17')
   const [timeLimit, setTimeLimit] = useState(1)
+  const [timeLimitDraft, setTimeLimitDraft] = useState('1')
   const [memoryLimit, setMemoryLimit] = useState(256)
+  const [memoryLimitDraft, setMemoryLimitDraft] = useState('256')
   const [isRunning, setIsRunning] = useState(false)
   const [hasStarted, setHasStarted] = useState(false)
   const [stageStatuses, setStageStatuses] = useState<StageStatus[]>(
@@ -527,6 +626,7 @@ function SolverPage({ theme }: SolverPageProps) {
   )
   const [completedStage, setCompletedStage] = useState(-1)
   const [result, setResult] = useState<SolverResult | null>(null)
+  const [solutionLanguage, setSolutionLanguage] = useState<SolverLanguage | null>(null)
   const [solutionLimits, setSolutionLimits] = useState<{
     timeLimit: number
     memoryLimit: number
@@ -549,15 +649,22 @@ function SolverPage({ theme }: SolverPageProps) {
   const [inputCollapsed, setInputCollapsed] = useState(false)
   const [solverSessionKey, setSolverSessionKey] = useState(0)
   const [actionMessage, setActionMessage] = useState('')
+  const [actionIsError, setActionIsError] = useState(false)
   const [chatOpen, setChatOpen] = useState(false)
   const [chatExpanded, setChatExpanded] = useState(false)
   const [chatWidth, setChatWidth] = useState(() => {
-    const savedWidth = window.localStorage.getItem('solver-chat-width')
-    const storedWidth = savedWidth ? Number(savedWidth) : Number.NaN
-    return Number.isFinite(storedWidth)
-      ? Math.min(640, Math.max(340, storedWidth))
-      : 420
+    try {
+      const savedWidth = window.localStorage.getItem('solver-chat-width')
+      const storedWidth = savedWidth ? Number(savedWidth) : Number.NaN
+      return Number.isFinite(storedWidth)
+        ? Math.min(640, Math.max(340, storedWidth))
+        : 420
+    } catch {
+      return 420
+    }
   })
+  const chatWidthRef = useRef(chatWidth)
+  const lastSavedChatWidthRef = useRef(chatWidth)
   const [mobileTab, setMobileTab] = useState<'solution' | 'chat'>('solution')
   const chatButtonRef = useRef<HTMLButtonElement>(null)
   const activeHintRef = useRef<HTMLElement | null>(null)
@@ -579,6 +686,13 @@ function SolverPage({ theme }: SolverPageProps) {
       setErrorMessage('Hãy nhập đề bài hoặc đính kèm một tệp trước khi bắt đầu.')
       return
     }
+    const normalizedTimeLimit = clampTimeLimit(timeLimitDraft)
+    const normalizedMemoryLimit = clampMemoryLimit(memoryLimitDraft)
+    setTimeLimit(normalizedTimeLimit)
+    setTimeLimitDraft(String(normalizedTimeLimit))
+    setMemoryLimit(normalizedMemoryLimit)
+    setMemoryLimitDraft(String(normalizedMemoryLimit))
+
     const controller = new AbortController()
     controllerRef.current = controller
     setStatement(nextStatement)
@@ -587,6 +701,7 @@ function SolverPage({ theme }: SolverPageProps) {
     setStageStatuses(['active'])
     setCompletedStage(-1)
     setResult(null)
+    setSolutionLanguage(null)
     setUnlockedHintCount(0)
     setSolutionUnlocked(false)
     setInputCollapsed(false)
@@ -606,14 +721,15 @@ function SolverPage({ theme }: SolverPageProps) {
     setErrorMessage('')
     setStopped(false)
     setActionMessage('')
+    setActionIsError(false)
 
     try {
       const response = await api.solveProblem(
         {
           statement: nextStatement,
           language,
-          timeLimit,
-          memoryLimit,
+          timeLimit: normalizedTimeLimit,
+          memoryLimit: normalizedMemoryLimit,
           ...(clarifications.length > 0 ? { clarifications } : {}),
         },
         controller.signal,
@@ -622,6 +738,7 @@ function SolverPage({ theme }: SolverPageProps) {
 
       if (response.kind === 'clarification') {
         setResult(null)
+        setSolutionLanguage(null)
         setUnlockedHintCount(0)
         setSolutionUnlocked(false)
         setInputCollapsed(false)
@@ -632,7 +749,11 @@ function SolverPage({ theme }: SolverPageProps) {
         setClarificationError('')
       } else {
         setResult(response.result)
-        setSolutionLimits({ timeLimit, memoryLimit })
+        setSolutionLanguage(language)
+        setSolutionLimits({
+          timeLimit: normalizedTimeLimit,
+          memoryLimit: normalizedMemoryLimit,
+        })
         setUnlockedHintCount(response.result.hints?.length ? 1 : 0)
         setSolutionUnlocked(!response.result.hints?.length)
         setInputCollapsed(true)
@@ -656,7 +777,7 @@ function SolverPage({ theme }: SolverPageProps) {
       if (controllerRef.current === controller) controllerRef.current = null
       setIsRunning(false)
     }
-  }, [attachmentError, language, memoryLimit, problemAttachment, timeLimit])
+  }, [attachmentError, language, memoryLimitDraft, problemAttachment, timeLimitDraft])
 
   const submitClarification = useCallback(() => {
     const newAnswers = clarificationQuestions.map((question, index) => ({
@@ -684,7 +805,10 @@ function SolverPage({ theme }: SolverPageProps) {
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
+      if (!isActive || pdfPreview) return
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+        const target = event.target instanceof Element ? event.target : null
+        if (target?.closest('#solver-chat-panel, .monaco-editor')) return
         event.preventDefault()
         if (clarificationQuestions.length > 0) submitClarification()
         else void runProblem(statement)
@@ -711,11 +835,31 @@ function SolverPage({ theme }: SolverPageProps) {
     }
     window.addEventListener('keydown', handleShortcut)
     return () => window.removeEventListener('keydown', handleShortcut)
-  }, [chatOpen, clarificationQuestions.length, runProblem, statement, submitClarification])
+  }, [chatOpen, clarificationQuestions.length, isActive, pdfPreview, runProblem, statement, submitClarification])
 
   useEffect(() => {
-    window.localStorage.setItem('solver-chat-width', String(chatWidth))
+    chatWidthRef.current = chatWidth
   }, [chatWidth])
+
+  useEffect(() => {
+    const commitWidth = () => {
+      const nextWidth = chatWidthRef.current
+      if (nextWidth === lastSavedChatWidthRef.current) return
+      lastSavedChatWidthRef.current = nextWidth
+      try {
+        window.localStorage.setItem('solver-chat-width', String(nextWidth))
+      } catch {
+        // Ignore storage quota/privacy mode errors
+      }
+    }
+    window.addEventListener('pointerup', commitWidth)
+    window.addEventListener('keyup', commitWidth)
+    return () => {
+      window.removeEventListener('pointerup', commitWidth)
+      window.removeEventListener('keyup', commitWidth)
+      commitWidth()
+    }
+  }, [])
 
   useEffect(
     () => () => {
@@ -729,15 +873,13 @@ function SolverPage({ theme }: SolverPageProps) {
     [],
   )
 
-  const changeProblemAttachment = (file: File | null) => {
-    if (!file) return
+  const changeProblemAttachment = (rawFile: File | null) => {
+    if (!rawFile) return
+    const file = normalizePastedAttachmentFile(rawFile)
     const fileName = file.name.toLowerCase()
-    if (file.size === 0 || file.size > 8 * 1024 * 1024) {
-      setAttachmentError(
-        file.size === 0
-          ? 'Tệp đính kèm đang rỗng.'
-          : 'Tệp đính kèm vượt quá giới hạn 8 MB.',
-      )
+    const sizeError = validateProblemAttachmentSize(file)
+    if (sizeError) {
+      setAttachmentError(sizeError)
       return
     }
     const isSupported = /\.(png|jpe?g|webp|gif|pdf|doc|docx)$/i.test(fileName)
@@ -766,10 +908,11 @@ function SolverPage({ theme }: SolverPageProps) {
   }
 
   const stopProblem = () => controllerRef.current?.abort()
+  const activeSolutionLanguage = solutionLanguage ?? language
 
   const createExplainer = useCallback(async () => {
     if (!result) return
-    const code = result.code[language]?.trim()
+    const code = result.code[activeSolutionLanguage]?.trim()
     if (!code) {
       setExplainerError('Không có code hợp lệ cho ngôn ngữ đang chọn để tạo mô phỏng.')
       return
@@ -783,13 +926,18 @@ function SolverPage({ theme }: SolverPageProps) {
     setExplainerPreviewId('')
     setExplainerError('')
     try {
+      const clampedStatement = (result.problemStatement || statement).slice(0, 12_000)
+      const clampedConstraints = result.constraints.map((constraint) => ({
+        label: constraint.label.slice(0, 120),
+        value: constraint.value.slice(0, 500),
+      }))
       const { previewId } = await api.generateSolverExplainer(
         {
-          problemStatement: result.problemStatement || statement,
+          problemStatement: clampedStatement,
           idea: solverHtmlToText(result.html, 14000),
           code,
           examples: result.examples.map(({ input, expected }) => ({ input, expected })),
-          constraints: result.constraints,
+          constraints: clampedConstraints,
         },
         controller.signal,
       )
@@ -808,20 +956,27 @@ function SolverPage({ theme }: SolverPageProps) {
         setIsCreatingExplainer(false)
       }
     }
-  }, [language, result, statement])
+  }, [activeSolutionLanguage, result, statement])
 
   const copyCode = async (code: string, label: string) => {
     try {
       await navigator.clipboard.writeText(code)
+      setActionIsError(false)
       setActionMessage(`Đã sao chép ${label} vào bộ nhớ tạm.`)
     } catch {
-      setActionMessage('Không thể sao chép tự động. Hãy chọn và sao chép code trong khung.')
+      if (fallbackCopyText(code)) {
+        setActionIsError(false)
+        setActionMessage(`Đã sao chép ${label} vào bộ nhớ tạm.`)
+      } else {
+        setActionIsError(true)
+        setActionMessage('Không thể sao chép tự động. Hãy chọn và sao chép code trong khung.')
+      }
     }
   }
 
   const downloadCode = (code: string, baseName: string) => {
     if (!result) return
-    const extension = getFileExtension(language)
+    const extension = getFileExtension(activeSolutionLanguage)
     const url = URL.createObjectURL(
       new Blob([code], { type: 'text/plain;charset=utf-8' }),
     )
@@ -829,7 +984,7 @@ function SolverPage({ theme }: SolverPageProps) {
     link.href = url
     link.download = `${baseName}.${extension}`
     link.click()
-    window.setTimeout(() => URL.revokeObjectURL(url), 0)
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
   }
 
   const problemTitle =
@@ -886,7 +1041,9 @@ function SolverPage({ theme }: SolverPageProps) {
 
   const chatContext = useMemo(() => {
     const baseStatement = result?.problemStatement || statement
-    if (!result) return `Đề bài:\n${baseStatement}`
+    const clampContext = (value: string) =>
+      value.length > 30_000 ? `${value.slice(0, 29_999)}…` : value
+    if (!result) return clampContext(`Đề bài:\n${baseStatement}`)
     if (!canViewFullSolution) {
       const openedHintsText = hints
         .slice(0, visibleHintsCount)
@@ -895,21 +1052,25 @@ function SolverPage({ theme }: SolverPageProps) {
             `Gợi ý ${hint.step} (${hint.title}): ${hint.content}${hint.question ? `\nCâu hỏi gợi mở: ${hint.question}` : ''}`,
         )
         .join('\n\n')
-      return [
-        `TRẠNG THÁI: HINT_LOCKED (Người học mới mở đến Gợi ý ${visibleHintsCount}/${totalHints} và CHƯA mở lời giải đầy đủ. CHỈ giải đáp trong phạm vi đề bài và các gợi ý đã mở bên dưới; TUYỆT ĐỐI không tiết lộ các gợi ý còn khóa, thuật toán hoàn chỉnh hay code lời giải đầy đủ.)`,
+      return clampContext(
+        [
+          `TRẠNG THÁI: HINT_LOCKED (Người học mới mở đến Gợi ý ${visibleHintsCount}/${totalHints} và CHƯA mở lời giải đầy đủ. CHỈ giải đáp trong phạm vi đề bài và các gợi ý đã mở bên dưới; TUYỆT ĐỐI không tiết lộ các gợi ý còn khóa, thuật toán hoàn chỉnh hay code lời giải đầy đủ.)`,
+          `Đề bài:\n${baseStatement}`,
+          openedHintsText ? `Các gợi ý đã mở:\n${openedHintsText}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      )
+    }
+    return clampContext(
+      [
         `Đề bài:\n${baseStatement}`,
-        openedHintsText ? `Các gợi ý đã mở:\n${openedHintsText}` : '',
+        `Lời giải (trích từ trang HTML):\n${solverHtmlToText(result.html)}\nĐộ phức tạp: ${result.complexity.time}, bộ nhớ ${result.complexity.memory}\nCode (${getLanguageLabel(activeSolutionLanguage)}):\n${result.code[activeSolutionLanguage]}`,
       ]
         .filter(Boolean)
-        .join('\n\n')
-    }
-    return [
-      `Đề bài:\n${baseStatement}`,
-      `Lời giải (trích từ trang HTML):\n${solverHtmlToText(result.html)}\nĐộ phức tạp: ${result.complexity.time}, bộ nhớ ${result.complexity.memory}\nCode:\n${result.code[language]}`,
-    ]
-      .filter(Boolean)
-      .join('\n\n')
-  }, [canViewFullSolution, hints, language, result, statement, totalHints, visibleHintsCount])
+        .join('\n\n'),
+    )
+  }, [activeSolutionLanguage, canViewFullSolution, hints, result, statement, totalHints, visibleHintsCount])
 
   return (
     <div
@@ -967,7 +1128,7 @@ function SolverPage({ theme }: SolverPageProps) {
             <span className="solver-problem-bar-title" title={suggestedProjectName}>
               {suggestedProjectName}
             </span>
-            <span className="solver-problem-bar-tag">{getLanguageLabel(language)}</span>
+            <span className="solver-problem-bar-tag">{getLanguageLabel(activeSolutionLanguage)}</span>
             <span className="solver-problem-bar-tag">
               {solutionLimits?.timeLimit ?? timeLimit}s · {solutionLimits?.memoryLimit ?? memoryLimit}MB
             </span>
@@ -1069,9 +1230,17 @@ function SolverPage({ theme }: SolverPageProps) {
         )}
 
         {attachmentError && (
-          <p className="statement-attachment-error" role="alert">
-            {attachmentError}
-          </p>
+          <div className="statement-attachment-error" role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+            <span>{attachmentError}</span>
+            <button
+              type="button"
+              className="solver-button solver-button--secondary"
+              aria-label="Đóng thông báo lỗi tệp đính kèm"
+              onClick={() => setAttachmentError('')}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
         )}
 
         <label className="sr-only" htmlFor="solver-statement">
@@ -1084,12 +1253,14 @@ function SolverPage({ theme }: SolverPageProps) {
           disabled={isRunning}
           onChange={(event) => {
             setStatement(event.target.value)
+            if (attachmentError) setAttachmentError('')
             setClarificationQuestions([])
             setClarificationDrafts([])
             setAnsweredClarifications([])
             setClarificationError('')
           }}
           onPaste={(event) => {
+            if (event.clipboardData.getData('text/plain').trim()) return
             const imageItem = Array.from(event.clipboardData.items).find((item) =>
               item.type.startsWith('image/'),
             )
@@ -1151,11 +1322,14 @@ function SolverPage({ theme }: SolverPageProps) {
                 type="number"
                 min={1}
                 max={60}
-                value={timeLimit}
+                value={timeLimitDraft}
                 disabled={isRunning}
-                onChange={(event) =>
-                  setTimeLimit(Math.min(60, Math.max(1, Number(event.target.value) || 1)))
-                }
+                onChange={(event) => setTimeLimitDraft(event.target.value)}
+                onBlur={() => {
+                  const clamped = clampTimeLimit(timeLimitDraft)
+                  setTimeLimit(clamped)
+                  setTimeLimitDraft(String(clamped))
+                }}
               />
               <span>giây</span>
             </span>
@@ -1168,11 +1342,14 @@ function SolverPage({ theme }: SolverPageProps) {
                 min={16}
                 max={4096}
                 step={16}
-                value={memoryLimit}
+                value={memoryLimitDraft}
                 disabled={isRunning}
-                onChange={(event) =>
-                  setMemoryLimit(Math.min(4096, Math.max(16, Number(event.target.value) || 16)))
-                }
+                onChange={(event) => setMemoryLimitDraft(event.target.value)}
+                onBlur={() => {
+                  const clamped = clampMemoryLimit(memoryLimitDraft)
+                  setMemoryLimit(clamped)
+                  setMemoryLimitDraft(String(clamped))
+                }}
               />
               <span>MB</span>
             </span>
@@ -1186,7 +1363,7 @@ function SolverPage({ theme }: SolverPageProps) {
               disabled={
                 isRunning ||
                 (!statement.trim() && !problemAttachment) ||
-                Boolean(attachmentError)
+                Boolean(attachmentError && problemAttachment)
               }
             >
               {isRunning ? (
@@ -1278,7 +1455,7 @@ function SolverPage({ theme }: SolverPageProps) {
               disabled={
                 isRunning ||
                 (!statement.trim() && !problemAttachment) ||
-                Boolean(attachmentError)
+                Boolean(attachmentError && problemAttachment)
               }
             >
               <RotateCcw size={15} aria-hidden="true" />
@@ -1526,8 +1703,8 @@ function SolverPage({ theme }: SolverPageProps) {
                     <div className="solver-vault-copy">
                       <strong>
                         {allHintsUnlocked
-                          ? `Lời giải đầy đủ, bảng chạy tay & Code ${getLanguageLabel(language)} đã sẵn sàng!`
-                          : `Lời giải đầy đủ, bảng chạy tay & Code ${getLanguageLabel(language)}`}
+                          ? `Lời giải đầy đủ, bảng chạy tay & Code ${getLanguageLabel(activeSolutionLanguage)} đã sẵn sàng!`
+                          : `Lời giải đầy đủ, bảng chạy tay & Code ${getLanguageLabel(activeSolutionLanguage)}`}
                       </strong>
                       <span>
                         {allHintsUnlocked
@@ -1599,17 +1776,17 @@ function SolverPage({ theme }: SolverPageProps) {
                 <div className="solver-lesson-code-head">
                   <div>
                     <h3 id="solver-lesson-code-title">
-                      Code mẫu ({getLanguageLabel(language)})
+                      Code mẫu ({getLanguageLabel(activeSolutionLanguage)})
                     </h3>
                     <p>Đối chiếu từng khối lệnh với bài giảng ngay phía trên.</p>
                   </div>
-                  {!result.degraded && result.code[language] && (
+                  {!result.degraded && result.code[activeSolutionLanguage] && (
                     <div className="solver-code-actions">
                       <button
                         type="button"
                         className="solver-button solver-button--secondary"
                         onClick={() =>
-                          void copyCode(result.code[language], 'code mẫu')
+                          void copyCode(result.code[activeSolutionLanguage], 'code mẫu')
                         }
                       >
                         <Clipboard size={15} aria-hidden="true" />
@@ -1619,7 +1796,7 @@ function SolverPage({ theme }: SolverPageProps) {
                         type="button"
                         className="solver-button solver-button--secondary"
                         onClick={() =>
-                          downloadCode(result.code[language], 'solution')
+                          downloadCode(result.code[activeSolutionLanguage], 'solution')
                         }
                       >
                         <ArrowDownToLine size={15} aria-hidden="true" />
@@ -1629,16 +1806,16 @@ function SolverPage({ theme }: SolverPageProps) {
                   )}
                 </div>
 
-                {result.degraded || !result.code[language] ? (
+                {result.degraded || !result.code[activeSolutionLanguage] ? (
                   <div className="solver-reading-copy">
                     <p>Code không khả dụng cho phản hồi chưa đúng định dạng.</p>
                   </div>
                 ) : (
                   <SolverCode
-                    code={result.code[language]}
-                    language={language}
+                    code={result.code[activeSolutionLanguage]}
+                    language={activeSolutionLanguage}
                     theme={theme}
-                    filename={`solution.${getFileExtension(language)}`}
+                    filename={`solution.${getFileExtension(activeSolutionLanguage)}`}
                   />
                 )}
               </section>
@@ -1657,7 +1834,7 @@ function SolverPage({ theme }: SolverPageProps) {
                       void createExplainer()
                     }
                   }}
-                  disabled={isCreatingExplainer || !result.code[language]?.trim()}
+                  disabled={isCreatingExplainer || !result.code[activeSolutionLanguage]?.trim()}
                 >
                   {isCreatingExplainer ? (
                     <LoaderCircle size={15} className="solver-spin" aria-hidden="true" />
@@ -1679,7 +1856,14 @@ function SolverPage({ theme }: SolverPageProps) {
                   Xuất PDF
                 </button>
               </div>
-              {actionMessage && <p className="solver-action-message" role="status">{actionMessage}</p>}
+              {actionMessage && (
+                <p
+                  className={actionIsError ? 'solver-explainer-error' : 'solver-action-message'}
+                  role={actionIsError ? 'alert' : 'status'}
+                >
+                  {actionMessage}
+                </p>
+              )}
 
               {explainerOpen && (
                 <section className="solver-explainer-drawer" aria-labelledby="solver-explainer-title">
@@ -1695,7 +1879,7 @@ function SolverPage({ theme }: SolverPageProps) {
                         type="button"
                         className="solver-button solver-button--secondary"
                         onClick={() => void createExplainer()}
-                        disabled={isCreatingExplainer || !result.code[language]?.trim()}
+                        disabled={isCreatingExplainer || !result.code[activeSolutionLanguage]?.trim()}
                       >
                         <RotateCcw size={14} aria-hidden="true" />
                         {isCreatingExplainer ? 'Đang tạo…' : 'Tạo lại'}
@@ -1781,7 +1965,7 @@ function SolverPage({ theme }: SolverPageProps) {
           mode="result"
           result={result}
           problemStatement={result.problemStatement}
-          language={language}
+          language={activeSolutionLanguage}
           timeLimit={solutionLimits?.timeLimit ?? timeLimit}
           memoryLimit={solutionLimits?.memoryLimit ?? memoryLimit}
           onClose={() => setPdfPreview(null)}

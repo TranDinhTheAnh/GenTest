@@ -27,6 +27,11 @@ test-generator/backend/dist
 *.sln
 *.sw?
 .neon
-.impeccable/live/
+.agent/
+.agents/
+.claude/
+.impeccable/
+.graphifyignore
+graphify-out/
 test-generator/backend/scripts/_tmp/
 solver-pdf-sample.pdf

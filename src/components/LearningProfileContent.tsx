@@ -37,12 +37,15 @@ export function LearningProfileContent({
   loading,
   error,
   emptyHint = 'Chưa có dữ liệu phân tích. Khi học sinh bấm "Tìm lỗi", AI sẽ tự động ghi nhận điểm yếu và lộ trình khắc phục tại đây.',
+  headingTag = 'h4',
 }: {
   profile: LearningProfile | null
   loading: boolean
   error: string | null
   emptyHint?: string
+  headingTag?: 'h3' | 'h4'
 }) {
+  const SectionHeading = headingTag
   if (loading) {
     return (
       <div className="lp-state" role="status">
@@ -83,10 +86,10 @@ export function LearningProfileContent({
       </div>
 
       <section className="lp-section">
-        <h4 className="lp-section-title">
+        <SectionHeading className="lp-section-title">
           <AlertTriangle size={15} aria-hidden="true" />
           <span>Điểm yếu AI ghi nhận</span>
-        </h4>
+        </SectionHeading>
         {profile.weaknesses.length === 0 ? (
           <div className="lp-all-clear">
             <CheckCircle2 size={16} aria-hidden="true" />
@@ -129,10 +132,10 @@ export function LearningProfileContent({
 
       {profile.improvementPlan.length > 0 && (
         <section className="lp-section">
-          <h4 className="lp-section-title">
+          <SectionHeading className="lp-section-title">
             <Compass size={15} aria-hidden="true" />
             <span>Lộ trình khắc phục</span>
-          </h4>
+          </SectionHeading>
           <ol className="lp-plan-list">
             {profile.improvementPlan.map((step, index) => (
               <li key={`${step.title}-${index}`} className="lp-plan-item">

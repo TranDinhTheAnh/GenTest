@@ -50,6 +50,24 @@ export const SECTION_LABELS: Record<DocSectionKey, string> = {
 }
 
 const FEEDBACK_MARKER = '<!--EXDOC_FEEDBACK_V1-->'
+const DOC_ENVELOPE_MARKER = '<!--EXDOC_DOC_V2-->'
+
+function normalizeTextForCheck(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .trim()
+}
+
+function cleanTimeComplexity(value: string): string {
+  const cleaned = value.replace(/^\$(.*)\$$/, '$1').trim()
+  if (!cleaned || cleaned === 'O(?)' || normalizeTextForCheck(cleaned) === 'chua ghi') {
+    return ''
+  }
+  return cleaned
+}
 
 export function emptyStructuredDoc(): StructuredExerciseDoc {
   return {
@@ -74,16 +92,52 @@ export function parseExerciseDocContent(raw: string | null | undefined): Structu
   const text = (raw ?? '').replace(/\r\n/g, '\n')
   if (!text.trim()) return emptyStructuredDoc()
 
+  if (text.trimStart().startsWith(DOC_ENVELOPE_MARKER)) {
+    const trimmedStart = text.trimStart()
+    const jsonPart = trimmedStart.slice(DOC_ENVELOPE_MARKER.length).trim()
+    try {
+      const parsed = JSON.parse(jsonPart) as {
+        idea?: unknown
+        timeComplexity?: unknown
+        code?: unknown
+      }
+      if (parsed && typeof parsed === 'object') {
+        const idea = typeof parsed.idea === 'string' ? parsed.idea.replace(/\r\n/g, '\n').trim() : ''
+        const timeComplexity =
+          typeof parsed.timeComplexity === 'string'
+            ? cleanTimeComplexity(parsed.timeComplexity)
+            : ''
+        const code =
+          typeof parsed.code === 'string'
+            ? parsed.code.replace(/\r\n/g, '\n').replace(/\s+$/, '')
+            : ''
+        return {
+          idea,
+          timeComplexity,
+          code: code || DEFAULT_CPP_TEMPLATE,
+        }
+      }
+    } catch {
+      // Fall through to legacy Markdown parser
+    }
+  }
+
   const lines = text.split('\n')
   const sections: Array<{ heading: string; body: string[] }> = []
   let current: { heading: string; body: string[] } | null = null
-  let inFence = false
+  let activeFenceLength = 0
 
   for (const line of lines) {
-    if (/^\s*```/.test(line)) {
-      inFence = !inFence
+    const fenceMatch = line.match(/^\s*(`{3,})/)
+    if (fenceMatch) {
+      const len = fenceMatch[1].length
+      if (activeFenceLength === 0) {
+        activeFenceLength = len
+      } else if (len >= activeFenceLength && /^\s*`{3,}\s*$/.test(line)) {
+        activeFenceLength = 0
+      }
     }
-    if (!inFence) {
+    if (activeFenceLength === 0) {
       const headingMatch = line.match(/^#{1,3}\s+(.+?)\s*$/)
       if (headingMatch) {
         if (current) sections.push(current)
@@ -103,13 +157,7 @@ export function parseExerciseDocContent(raw: string | null | undefined): Structu
   let code = ''
   const extraIdea: string[] = []
 
-  const normalizeHeading = (value: string) =>
-    value
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/đ/g, 'd')
-      .trim()
+  const normalizeHeading = normalizeTextForCheck
 
   for (const section of sections) {
     const key = normalizeHeading(section.heading)
@@ -139,25 +187,31 @@ export function parseExerciseDocContent(raw: string | null | undefined): Structu
           .replace(/^[-*•]\s*/, '')
           .replace(/^thời gian\s*:\s*/i, '')
           .replace(/^time\s*:\s*/i, '')
-          .replace(/^\$(.*)\$$/, '$1')
-          .trim()
-        timeComplexity = cleaned === 'O(?)' ? '' : cleaned
+        timeComplexity = cleanTimeComplexity(cleaned)
       } else {
         const firstLine = bodyText
           .split('\n')
           .map((l) => l.replace(/^[-*•]\s*/, '').trim())
           .find(Boolean)
         if (firstLine) {
-          const cleaned = firstLine.replace(/^\$(.*)\$$/, '$1').trim()
-          timeComplexity = cleaned === 'O(?)' ? '' : cleaned
+          timeComplexity = cleanTimeComplexity(firstLine)
         }
       }
       continue
     }
 
     if (key.includes('code') || key.includes('ma nguon') || key.includes('cai dat')) {
-      const fenceMatch = bodyText.match(/```[^\n]*\n([\s\S]*?)```/)
-      code = fenceMatch ? fenceMatch[1].replace(/\n$/, '') : bodyText
+      const fenceStart = bodyText.match(/^(`{3,})[^\n]*\n/)
+      if (fenceStart) {
+        const fence = fenceStart[1]
+        const rest = bodyText.slice(fenceStart[0].length)
+        const closeRe = new RegExp(`\\n${fence}\\s*$`)
+        const closeIdx = rest.search(closeRe)
+        code = closeIdx !== -1 ? rest.slice(0, closeIdx) : rest.replace(new RegExp(`${fence}\\s*$`), '')
+      } else {
+        const fenceMatch = bodyText.match(/```[^\n]*\n([\s\S]*?)```/)
+        code = fenceMatch ? fenceMatch[1].replace(/\n$/, '') : bodyText
+      }
       continue
     }
 
@@ -176,20 +230,16 @@ export function parseExerciseDocContent(raw: string | null | undefined): Structu
 }
 
 /**
- * Serialize structured doc back into clean, human-readable text/Markdown
- * so backend `content` stays compatible without DB migration.
+ * Serialize structured doc into a lossless versioned envelope so headings
+ * in user ideas or backtick runs in code can never corrupt round-trips.
+ * Legacy Markdown docs remain supported on read in `parseExerciseDocContent`.
  */
 export function serializeExerciseDocContent(doc: StructuredExerciseDoc): string {
-  const parts: string[] = []
-  const idea = doc.idea.trim()
+  const idea = doc.idea.replace(/\r\n/g, '\n').trim()
   const timeComplexity = doc.timeComplexity.trim()
   const code = doc.code.replace(/\r\n/g, '\n').replace(/\s+$/, '')
 
-  parts.push(`## Ý tưởng\n${idea}`)
-  parts.push(`## Độ phức tạp\n- Thời gian: ${timeComplexity || 'Chưa ghi'}`)
-  parts.push(`## Code\n\`\`\`cpp\n${code}\n\`\`\``)
-
-  return parts.join('\n\n')
+  return `${DOC_ENVELOPE_MARKER}\n${JSON.stringify({ idea, timeComplexity, code })}`
 }
 
 export function parseTeacherFeedback(raw: string | null | undefined): ParsedTeacherFeedback {

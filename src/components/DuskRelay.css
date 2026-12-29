@@ -8,10 +8,7 @@
   container-type: size;
   overflow: hidden;
   color: white;
-  background:
-    url(https://images.unsplash.com/photo-1470252649378-9c29740c9fa8?w=900&q=85&fit=crop&fm=jpg)
-      center / cover,
-    linear-gradient(160deg, #f97316, #a855f7 55%, #1e1b4b);
+  background: linear-gradient(155deg, #0f172a 0%, #1e293b 52%, #0c4a6e 100%);
 }
 
 .fg-duskrelay * {
@@ -82,8 +79,8 @@
   position: absolute;
   inset: 0;
   background:
-    radial-gradient(circle at 76% 19%, #fff 0 4%, transparent 4.3%),
-    linear-gradient(#0b1755ed, #32175097);
+    radial-gradient(circle at 76% 19%, #e0f2fe 0 4%, transparent 4.3%),
+    linear-gradient(145deg, #0f172a, #1e3a5f);
   transition: opacity calc(670ms / var(--fg-rate, 1));
 }
 
@@ -122,7 +119,7 @@
 
 .fg-duskrelay [aria-checked='true'] i {
   translate: 5.55em;
-  background-color: #9698ff56;
+  background-color: #38bdf844;
 }
 
 /* Compact variant for the Optical Glass topbar */
@@ -195,8 +192,8 @@
   border-radius: inherit;
   pointer-events: none;
   background:
-    radial-gradient(circle at 76% 24%, #ffffff 0 6%, transparent 7%),
-    linear-gradient(145deg, #0b1755 0%, #312e81 62%, #3b1d5e 100%);
+    radial-gradient(circle at 76% 24%, #e0f2fe 0 6%, transparent 7%),
+    linear-gradient(145deg, #0f172a 0%, #1e293b 58%, #0369a1 100%);
 }
 
 .fg-duskrelay--compact .glass-optic-layer {
@@ -213,7 +210,7 @@
 
 .fg-duskrelay--compact [aria-checked='true'] i {
   translate: 5.55em;
-  background: linear-gradient(145deg, #fff5, transparent 50%, #fff2) #9698ff56;
+  background: linear-gradient(145deg, #fff5, transparent 50%, #fff2) #38bdf844;
   box-shadow:
     inset 1px 2px 4px white,
     inset 0 -0.25em 0.5em #fff7,

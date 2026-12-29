@@ -1,4 +1,4 @@
-﻿import { lazy, Suspense, useEffect, useState } from 'react'
+﻿import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
   BookOpen,
@@ -26,9 +26,11 @@ import { NotificationCenter } from './components/NotificationCenter'
 import {
   navigateTo,
   parseLocation,
+  type ExercisesStatusFilter,
   type ExercisesTab,
   type Page,
 } from './lib/router'
+import { activityStore } from './services/activityStore'
 import { authService, roleLabel, type AuthUser } from './services/authService'
 import './App.css'
 import './glass.css'
@@ -150,6 +152,20 @@ function Sidebar({
   onLogout: () => void
 }) {
   const isReducedMotion = useReducedMotion()
+  const authWrapRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!accountMenuOpen) return
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (authWrapRef.current && target && !authWrapRef.current.contains(target)) {
+        onCloseAccountMenu()
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    return () => document.removeEventListener('pointerdown', handlePointerDown)
+  }, [accountMenuOpen, onCloseAccountMenu])
+
   const initials = user
     ? user.name
         .split(/\s+/)
@@ -213,6 +229,7 @@ function Sidebar({
                       <button
                         type="button"
                         className={`nav-item${page === activePage ? ' nav-item--active' : ''}`}
+                        aria-label={label}
                         aria-current={page === activePage ? 'page' : undefined}
                         aria-disabled={!enabled}
                         title={label}
@@ -239,10 +256,11 @@ function Sidebar({
 
         <div className="sidebar-auth-footer">
           {user ? (
-            <div className="sidebar-auth-wrap">
+            <div className="sidebar-auth-wrap" ref={authWrapRef}>
               <button
                 type="button"
                 className="sidebar-auth-trigger"
+                aria-label={`Tài khoản: ${user.name}`}
                 aria-expanded={accountMenuOpen}
                 aria-controls="sidebar-auth-menu"
                 onClick={onToggleAccountMenu}
@@ -299,6 +317,7 @@ function Sidebar({
             <button
               type="button"
               className="sidebar-login-button"
+              aria-label="Đăng nhập"
               title="Đăng nhập"
               onClick={() => {
                 onOpenAuthModal()
@@ -328,15 +347,18 @@ function App() {
     topic?: string
     tab?: ExercisesTab
     q?: string
+    status?: ExercisesStatusFilter
   } | null>(() =>
     initialRoute.page === 'exercises' &&
     (initialRoute.exercisesTopic ||
       initialRoute.exercisesTab ||
-      initialRoute.exercisesQuery)
+      initialRoute.exercisesQuery ||
+      initialRoute.exercisesStatus)
       ? {
           topic: initialRoute.exercisesTopic,
           tab: initialRoute.exercisesTab,
           q: initialRoute.exercisesQuery,
+          status: initialRoute.exercisesStatus,
         }
       : null,
   )
@@ -347,50 +369,59 @@ function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null)
   const [impersonator, setImpersonator] = useState<AuthUser | null>(null)
+  const [authReady, setAuthReady] = useState(false)
   const [switchingAccount, setSwitchingAccount] = useState(false)
   const [impersonationError, setImpersonationError] = useState<string | null>(null)
   const [authModalOpen, setAuthModalOpen] = useState(false)
   const [openPanel, setOpenPanel] = useState<'notifications' | 'account' | null>(null)
 
-  const markPageVisited = (page: Page) => {
+  const markPageVisited = useCallback((page: Page) => {
     setVisitedPages((prev) => {
       if (prev.has(page)) return prev
       const next = new Set(prev)
       next.add(page)
       return next
     })
-  }
+  }, [])
 
-  const handleNavigate = (
-    page: Page,
-    options?: {
-      replace?: boolean
-      tab?: ExercisesTab | null
-      topic?: string | null
-      q?: string | null
-      algo?: string | null
+  const handleNavigate = useCallback(
+    (
+      page: Page,
+      options?: {
+        replace?: boolean
+        tab?: ExercisesTab | null
+        topic?: string | null
+        q?: string | null
+        status?: ExercisesStatusFilter | null
+        algo?: string | null
+      },
+    ) => {
+      navigateTo(page, options)
+      markPageVisited(page)
+      setActivePage(page)
+      setOpenPanel(null)
+      if (page === 'exercises') {
+        setExercisePreset(
+          options?.tab || options?.topic || options?.q || options?.status
+            ? {
+                tab: options.tab ?? undefined,
+                topic: options.topic ?? undefined,
+                q: options.q ?? undefined,
+                status: options.status ?? undefined,
+              }
+            : null,
+        )
+      } else {
+        setExercisePreset(null)
+      }
+      setVisualizerAlgo(page === 'visualizer' ? (options?.algo ?? undefined) : undefined)
     },
-  ) => {
-    navigateTo(page, options)
-    markPageVisited(page)
-    setActivePage(page)
-    if (page === 'exercises') {
-      setExercisePreset(
-        options?.tab || options?.topic || options?.q
-          ? {
-              tab: options.tab ?? undefined,
-              topic: options.topic ?? undefined,
-              q: options.q ?? undefined,
-            }
-          : null,
-      )
-    } else {
-      setExercisePreset(null)
-    }
-    if (page === 'visualizer') {
-      setVisualizerAlgo(options?.algo ?? undefined)
-    }
-  }
+    [markPageVisited],
+  )
+
+  const handleResetHome = useCallback(() => {
+    handleNavigate('overview')
+  }, [handleNavigate])
 
   useEffect(() => {
     if (!initialRoute.matched) {
@@ -411,17 +442,18 @@ function App() {
           tab: next.exercisesTab,
           topic: next.exercisesTopic,
           q: next.exercisesQuery,
+          status: next.exercisesStatus,
         })
       } else {
         setExercisePreset(null)
       }
-      if (next.page === 'visualizer') {
-        setVisualizerAlgo(next.visualizerAlgo)
-      }
+      setVisualizerAlgo(
+        next.page === 'visualizer' ? next.visualizerAlgo : undefined,
+      )
     }
     window.addEventListener('popstate', handlePopState)
     return () => window.removeEventListener('popstate', handlePopState)
-  }, [])
+  }, [markPageVisited])
 
   useEffect(() => {
     try {
@@ -458,15 +490,56 @@ function App() {
 
   useEffect(() => {
     let active = true
-    authService.getSessionDetails().then((session) => {
-      if (!active) return
-      setCurrentUser(session.user)
-      setImpersonator(session.impersonator)
-    })
+    authService
+      .getSessionDetails()
+      .then((session) => {
+        if (!active) return
+        setCurrentUser(session.user)
+        setImpersonator(session.impersonator)
+      })
+      .finally(() => {
+        if (active) setAuthReady(true)
+      })
     return () => {
       active = false
     }
   }, [])
+
+  useEffect(() => {
+    return authService.onUnauthorized(() => {
+      setCurrentUser(null)
+      setImpersonator(null)
+      setOpenPanel(null)
+      setImpersonationError('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.')
+      setActivePage((prev) => {
+        if (prev === 'account') {
+          navigateTo('overview', { replace: true })
+          return 'overview'
+        }
+        return prev
+      })
+    })
+  }, [])
+
+  const handleLogout = useCallback(async () => {
+    setImpersonationError(null)
+    try {
+      await authService.logout()
+      setCurrentUser(null)
+      setImpersonator(null)
+      setOpenPanel(null)
+      activityStore.clearForLogout()
+      if (activePage === 'account') {
+        handleNavigate('overview', { replace: true })
+      }
+    } catch (err) {
+      setImpersonationError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Không thể đăng xuất. Vui lòng thử lại.',
+      )
+    }
+  }, [activePage, handleNavigate])
 
   const handleImpersonateStudent = async (userId: string) => {
     if (switchingAccount) return
@@ -515,6 +588,8 @@ function App() {
       if (event.key === 'Escape') {
         setOpenPanel(null)
         setMobileMenuOpen(false)
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        setOpenPanel(null)
       }
     }
     window.addEventListener('keydown', handleShortcut)
@@ -533,7 +608,17 @@ function App() {
   const today = dateFormat.format(now)
 
   return (
-    <div className="app-shell" data-theme={theme}>
+    <div
+      className="app-shell"
+      data-theme={theme}
+      data-auth-ready={authReady ? 'true' : 'false'}
+    >
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:rounded-lg focus:bg-[var(--app-action)] focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-white focus:shadow-lg"
+      >
+        Chuyển đến nội dung chính
+      </a>
       <Sidebar
         theme={theme}
         collapsed={collapsed}
@@ -553,12 +638,7 @@ function App() {
         }
         onCloseAccountMenu={() => setOpenPanel(null)}
         onLogout={() => {
-          void authService.logout()
-          setCurrentUser(null)
-          setImpersonator(null)
-          setImpersonationError(null)
-          setOpenPanel(null)
-          if (activePage === 'account') handleNavigate('overview', { replace: true })
+          void handleLogout()
         }}
       />
 
@@ -598,6 +678,7 @@ function App() {
             />
 
             <NotificationCenter
+              user={currentUser}
               open={openPanel === 'notifications'}
               onToggle={() =>
                 setOpenPanel((current) =>
@@ -605,7 +686,7 @@ function App() {
                 )
               }
               onClose={() => setOpenPanel(null)}
-              onNavigate={(page) => handleNavigate(page)}
+              onNavigate={handleNavigate}
             />
 
           </div>
@@ -655,31 +736,39 @@ function App() {
           </div>
         ) : null}
 
-        <main className="main-scroll">
+        <main id="main-content" className="main-scroll" tabIndex={-1}>
           {visitedPages.has('overview') && (
             <div
               className="page-transition"
               hidden={activePage !== 'overview'}
               aria-hidden={activePage !== 'overview'}
             >
-              <OverviewHub
-                theme={theme}
-                today={today}
-                user={currentUser}
-                switchingAccount={switchingAccount}
-                onImpersonateStudent={handleImpersonateStudent}
-                onNavigate={(page) => {
-                  handleNavigate(page)
-                }}
-                onOpenAuthModal={() => setAuthModalOpen(true)}
-                onOpenExercisesWithFilter={(opts) => {
-                  handleNavigate('exercises', {
-                    topic: opts.topic,
-                    tab: opts.tab,
-                  })
-                }}
-                onExerciseCountChange={setExerciseCount}
-              />
+              <ErrorBoundary
+                sectionName="Tổng quan"
+                resetKey={activePage}
+                onResetHome={handleResetHome}
+              >
+                <OverviewHub
+                  theme={theme}
+                  today={today}
+                  user={currentUser}
+                  isActive={activePage === 'overview'}
+                  switchingAccount={switchingAccount}
+                  onImpersonateStudent={handleImpersonateStudent}
+                  onNavigate={(page) => {
+                    handleNavigate(page)
+                  }}
+                  onOpenAuthModal={() => setAuthModalOpen(true)}
+                  onOpenExercisesWithFilter={(opts) => {
+                    handleNavigate('exercises', {
+                      topic: opts.topic,
+                      tab: opts.tab,
+                      status: opts.status,
+                    })
+                  }}
+                  onExerciseCountChange={setExerciseCount}
+                />
+              </ErrorBoundary>
             </div>
           )}
 
@@ -691,7 +780,8 @@ function App() {
             >
               <ErrorBoundary
                 sectionName="Bài tập"
-                onResetHome={() => handleNavigate('overview')}
+                resetKey={activePage}
+                onResetHome={handleResetHome}
               >
                 <Suspense fallback={<div className="generator-loading-page">Đang mở bài tập…</div>}>
                   <ExercisesPage
@@ -700,14 +790,16 @@ function App() {
                     initialTopic={exercisePreset?.topic}
                     initialTab={exercisePreset?.tab}
                     initialQuery={exercisePreset?.q}
+                    initialStatus={exercisePreset?.status}
                     onInitialPresetConsumed={() => setExercisePreset(null)}
-                    onRouteParamsChange={({ tab, topic, q }) => {
+                    onRouteParamsChange={({ tab, topic, q, status }) => {
                       if (activePage === 'exercises') {
                         navigateTo('exercises', {
                           replace: true,
                           tab,
                           topic,
                           q: q ?? null,
+                          status: status ?? null,
                         })
                       }
                     }}
@@ -727,10 +819,11 @@ function App() {
             >
               <ErrorBoundary
                 sectionName="Giải bài"
-                onResetHome={() => handleNavigate('overview')}
+                resetKey={activePage}
+                onResetHome={handleResetHome}
               >
                 <Suspense fallback={<div className="generator-loading-page">Đang mở trình giải bài…</div>}>
-                  <SolverPage theme={theme} />
+                  <SolverPage theme={theme} isActive={activePage === 'solver'} />
                 </Suspense>
               </ErrorBoundary>
             </div>
@@ -744,10 +837,11 @@ function App() {
             >
               <ErrorBoundary
                 sectionName="Tìm lỗi"
-                onResetHome={() => handleNavigate('overview')}
+                resetKey={activePage}
+                onResetHome={handleResetHome}
               >
                 <Suspense fallback={<div className="generator-loading-page">Đang mở công cụ tìm lỗi…</div>}>
-                  <DebuggerPage theme={theme} />
+                  <DebuggerPage theme={theme} isActive={activePage === 'review'} />
                 </Suspense>
               </ErrorBoundary>
             </div>
@@ -761,7 +855,8 @@ function App() {
             >
               <ErrorBoundary
                 sectionName="Mô phỏng 3D"
-                onResetHome={() => handleNavigate('overview')}
+                resetKey={activePage}
+                onResetHome={handleResetHome}
               >
                 <Suspense fallback={<div className="generator-loading-page">Đang mở mô phỏng 3D…</div>}>
                   <VisualizerPage
@@ -782,11 +877,14 @@ function App() {
             >
               <ErrorBoundary
                 sectionName="Tài khoản"
-                onResetHome={() => handleNavigate('overview')}
+                resetKey={activePage}
+                onResetHome={handleResetHome}
               >
                 <Suspense fallback={<div className="generator-loading-page">Đang mở tài khoản…</div>}>
                   <AccountPage
                     user={currentUser}
+                    impersonator={impersonator}
+                    isActive={activePage === 'account'}
                     theme={theme}
                     onUserChange={setCurrentUser}
                     onOpenAuthModal={() => setAuthModalOpen(true)}

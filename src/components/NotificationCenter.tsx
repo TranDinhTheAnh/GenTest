@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
   AlertCircle,
+  AlertTriangle,
   Bell,
   BookOpen,
   Box,
@@ -17,12 +18,23 @@ import {
   type ActivityTool,
   type LocalActivity,
 } from '../services/activityStore'
-import type { Page } from '../lib/router'
+import { isTeacher, type AuthUser } from '../services/authService'
+import {
+  exerciseService,
+  type RevisionDocAlert,
+} from '../services/exerciseService'
+import { parseTeacherFeedback } from '../lib/exerciseDocCodec'
+import type {
+  ExercisesStatusFilter,
+  ExercisesTab,
+  Page,
+} from '../lib/router'
 import './NotificationCenter.css'
 
 const READ_IDS_STORAGE_KEY = 'testgen:notifications-read-ids'
 const ACTIVITIES_STORAGE_KEY = 'testgen-activities'
 const MAX_READ_IDS = 120
+const REVISION_POLL_INTERVAL_MS = 60_000
 
 const absoluteDateFormat = new Intl.DateTimeFormat('vi-VN', {
   day: '2-digit',
@@ -44,6 +56,36 @@ const toolLabels: Record<ActivityTool, string> = {
   solver: 'Giải bài',
   review: 'Tìm lỗi',
   visualizer: 'Mô phỏng 3D',
+}
+
+type NotificationEntry =
+  | {
+      kind: 'activity'
+      id: string
+      createdAt: string
+      timestamp: number
+      activity: LocalActivity
+    }
+  | {
+      kind: 'revision'
+      id: string
+      createdAt: string
+      timestamp: number
+      revision: RevisionDocAlert
+    }
+
+function getRevisionNotificationId(item: RevisionDocAlert): string {
+  return `revision:${item.id}:${item.updatedAt}`
+}
+
+function summarizeRevisionFeedback(item: RevisionDocAlert): string {
+  const parsed = parseTeacherFeedback(item.teacherFeedback)
+  const general = parsed.general.trim()
+  if (general) return general
+  if (parsed.comments.length > 0) {
+    return `Có ${parsed.comments.length} nhận xét theo đoạn cần xem lại cho bài ${item.exerciseTitle}.`
+  }
+  return `Bài ${item.exerciseTitle} cần chỉnh sửa và nộp lại.`
 }
 
 function readPersistedReadIds(): Set<string> {
@@ -105,26 +147,70 @@ function getMarkClassName(item: LocalActivity): string {
 }
 
 export interface NotificationCenterProps {
+  user?: AuthUser | null
   open: boolean
   onToggle: () => void
   onClose: () => void
-  onNavigate: (page: Page) => void
+  onNavigate: (
+    page: Page,
+    options?: {
+      tab?: ExercisesTab | null
+      q?: string | null
+      status?: ExercisesStatusFilter | null
+    },
+  ) => void
 }
 
 export function NotificationCenter({
+  user,
   open,
   onToggle,
   onClose,
   onNavigate,
 }: NotificationCenterProps) {
   const [activities, setActivities] = useState<LocalActivity[]>(() => activityStore.list())
+  const [revisionItems, setRevisionItems] = useState<RevisionDocAlert[]>([])
   const [readIds, setReadIds] = useState<Set<string>>(() => readPersistedReadIds())
   const anchorRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const isReducedMotion = useReducedMotion()
+  const fetchSeqRef = useRef(0)
+
+  const shouldPollRevisions = Boolean(user && !isTeacher(user))
+
+  const refreshRevisions = useCallback(async () => {
+    if (!shouldPollRevisions) {
+      fetchSeqRef.current += 1
+      setRevisionItems([])
+      return
+    }
+    const seq = ++fetchSeqRef.current
+    try {
+      const stats = await exerciseService.getOverviewStats()
+      if (fetchSeqRef.current !== seq) return
+      const items = stats.docBreakdown?.needsRevisionItems ?? []
+      setRevisionItems(items)
+    } catch {
+      // Ignore transient errors so the notification bell stays responsive.
+    }
+  }, [shouldPollRevisions])
 
   useEffect(() => {
-    const syncActivities = () => {
+    void refreshRevisions()
+  }, [refreshRevisions, user?.id])
+
+  useEffect(() => {
+    if (open && shouldPollRevisions) {
+      void refreshRevisions()
+    }
+  }, [open, shouldPollRevisions, refreshRevisions])
+
+  useEffect(() => {
+    const syncAll = () => {
       setActivities(activityStore.list())
+      if (shouldPollRevisions) {
+        void refreshRevisions()
+      }
     }
     const handleStorage = (event: StorageEvent) => {
       if (event.key === null || event.key === ACTIVITIES_STORAGE_KEY) {
@@ -134,39 +220,101 @@ export function NotificationCenter({
         setReadIds(readPersistedReadIds())
       }
     }
-
-    window.addEventListener(WORKSPACE_UPDATED_EVENT, syncActivities)
-    window.addEventListener('storage', handleStorage)
-    return () => {
-      window.removeEventListener(WORKSPACE_UPDATED_EVENT, syncActivities)
-      window.removeEventListener('storage', handleStorage)
+    const handleFocus = () => {
+      if (shouldPollRevisions) {
+        void refreshRevisions()
+      }
     }
-  }, [])
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && shouldPollRevisions) {
+        void refreshRevisions()
+      }
+    }
+
+    window.addEventListener(WORKSPACE_UPDATED_EVENT, syncAll)
+    window.addEventListener('storage', handleStorage)
+    window.addEventListener('focus', handleFocus)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+
+    const pollTimer = shouldPollRevisions
+      ? window.setInterval(() => {
+          if (document.visibilityState === 'visible') {
+            void refreshRevisions()
+          }
+        }, REVISION_POLL_INTERVAL_MS)
+      : null
+
+    return () => {
+      window.removeEventListener(WORKSPACE_UPDATED_EVENT, syncAll)
+      window.removeEventListener('storage', handleStorage)
+      window.removeEventListener('focus', handleFocus)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer)
+      }
+    }
+  }, [shouldPollRevisions, refreshRevisions])
 
   useEffect(() => {
     if (!open) return
-    const handlePointerDown = (event: MouseEvent) => {
+    const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
       if (anchorRef.current && target && !anchorRef.current.contains(target)) {
         onClose()
       }
     }
-    document.addEventListener('mousedown', handlePointerDown)
-    return () => document.removeEventListener('mousedown', handlePointerDown)
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose()
+        triggerRef.current?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
   }, [open, onClose])
 
+  const entries = useMemo<NotificationEntry[]>(() => {
+    const merged: NotificationEntry[] = [
+      ...revisionItems.map((revision) => {
+        const ts = Date.parse(revision.updatedAt)
+        return {
+          kind: 'revision' as const,
+          id: getRevisionNotificationId(revision),
+          createdAt: revision.updatedAt,
+          timestamp: Number.isFinite(ts) ? ts : 0,
+          revision,
+        }
+      }),
+      ...activities.map((activity) => {
+        const ts = Date.parse(activity.createdAt)
+        return {
+          kind: 'activity' as const,
+          id: activity.id,
+          createdAt: activity.createdAt,
+          timestamp: Number.isFinite(ts) ? ts : 0,
+          activity,
+        }
+      }),
+    ]
+    return merged.sort((a, b) => b.timestamp - a.timestamp)
+  }, [activities, revisionItems])
+
   const unreadCount = useMemo(
-    () => activities.reduce((count, item) => (readIds.has(item.id) ? count : count + 1), 0),
-    [activities, readIds],
+    () => entries.reduce((count, entry) => (readIds.has(entry.id) ? count : count + 1), 0),
+    [entries, readIds],
   )
 
   const badgeLabel = unreadCount > 9 ? '9+' : String(unreadCount)
 
   const handleMarkAllRead = () => {
-    if (activities.length === 0) return
+    if (entries.length === 0) return
     const next = new Set(readIds)
-    for (const item of activities) {
-      next.add(item.id)
+    for (const entry of entries) {
+      next.add(entry.id)
     }
     setReadIds(next)
     persistReadIds(next)
@@ -174,25 +322,37 @@ export function NotificationCenter({
 
   const handleClearAll = () => {
     activityStore.clear()
-    const empty = new Set<string>()
-    setReadIds(empty)
-    persistReadIds(empty)
+    const next = new Set<string>()
+    for (const item of revisionItems) {
+      next.add(getRevisionNotificationId(item))
+    }
+    setReadIds(next)
+    persistReadIds(next)
   }
 
-  const handleItemClick = (item: LocalActivity) => {
-    if (!readIds.has(item.id)) {
+  const handleEntryClick = (entry: NotificationEntry) => {
+    if (!readIds.has(entry.id)) {
       const next = new Set(readIds)
-      next.add(item.id)
+      next.add(entry.id)
       setReadIds(next)
       persistReadIds(next)
     }
     onClose()
-    onNavigate(toolToPage[item.tool])
+    if (entry.kind === 'revision') {
+      onNavigate('exercises', {
+        tab: 'list',
+        q: entry.revision.exerciseCode,
+        status: 'doc_pending',
+      })
+      return
+    }
+    onNavigate(toolToPage[entry.activity.tool])
   }
 
   return (
     <div className="popover-anchor" ref={anchorRef}>
       <button
+        ref={triggerRef}
         type="button"
         className="icon-button notification-button"
         aria-label={
@@ -225,7 +385,7 @@ export function NotificationCenter({
               <div>
                 <h2>Thông báo</h2>
                 <span>
-                  {activities.length === 0
+                  {entries.length === 0
                     ? 'Chưa có thông báo'
                     : unreadCount > 0
                       ? `${unreadCount} chưa đọc`
@@ -236,13 +396,16 @@ export function NotificationCenter({
                 type="button"
                 className="popover-close"
                 aria-label="Đóng thông báo"
-                onClick={onClose}
+                onClick={() => {
+                  onClose()
+                  triggerRef.current?.focus()
+                }}
               >
                 <X size={16} aria-hidden="true" />
               </button>
             </div>
 
-            {activities.length > 0 && (
+            {entries.length > 0 && (
               <div className="notification-actions">
                 <button
                   type="button"
@@ -256,6 +419,12 @@ export function NotificationCenter({
                 <button
                   type="button"
                   className="notification-action-btn notification-action-btn--danger"
+                  disabled={activities.length === 0}
+                  title={
+                    activities.length === 0 && revisionItems.length > 0
+                      ? 'Yêu cầu sửa từ giáo viên sẽ tự ẩn sau khi bạn nộp lại bài.'
+                      : undefined
+                  }
                   onClick={handleClearAll}
                 >
                   <Trash2 size={14} aria-hidden="true" />
@@ -264,47 +433,75 @@ export function NotificationCenter({
               </div>
             )}
 
-            {activities.length === 0 ? (
+            {entries.length === 0 ? (
               <div className="notification-empty">
                 <Bell size={22} strokeWidth={1.6} aria-hidden="true" />
                 <p>Chưa có thông báo</p>
                 <span>
-                  Các hoạt động từ Bài tập, Giải bài, Tìm lỗi và Mô phỏng 3D sẽ
-                  hiển thị tại đây.
+                  Các yêu cầu sửa bài từ giáo viên và hoạt động học tập sẽ hiển
+                  thị tại đây.
                 </span>
               </div>
             ) : (
               <ul className="notification-list">
-                {activities.map((item) => {
-                  const isUnread = !readIds.has(item.id)
-                  const timeLabel = formatRelativeTime(item.createdAt)
+                {entries.map((entry) => {
+                  const isUnread = !readIds.has(entry.id)
+                  const timeLabel = formatRelativeTime(entry.createdAt)
+                  const isRevision = entry.kind === 'revision'
+                  const title = isRevision
+                    ? `Yêu cầu sửa · ${entry.revision.exerciseCode}`
+                    : entry.activity.title
+                  const detail = isRevision
+                    ? summarizeRevisionFeedback(entry.revision)
+                    : entry.activity.detail
+                  const sourceLabel = isRevision
+                    ? 'Giáo viên nhận xét'
+                    : toolLabels[entry.activity.tool]
+
                   return (
-                    <li key={item.id}>
+                    <li key={entry.id}>
                       <button
                         type="button"
                         className={`notification-row${isUnread ? ' notification-row--unread' : ''}`}
-                        onClick={() => handleItemClick(item)}
+                        onClick={() => handleEntryClick(entry)}
                       >
-                        <span className={getMarkClassName(item)}>
-                          {renderActivityIcon(item)}
+                        <span
+                          className={
+                            isRevision
+                              ? 'notification-mark notification-mark--error'
+                              : getMarkClassName(entry.activity)
+                          }
+                        >
+                          {isRevision ? (
+                            <AlertTriangle
+                              size={15}
+                              strokeWidth={1.9}
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            renderActivityIcon(entry.activity)
+                          )}
                         </span>
                         <span className="notification-body">
                           <span className="notification-title-row">
-                            <span className="notification-title">{item.title}</span>
+                            <span className="notification-title">{title}</span>
                             {isUnread && (
-                              <span
-                                className="notification-unread-dot"
-                                aria-label="Chưa đọc"
-                              />
+                              <>
+                                <span
+                                  className="notification-unread-dot"
+                                  aria-hidden="true"
+                                />
+                                <span className="sr-only">Chưa đọc</span>
+                              </>
                             )}
                           </span>
-                          <span className="notification-detail">{item.detail}</span>
+                          <span className="notification-detail">{detail}</span>
                           <span className="notification-meta">
-                            <span>{toolLabels[item.tool]}</span>
+                            <span>{sourceLabel}</span>
                             {timeLabel && (
                               <>
                                 <span aria-hidden="true">·</span>
-                                <time dateTime={item.createdAt}>{timeLabel}</time>
+                                <time dateTime={entry.createdAt}>{timeLabel}</time>
                               </>
                             )}
                           </span>

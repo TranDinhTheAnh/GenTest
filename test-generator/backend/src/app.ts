@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import cors from '@fastify/cors'
 import multipart from '@fastify/multipart'
 import Fastify, { type FastifyInstance } from 'fastify'
+import { D1ClientError } from './db/d1-client.js'
 import type { ExerciseRepository } from './models/exercise-repository.js'
 import type { LearningProfileRepository } from './models/learning-profile-repository.js'
 import type { ProjectRepository } from './models/project-repository.js'
@@ -41,13 +42,110 @@ export type CorsOriginOption = string | string[] | boolean
 export function parseCorsOrigin(raw?: string): CorsOriginOption {
   const value = raw?.trim()
   if (!value) return 'http://localhost:5173'
-  if (value === '*') return true
+  if (value === '*') {
+    throw new Error(
+      'CORS_ORIGIN không được phép đặt là "*" khi bật credentials.',
+    )
+  }
   const origins = value
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean)
+  if (origins.includes('*')) {
+    throw new Error(
+      'CORS_ORIGIN không được phép chứa "*" khi bật credentials.',
+    )
+  }
   if (origins.length === 0) return 'http://localhost:5173'
   return origins.length === 1 ? origins[0] : origins
+}
+
+export type RateLimitResult = {
+  allowed: boolean
+  retryAfterSeconds: number
+}
+
+export interface InMemoryRateLimiter {
+  check(key: string): RateLimitResult
+}
+
+export function createInMemoryRateLimiter(options: {
+  windowMs: number
+  maxRequests: number
+}): InMemoryRateLimiter {
+  const hits = new Map<string, number[]>()
+  const { windowMs, maxRequests } = options
+
+  return {
+    check(key: string): RateLimitResult {
+      const now = Date.now()
+      const cutoff = now - windowMs
+      const timestamps = (hits.get(key) ?? []).filter((ts) => ts > cutoff)
+
+      if (timestamps.length >= maxRequests) {
+        const oldest = timestamps[0] ?? now
+        const retryAfterSeconds = Math.max(
+          1,
+          Math.ceil((oldest + windowMs - now) / 1000),
+        )
+        hits.set(key, timestamps)
+        return { allowed: false, retryAfterSeconds }
+      }
+
+      timestamps.push(now)
+      hits.set(key, timestamps)
+
+      // Opportunistic cleanup to keep memory bounded.
+      if (hits.size > 5000) {
+        for (const [entryKey, entryTs] of hits) {
+          const active = entryTs.filter((ts) => ts > cutoff)
+          if (active.length === 0) hits.delete(entryKey)
+          else hits.set(entryKey, active)
+        }
+      }
+
+      return { allowed: true, retryAfterSeconds: 0 }
+    },
+  }
+}
+
+const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+const AUTH_RATE_LIMITED_PATHS = new Set([
+  '/api/auth/login',
+  '/api/auth/register',
+  '/api/auth/change-password',
+])
+
+function isAllowedOrigin(
+  originHeader: string,
+  hostHeader: string | undefined,
+  corsOrigin: CorsOriginOption,
+): boolean {
+  const normalized = originHeader.trim().replace(/\/+$/, '')
+  if (!normalized) return false
+
+  if (typeof corsOrigin === 'string') {
+    if (normalized === corsOrigin.trim().replace(/\/+$/, '')) return true
+  } else if (Array.isArray(corsOrigin)) {
+    if (
+      corsOrigin.some(
+        (allowed) => normalized === allowed.trim().replace(/\/+$/, ''),
+      )
+    ) {
+      return true
+    }
+  }
+
+  if (hostHeader) {
+    try {
+      const originHost = new URL(normalized).host
+      if (originHost === hostHeader.trim()) return true
+    } catch {
+      return false
+    }
+  }
+
+  return false
 }
 
 type CreateAppOptions = {
@@ -87,9 +185,71 @@ export async function createApp({
       files: 1,
       fields: 5,
       parts: 6,
-      fieldSize: 48000,
+      fieldSize: 160000,
       fileSize: 8 * 1024 * 1024,
     },
+  })
+
+  const authRateLimiter = createInMemoryRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 30,
+  })
+
+  app.addHook('onRequest', async (request, reply) => {
+    const pathname = request.url.split('?')[0] ?? request.url
+    if (!pathname.startsWith('/api/')) return
+
+    if (STATE_CHANGING_METHODS.has(request.method)) {
+      const originHeader = request.headers.origin
+      if (typeof originHeader === 'string' && originHeader.trim()) {
+        if (!isAllowedOrigin(originHeader, request.headers.host, corsOrigin)) {
+          return reply.code(403).send({
+            error: {
+              code: 'CSRF_ORIGIN_MISMATCH',
+              message: 'Nguồn yêu cầu không hợp lệ.',
+              requestId: request.id,
+            },
+          })
+        }
+      } else {
+        const fetchSite = request.headers['sec-fetch-site']
+        if (
+          typeof fetchSite === 'string' &&
+          fetchSite !== 'same-origin' &&
+          fetchSite !== 'none'
+        ) {
+          return reply.code(403).send({
+            error: {
+              code: 'CSRF_ORIGIN_MISMATCH',
+              message: 'Nguồn yêu cầu không hợp lệ.',
+              requestId: request.id,
+            },
+          })
+        }
+      }
+    }
+
+    if (request.method === 'POST' && AUTH_RATE_LIMITED_PATHS.has(pathname)) {
+      const key = `${request.ip}:${pathname}`
+      const result = authRateLimiter.check(key)
+      if (!result.allowed) {
+        reply.header('Retry-After', String(result.retryAfterSeconds))
+        return reply.code(429).send({
+          error: {
+            code: 'RATE_LIMIT_EXCEEDED',
+            message: 'Bạn thao tác quá nhanh. Vui lòng thử lại sau.',
+            requestId: request.id,
+          },
+        })
+      }
+    }
+  })
+
+  app.addHook('onSend', async (request, reply, payload) => {
+    if (request.url.startsWith('/api/')) {
+      reply.header('Cache-Control', 'no-store')
+    }
+    return payload
   })
 
   app.setErrorHandler((error, request, reply) => {
@@ -149,6 +309,25 @@ export async function createApp({
       })
     }
 
+    if (error instanceof D1ClientError) {
+      request.log.error(
+        { statusCode: error.statusCode, requestId: request.id },
+        'Cloudflare D1 request failed',
+      )
+      const responseStatus =
+        error.statusCode === 429 ||
+        (error.statusCode !== undefined && error.statusCode >= 500)
+          ? 503
+          : 502
+      return reply.code(responseStatus).send({
+        error: {
+          code: 'DATABASE_ERROR',
+          message: 'Không thể kết nối cơ sở dữ liệu.',
+          requestId: request.id,
+        },
+      })
+    }
+
     const statusCode =
       typeof error === 'object' &&
       error !== null &&
@@ -202,7 +381,11 @@ export async function createApp({
     createExerciseService(exerciseRepository, exerciseSheetLoader),
     authService,
   )
-  await registerProjectRoutes(app, createProjectService(projectRepository))
+  await registerProjectRoutes(
+    app,
+    createProjectService(projectRepository),
+    authService,
+  )
   await registerAIRoutes(app, aiService, {
     authService,
     learningProfileService,

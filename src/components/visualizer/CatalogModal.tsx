@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Check, ChevronDown, ChevronRight, Search, X } from 'lucide-react'
 import {
   normalizeSearchText,
@@ -124,7 +125,7 @@ export default function CatalogModal({
     if (searchQuery) setSearchQuery('')
   }
 
-  return (
+  return createPortal(
     <div
       className="viz-catalog-backdrop"
       role="presentation"
@@ -191,7 +192,7 @@ export default function CatalogModal({
             {filteredCategories.map((cat) => {
               const hasSubtopics = cat.topics.length > 1
               const isSelectedCat = !isSearching && selectedGroup === cat.group
-              const isExpanded = hasSubtopics && (expandedGroups.has(cat.group) || isSelectedCat)
+              const isExpanded = hasSubtopics && expandedGroups.has(cat.group)
 
               return (
                 <div key={cat.group} className="viz-cat-group">
@@ -287,6 +288,7 @@ export default function CatalogModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

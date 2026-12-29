@@ -8,6 +8,57 @@ import { AIServiceError } from './ai-service.js'
 const maxFileSize = 8 * 1024 * 1024
 const maxPdfPages = 30
 const maxExtractedCharacters = 40000
+const maxZipEntries = 1000
+const maxZipUncompressedBytes = 50 * 1024 * 1024
+
+function assertSafeZipArchive(buffer: Buffer): void {
+  const minEocdSize = 22
+  const maxCommentSize = 0xffff
+  const searchStart = Math.max(0, buffer.length - minEocdSize - maxCommentSize)
+  let eocdOffset = -1
+  for (let i = buffer.length - minEocdSize; i >= searchStart; i -= 1) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i
+      break
+    }
+  }
+  if (eocdOffset === -1) {
+    throw invalidAttachment('Tệp DOCX không hợp lệ.')
+  }
+
+  const totalEntries = buffer.readUInt16LE(eocdOffset + 10)
+  const cdSize = buffer.readUInt32LE(eocdOffset + 12)
+  const cdOffset = buffer.readUInt32LE(eocdOffset + 16)
+  if (totalEntries === 0xffff || totalEntries > maxZipEntries) {
+    throw invalidAttachment('Tệp DOCX có quá nhiều mục nén hoặc vượt giới hạn an toàn.')
+  }
+  if (cdOffset + cdSize > buffer.length) {
+    throw invalidAttachment('Tệp DOCX bị lỗi cấu trúc ZIP.')
+  }
+
+  let offset = cdOffset
+  let totalUncompressed = 0
+  for (let entry = 0; entry < totalEntries; entry += 1) {
+    if (offset + 46 > buffer.length || buffer.readUInt32LE(offset) !== 0x02014b50) {
+      throw invalidAttachment('Tệp DOCX bị lỗi cấu trúc ZIP.')
+    }
+    const uncompressedSize = buffer.readUInt32LE(offset + 24)
+    if (uncompressedSize === 0xffffffff) {
+      throw invalidAttachment('Tệp DOCX vượt quá giới hạn giải nén cho phép.')
+    }
+    totalUncompressed += uncompressedSize
+    if (totalUncompressed > maxZipUncompressedBytes) {
+      throw invalidAttachment(
+        'Tệp DOCX sau giải nén vượt quá giới hạn an toàn 50 MB.',
+        413,
+      )
+    }
+    const fileNameLen = buffer.readUInt16LE(offset + 28)
+    const extraLen = buffer.readUInt16LE(offset + 30)
+    const commentLen = buffer.readUInt16LE(offset + 32)
+    offset += 46 + fileNameLen + extraLen + commentLen
+  }
+}
 
 const imageMimeByExtension = {
   '.png': 'image/png',
@@ -64,7 +115,10 @@ function extractTextFromPdf(buffer: Buffer): Promise<string> {
       const loadingTask = getDocument({
         data: new Uint8Array(buffer),
         useSystemFonts: true,
-      })
+        disableFontFace: true,
+        // Keep isEvalSupported disabled for older pdfjs builds; omitted from v6 types.
+        isEvalSupported: false,
+      } as Parameters<typeof getDocument>[0])
       destroyDocument = () => loadingTask.destroy()
       const document = await loadingTask.promise
       if (document.numPages > maxPdfPages) {
@@ -142,6 +196,18 @@ export async function extractSolverAttachment(
     }
   }
 
+  if (!extension) {
+    const detectedMime = detectImageMime(buffer)
+    if (detectedMime) {
+      return {
+        kind: 'image',
+        name: safeName,
+        mimeType: detectedMime,
+        dataUrl: `data:${detectedMime};base64,${buffer.toString('base64')}`,
+      }
+    }
+  }
+
   if (extension === '.pdf') {
     if (buffer.toString('ascii', 0, 5) !== '%PDF-') {
       throw invalidAttachment('Tệp không phải PDF hợp lệ.')
@@ -158,6 +224,7 @@ export async function extractSolverAttachment(
     if (buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
       throw invalidAttachment('Tệp DOCX không hợp lệ.')
     }
+    assertSafeZipArchive(buffer)
     try {
       const { value } = await mammoth.extractRawText({ buffer })
       const text = value.trim()

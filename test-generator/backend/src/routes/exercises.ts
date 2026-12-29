@@ -31,10 +31,17 @@ export async function registerExerciseRoutes(
   // Register static/nested /docs routes BEFORE /:code/* routes
   app.get('/api/exercises/docs', async (request) => {
     await requireTeacher(request, authService)
-    const query = (request.query ?? {}) as { status?: string; userId?: string }
+    const query = (request.query ?? {}) as {
+      status?: string
+      userId?: string
+      limit?: string
+      offset?: string
+    }
     const docs = await exerciseService.listAllDocs({
       status: query.status,
       userId: query.userId,
+      limit: query.limit,
+      offset: query.offset,
     })
     return { data: { docs } }
   })

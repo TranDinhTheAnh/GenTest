@@ -20,6 +20,30 @@ const app = await createApp({
   corsOrigin,
 })
 
+let shuttingDown = false
+async function shutdown(signal: NodeJS.Signals) {
+  if (shuttingDown) return
+  shuttingDown = true
+  app.log.info({ signal }, 'Shutting down server')
+  try {
+    await app.close()
+    await db.close()
+  } catch (error) {
+    app.log.error(
+      { errorName: error instanceof Error ? error.name : 'Unknown' },
+      'Error during graceful shutdown',
+    )
+    process.exitCode = 1
+  }
+}
+
+process.once('SIGINT', () => {
+  void shutdown('SIGINT')
+})
+process.once('SIGTERM', () => {
+  void shutdown('SIGTERM')
+})
+
 try {
   await app.listen({ port, host })
   app.log.info({ dbProvider: db.provider }, 'Backend database connected')

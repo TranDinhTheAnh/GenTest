@@ -660,6 +660,7 @@ const slidingWindow: Algorithm = {
     let bestRange: [number, number] = [1, 0]
     let comparisons = 0
     let writes = 3
+    let askedShrink = false
 
     const view = (r: number, opts?: { compare?: ArrayCompare; found?: number[] }): ArrayView => ({
       values: raw,
@@ -713,13 +714,14 @@ const slidingWindow: Algorithm = {
           note: `Cửa sổ [${l}..${r}] vượt ngân sách ${S}. Bỏ a[${l}] = ${a[l]} và đẩy l sang ${l + 1}.`,
           expr: { raw: 'sum > S', evaluated: `${sum} > ${S}`, result: true },
           question:
-            comparisons === 1
-              ? {
+            !askedShrink
+              ? ((askedShrink = true),
+                {
                   prompt: `Cửa sổ [${l}..${r}] có tổng ${sum} > ${S}. Bước tiếp theo làm gì?`,
                   options: [`Trừ a[${l}] = ${a[l]} và tăng l++`, `Dừng ngay vòng lặp for`],
                   correctIndex: 0,
                   explanation: `Vì tổng đang vượt ${S}, phải bỏ bớt phần tử ngoài cùng bên trái a[${l}] để cửa sổ hợp lệ trở lại.`,
-                }
+                })
               : undefined,
           metrics: { comparisons, swaps: 0, writes, calls: 0 },
           vars: { S, l, r, sum, best },

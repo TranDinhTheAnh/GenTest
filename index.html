@@ -8,17 +8,8 @@
       content="Không gian tạo và kiểm chứng bộ test cho bài toán lập trình."
     />
     <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg" />
-    <meta name="theme-color" content="#e4eefb" />
+    <meta name="theme-color" content="#F4F6F9" />
     <script>
-      try {
-        var params = new URLSearchParams(window.location.search);
-        var redirectPath = params.get('p');
-        if (redirectPath) {
-          var base = window.location.pathname.indexOf('/GenTest/') === 0 ? '/GenTest' : '';
-          var normalized = redirectPath.charAt(0) === '/' ? redirectPath : '/' + redirectPath;
-          window.history.replaceState(null, '', base + normalized + window.location.hash);
-        }
-      } catch (e) {}
       try {
         var saved = localStorage.getItem('testgen:theme');
         var theme = saved === 'dark' || saved === 'light' ? saved : 'light';
@@ -26,7 +17,7 @@
         document.documentElement.style.colorScheme = theme;
         var meta = document.querySelector('meta[name="theme-color"]');
         if (meta) {
-          meta.setAttribute('content', theme === 'dark' ? '#040814' : '#e4eefb');
+          meta.setAttribute('content', theme === 'dark' ? '#0D1117' : '#F4F6F9');
         }
       } catch (e) {}
     </script>

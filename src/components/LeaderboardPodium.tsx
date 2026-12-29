@@ -1,5 +1,5 @@
 import { motion, useReducedMotion } from 'framer-motion'
-import { ArrowRight, Crown, Flame, Sparkles, Trophy } from 'lucide-react'
+import { ArrowRight, CheckCircle2, Crown, Sparkles, Trophy } from 'lucide-react'
 import { GlassOptic } from './GlassOptic'
 import { AnimatedNumber } from './OverviewCharts'
 import type { LeaderboardEntry } from '../services/exerciseService'
@@ -16,7 +16,7 @@ function initials(name: string): string {
     name
       .split(/\s+/)
       .filter(Boolean)
-      .slice(-2)
+      .slice(0, 2)
       .map((part) => part[0])
       .join('')
       .toUpperCase() || 'HS'
@@ -135,7 +135,7 @@ export function LeaderboardPodium({
                     </span>
                   </div>
                   <span className="ov-lb-score">
-                    {entry.doneCount} <Flame size={11} aria-hidden="true" /> {entry.score}đ
+                    <CheckCircle2 size={12} aria-hidden="true" /> {entry.doneCount} bài · {entry.score}đ
                   </span>
                 </motion.li>
               ))}

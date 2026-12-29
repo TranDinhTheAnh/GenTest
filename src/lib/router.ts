@@ -7,6 +7,12 @@ export type Page =
   | 'account'
 
 export type ExercisesTab = 'list' | 'docs' | 'logs'
+export type ExercisesStatusFilter =
+  | 'all'
+  | 'todo'
+  | 'done'
+  | 'doc_approved'
+  | 'doc_pending'
 
 export const PAGE_PATHS: Record<Page, string> = {
   overview: '/',
@@ -27,6 +33,7 @@ export interface ParsedRoute {
   exercisesTab?: ExercisesTab
   exercisesTopic?: string
   exercisesQuery?: string
+  exercisesStatus?: ExercisesStatusFilter
   visualizerAlgo?: string
 }
 
@@ -56,6 +63,19 @@ function parseExercisesTab(value: string | null): ExercisesTab | undefined {
   return undefined
 }
 
+function parseExercisesStatus(value: string | null): ExercisesStatusFilter | undefined {
+  if (
+    value === 'all' ||
+    value === 'todo' ||
+    value === 'done' ||
+    value === 'doc_approved' ||
+    value === 'doc_pending'
+  ) {
+    return value
+  }
+  return undefined
+}
+
 export function parseRoute(pathname: string, search = ''): ParsedRoute {
   const relative = normalizeRelativePath(pathname)
   const page = PATH_TO_PAGE.get(relative)
@@ -68,12 +88,14 @@ export function parseRoute(pathname: string, search = ''): ParsedRoute {
     const exercisesTab = parseExercisesTab(params.get('tab'))
     const topicParam = params.get('topic')?.trim()
     const queryParam = params.get('q')?.trim()
+    const statusParam = parseExercisesStatus(params.get('status'))
     return {
       page,
       matched: true,
       exercisesTab,
       exercisesTopic: topicParam && topicParam !== 'all' ? topicParam : undefined,
       exercisesQuery: queryParam || undefined,
+      exercisesStatus: statusParam && statusParam !== 'all' ? statusParam : undefined,
     }
   }
 
@@ -103,6 +125,7 @@ export function buildPath(
     tab?: ExercisesTab | null
     topic?: string | null
     q?: string | null
+    status?: ExercisesStatusFilter | null
     algo?: string | null
   },
 ): string {
@@ -123,6 +146,9 @@ export function buildPath(
     const q = options.q?.trim()
     if (q) {
       params.set('q', q)
+    }
+    if (options.status && options.status !== 'all') {
+      params.set('status', options.status)
     }
     const query = params.toString()
     return query ? `${fullPath}?${query}` : fullPath
@@ -148,6 +174,7 @@ export function navigateTo(
     tab?: ExercisesTab | null
     topic?: string | null
     q?: string | null
+    status?: ExercisesStatusFilter | null
     algo?: string | null
   },
 ): void {

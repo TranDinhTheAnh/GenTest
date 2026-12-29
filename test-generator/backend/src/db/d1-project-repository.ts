@@ -51,7 +51,17 @@ function toProject(row: D1ProjectRow): Project {
 
 export function createD1ProjectRepository(client: D1Client): ProjectRepository {
   return {
-    async list() {
+    async list(ownerId) {
+      if (ownerId !== undefined) {
+        const result = await client.query<D1ProjectRow>(
+          `SELECT id, name, tags, difficulty, subtask_count, test_count, updated_at, status
+           FROM projects
+           WHERE user_id = ?
+           ORDER BY updated_at DESC, id`,
+          [ownerId],
+        )
+        return result.results.map(toProject)
+      }
       const result = await client.query<D1ProjectRow>(
         `SELECT id, name, tags, difficulty, subtask_count, test_count, updated_at, status
          FROM projects
@@ -60,7 +70,16 @@ export function createD1ProjectRepository(client: D1Client): ProjectRepository {
       return result.results.map(toProject)
     },
 
-    async findById(id) {
+    async findById(id, ownerId) {
+      if (ownerId !== undefined) {
+        const result = await client.query<D1ProjectRow>(
+          `SELECT id, name, tags, difficulty, subtask_count, test_count, updated_at, status
+           FROM projects
+           WHERE id = ? AND user_id = ?`,
+          [id, ownerId],
+        )
+        return result.results[0] ? toProject(result.results[0]) : null
+      }
       const result = await client.query<D1ProjectRow>(
         `SELECT id, name, tags, difficulty, subtask_count, test_count, updated_at, status
          FROM projects
@@ -70,19 +89,19 @@ export function createD1ProjectRepository(client: D1Client): ProjectRepository {
       return result.results[0] ? toProject(result.results[0]) : null
     },
 
-    async create(input: CreateProjectInput) {
+    async create(input: CreateProjectInput, ownerId) {
       const id = randomUUID()
       const now = new Date().toISOString()
       const result = await client.query<D1ProjectRow>(
-        `INSERT INTO projects (id, name, tags, difficulty, updated_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO projects (id, name, tags, difficulty, user_id, updated_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          RETURNING id, name, tags, difficulty, subtask_count, test_count, updated_at, status`,
-        [id, input.name, JSON.stringify(input.tags), input.difficulty, now, now],
+        [id, input.name, JSON.stringify(input.tags), input.difficulty, ownerId ?? null, now, now],
       )
       return toProject(result.results[0])
     },
 
-    async update(id: string, input: UpdateProjectInput) {
+    async update(id: string, input: UpdateProjectInput, ownerId) {
       const fields: string[] = []
       const values: unknown[] = []
 
@@ -98,23 +117,36 @@ export function createD1ProjectRepository(client: D1Client): ProjectRepository {
         fields.push('difficulty = ?')
         values.push(input.difficulty)
       }
-      if (fields.length === 0) return this.findById(id)
+      if (fields.length === 0) return this.findById(id, ownerId)
 
       fields.push('updated_at = ?')
       values.push(new Date().toISOString())
       values.push(id)
 
+      let whereClause = 'WHERE id = ?'
+      if (ownerId !== undefined) {
+        whereClause += ' AND user_id = ?'
+        values.push(ownerId)
+      }
+
       const result = await client.query<D1ProjectRow>(
         `UPDATE projects
          SET ${fields.join(', ')}
-         WHERE id = ?
+         ${whereClause}
          RETURNING id, name, tags, difficulty, subtask_count, test_count, updated_at, status`,
         values,
       )
       return result.results[0] ? toProject(result.results[0]) : null
     },
 
-    async delete(id) {
+    async delete(id, ownerId) {
+      if (ownerId !== undefined) {
+        const result = await client.query<{ id: string }>(
+          'DELETE FROM projects WHERE id = ? AND user_id = ? RETURNING id',
+          [id, ownerId],
+        )
+        return result.results.length === 1 || (result.meta?.changes ?? 0) > 0
+      }
       const result = await client.query<{ id: string }>(
         'DELETE FROM projects WHERE id = ? RETURNING id',
         [id],

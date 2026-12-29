@@ -82,9 +82,9 @@ export function solverHtmlToStaticHtml(html: string): string {
   markIdeaLabels(doc, doc)
   const holder = doc.createElement('div')
   sanitizeInto(doc.body, holder, doc)
-  // Bỏ khối rỗng do điều khiển tương tác để lại (div/span/p không có chữ).
+  // Bỏ khối rỗng do điều khiển tương tác để lại (giữ nguyên td/th để không lệch cột bảng DP).
   holder
-    .querySelectorAll('div,span,p,tr,td,th,table,thead,tbody')
+    .querySelectorAll('div,span,p,tr,table,thead,tbody')
     .forEach((node) => {
       if (!(node.textContent ?? '').trim()) node.remove()
     })
@@ -101,7 +101,7 @@ export function solverHtmlIdeaToStaticHtml(html: string): string {
         .replace(/\s+/g, ' ')
         .trim()
         .toLocaleLowerCase('vi')
-      return title.startsWith('ý tưởng')
+      return title.includes('ý tưởng') && !title.includes('độ phức tạp')
     })
 
     if (ideaIndex === -1) return solverHtmlToStaticHtml(html)
@@ -117,12 +117,24 @@ export function solverHtmlIdeaToStaticHtml(html: string): string {
 
     const ideaContent = doc.createElement('div')
     ideaContent.appendChild(range.cloneContents())
+    const trailingComplexity = Array.from(ideaContent.querySelectorAll('h2,h3')).find((node) => {
+      const title = (node.textContent ?? '').replace(/\s+/g, ' ').trim().toLocaleLowerCase('vi')
+      return title.includes('độ phức tạp')
+    })
+    if (trailingComplexity) {
+      let cursor: ChildNode | null = trailingComplexity
+      while (cursor) {
+        const next: ChildNode | null = cursor.nextSibling
+        cursor.remove()
+        cursor = next
+      }
+    }
     markIdeaLabels(ideaContent, doc)
 
     const holder = doc.createElement('div')
     sanitizeInto(ideaContent, holder, doc)
     holder
-      .querySelectorAll('div,span,p,tr,td,th,table,thead,tbody')
+      .querySelectorAll('div,span,p,tr,table,thead,tbody')
       .forEach((node) => {
         if (!(node.textContent ?? '').trim()) node.remove()
       })

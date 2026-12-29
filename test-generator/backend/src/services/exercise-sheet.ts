@@ -7,6 +7,8 @@ export const DEFAULT_EXERCISES_SHEET_CSV_URL =
   'https://docs.google.com/spreadsheets/d/1a7ZoEXuTbMXkhPix5Rj_LluFYOdEpsrtkqQdcXZR9e8/export?format=csv&gid=0'
 
 export const DEFAULT_SHEET_CACHE_TTL_MS = 3 * 60 * 1000 // 3 minutes
+export const DEFAULT_SHEET_FETCH_TIMEOUT_MS = 12_000 // 12 seconds
+export const MAX_SHEET_CSV_BYTES = 5 * 1024 * 1024 // 5 MB
 
 export interface ExerciseSheetData {
   rows: ExerciseRecord[]
@@ -21,6 +23,8 @@ export interface ExerciseSheetLoader {
 export interface CreateExerciseSheetLoaderOptions {
   url?: string
   ttlMs?: number
+  timeoutMs?: number
+  maxBytes?: number
   fetchImpl?: typeof fetch
   now?: () => number
 }
@@ -227,6 +231,70 @@ function isHeaderRow(row: string[]): boolean {
   return false
 }
 
+function sanitizeHttpUrl(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+      ? trimmed
+      : ''
+  } catch {
+    return ''
+  }
+}
+
+async function readResponseTextWithLimit(
+  response: Response,
+  maxBytes: number,
+): Promise<string> {
+  const contentLengthHeader = response.headers.get('content-length')
+  if (contentLengthHeader) {
+    const parsedLength = Number.parseInt(contentLengthHeader, 10)
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      throw new ExerciseSheetFetchError(
+        'Dữ liệu Google Sheet vượt quá dung lượng tối đa cho phép (5 MB).',
+      )
+    }
+  }
+
+  if (!response.body) {
+    const text = await response.text()
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new ExerciseSheetFetchError(
+        'Dữ liệu Google Sheet vượt quá dung lượng tối đa cho phép (5 MB).',
+      )
+    }
+    return text
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let totalBytes = 0
+  let text = ''
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value) {
+        totalBytes += value.byteLength
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw new ExerciseSheetFetchError(
+            'Dữ liệu Google Sheet vượt quá dung lượng tối đa cho phép (5 MB).',
+          )
+        }
+        text += decoder.decode(value, { stream: true })
+      }
+    }
+    text += decoder.decode()
+    return text
+  } finally {
+    reader.releaseLock()
+  }
+}
+
 export function parseExerciseSheetCsv(csvText: string): ExerciseRecord[] {
   const rows = parseCsv(csvText)
   if (rows.length === 0) return []
@@ -255,8 +323,8 @@ export function parseExerciseSheetCsv(csvText: string): ExerciseRecord[] {
     const title = getCell(row, columns.title) || code
     const source = getCell(row, columns.source) || ''
     const difficulty = normalizeDifficulty(getCell(row, columns.difficulty))
-    const problemUrl = getCell(row, columns.problemUrl)
-    const pdfSolutionUrl = getCell(row, columns.pdfSolutionUrl)
+    const problemUrl = sanitizeHttpUrl(getCell(row, columns.problemUrl))
+    const pdfSolutionUrl = sanitizeHttpUrl(getCell(row, columns.pdfSolutionUrl))
     const pdfFileName = getCell(row, columns.pdfFileName)
     const mainIdea = getCell(row, columns.mainIdea)
 
@@ -286,6 +354,8 @@ export function createExerciseSheetLoader(
     process.env.EXERCISES_SHEET_CSV_URL?.trim() ||
     DEFAULT_EXERCISES_SHEET_CSV_URL
   const ttlMs = options.ttlMs ?? DEFAULT_SHEET_CACHE_TTL_MS
+  const timeoutMs = options.timeoutMs ?? DEFAULT_SHEET_FETCH_TIMEOUT_MS
+  const maxBytes = options.maxBytes ?? MAX_SHEET_CSV_BYTES
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
   const now = options.now ?? (() => Date.now())
 
@@ -300,11 +370,16 @@ export function createExerciseSheetLoader(
           Accept: 'text/csv,text/plain;q=0.9,*/*;q=0.8',
         },
         redirect: 'follow',
+        signal: AbortSignal.timeout(timeoutMs),
       })
     } catch (error) {
-      const detail = error instanceof Error ? error.message : 'Lỗi kết nối mạng'
+      const isTimeout =
+        error instanceof Error &&
+        (error.name === 'TimeoutError' || error.name === 'AbortError')
       throw new ExerciseSheetFetchError(
-        `Không thể tải danh sách bài tập từ Google Sheet: ${detail}`,
+        isTimeout
+          ? 'Kết nối tới Google Sheet bị quá thời gian chờ. Vui lòng thử lại sau.'
+          : 'Không thể tải danh sách bài tập từ Google Sheet. Vui lòng thử lại sau.',
       )
     }
 
@@ -314,7 +389,7 @@ export function createExerciseSheetLoader(
       )
     }
 
-    const csvText = await response.text()
+    const csvText = await readResponseTextWithLimit(response, maxBytes)
     const rows = parseExerciseSheetCsv(csvText)
     const data: ExerciseSheetData = {
       rows,

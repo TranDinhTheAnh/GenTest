@@ -120,6 +120,7 @@ test('auth flow: register creates student, login/me/logout, profile & password, 
       payload: { email: 'student1@testgen.local', password: 'NewPassword456!' },
     })
     assert.equal(newLogin.statusCode, 200)
+    const freshStudentCookie = extractCookie(newLogin.headers['set-cookie'])
 
     // 7. Logout clears cookie
     const logoutRes = await app.inject({
@@ -177,11 +178,21 @@ test('auth flow: register creates student, login/me/logout, profile & password, 
     assert.equal(selfDemote.statusCode, 400)
     assert.equal(selfDemote.json().error.code, 'SELF_DEMOTION_FORBIDDEN')
 
-    // 11. Student cannot impersonate
-    const studentImpersonate = await app.inject({
+    // 11. Old student cookie issued before password change is revoked (401)
+    const revokedImpersonate = await app.inject({
       method: 'POST',
       url: '/api/auth/impersonate',
       headers: { cookie: studentCookie },
+      payload: { userId: teacherUser.id },
+    })
+    assert.equal(revokedImpersonate.statusCode, 401)
+    assert.equal(revokedImpersonate.json().error.code, 'AUTH_REQUIRED')
+
+    // Student with fresh cookie still cannot impersonate (403)
+    const studentImpersonate = await app.inject({
+      method: 'POST',
+      url: '/api/auth/impersonate',
+      headers: { cookie: freshStudentCookie },
       payload: { userId: teacherUser.id },
     })
     assert.equal(studentImpersonate.statusCode, 403)

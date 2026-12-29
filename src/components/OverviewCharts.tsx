@@ -254,11 +254,13 @@ export function DifficultyDonutCard({
     if (hasDone) {
       return stats.filter((s) => s.done > 0).map((s) => ({ ...s, value: s.done }))
     }
-    return stats.map((s) => ({
-      ...s,
-      value: Math.max(0.1, s.total),
-      color: theme === 'dark' ? 'rgb(148 163 184 / 24%)' : 'rgb(100 116 139 / 20%)',
-    }))
+    return stats
+      .filter((s) => s.total > 0)
+      .map((s) => ({
+        ...s,
+        value: s.total,
+        color: theme === 'dark' ? 'rgb(148 163 184 / 24%)' : 'rgb(100 116 139 / 20%)',
+      }))
   }, [stats, theme])
 
   const totalDone = stats.reduce((acc, s) => acc + s.done, 0)
@@ -279,55 +281,62 @@ export function DifficultyDonutCard({
         </div>
       </header>
 
-      <div className="ov-donut-layout">
-        <div className="ov-chart-box" style={{ height: 150 }}>
-          <ResponsiveContainer width="100%" height="100%">
-            <PieChart>
-              <Pie
-                data={chartData}
-                dataKey="value"
-                nameKey="name"
-                cx="50%"
-                cy="50%"
-                innerRadius={54}
-                outerRadius={78}
-                paddingAngle={chartData.length > 1 ? 3 : 0}
-                stroke="none"
-              >
-                {chartData.map((entry) => (
-                  <Cell key={entry.name} fill={entry.color} />
-                ))}
-              </Pie>
-              <Tooltip content={<DonutTooltip />} />
-            </PieChart>
-          </ResponsiveContainer>
+      {exercises.length === 0 ? (
+        <div className="ov-empty-state" role="status">
+          <PieChartIcon size={22} aria-hidden="true" />
+          <p>Chưa có bài tập nào để phân bổ theo độ khó.</p>
         </div>
+      ) : (
+        <div className="ov-donut-layout">
+          <div className="ov-chart-box" style={{ height: 176 }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie
+                  data={chartData}
+                  dataKey="value"
+                  nameKey="name"
+                  cx="50%"
+                  cy="50%"
+                  innerRadius={44}
+                  outerRadius={66}
+                  paddingAngle={chartData.length > 1 ? 3 : 0}
+                  stroke="none"
+                >
+                  {chartData.map((entry) => (
+                    <Cell key={entry.name} fill={entry.color} />
+                  ))}
+                </Pie>
+                <Tooltip content={<DonutTooltip />} />
+              </PieChart>
+            </ResponsiveContainer>
+          </div>
 
-        <ul className="ov-donut-legend">
-          {stats.map((item) => (
-            <li key={item.name}>
-              <span
-                aria-hidden="true"
-                style={{
-                  display: 'inline-block',
-                  width: 10,
-                  height: 10,
-                  borderRadius: '50%',
-                  background: item.color,
-                  flexShrink: 0,
-                }}
-              />
-              <span>{item.name}</span>
-              <strong style={{ fontVariantNumeric: 'tabular-nums' }}>
-                {item.done}/{item.total}
-              </strong>
-              <small style={{ fontVariantNumeric: 'tabular-nums' }}>
-                {item.percent}%
-              </small>
-            </li>
-          ))}
-        </ul>
-      </div>
+          <ul className="ov-donut-legend">
+            {stats.map((item) => (
+              <li key={item.name}>
+                <span
+                  aria-hidden="true"
+                  style={{
+                    display: 'inline-block',
+                    width: 10,
+                    height: 10,
+                    borderRadius: '50%',
+                    background: item.color,
+                    flexShrink: 0,
+                  }}
+                />
+                <span>{item.name}</span>
+                <strong style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  {item.done}/{item.total}
+                </strong>
+                <small style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  {item.percent}%
+                </small>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </section>
   )
 }
@@ -336,6 +345,8 @@ export interface ActivityRhythmCardProps {
   theme: Theme
   dailyActivity: DailyActivityPoint[]
   streak: StreakSummary
+  id?: string
+  highlighted?: boolean
 }
 
 interface ActivityTooltipProps {
@@ -374,6 +385,8 @@ export function ActivityRhythmCard({
   theme,
   dailyActivity,
   streak,
+  id,
+  highlighted = false,
 }: ActivityRhythmCardProps) {
   const gradId = useId().replace(/[^a-z0-9]/gi, '')
   const recent14 = useMemo(() => dailyActivity.slice(-14), [dailyActivity])
@@ -386,7 +399,8 @@ export function ActivityRhythmCard({
 
   return (
     <section
-      className="ov-card ov-card--wide"
+      id={id}
+      className={`ov-card ov-card--wide${highlighted ? ' ov-card--highlight' : ''}`}
       aria-label="Nhịp học tập 14 và 28 ngày"
     >
       <GlassOptic tone={theme} blur={20} />
@@ -409,62 +423,128 @@ export function ActivityRhythmCard({
         </div>
       </header>
 
-      <div className="ov-chart-box" style={{ height: 150 }}>
-        <ResponsiveContainer width="100%" height="100%">
-          <AreaChart
-            data={recent14}
-            margin={{ top: 10, right: 12, left: -18, bottom: 0 }}
-          >
-            <defs>
-              <linearGradient id={`ovArea-${gradId}`} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={activeColor} stopOpacity={0.38} />
-                <stop offset="100%" stopColor={activeColor} stopOpacity={0.02} />
-              </linearGradient>
-            </defs>
-            <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
-            <XAxis
-              dataKey="label"
-              tick={{ fill: tickColor, fontSize: 11 }}
-              axisLine={false}
-              tickLine={false}
-            />
-            <YAxis
-              allowDecimals={false}
-              tick={{ fill: tickColor, fontSize: 11 }}
-              axisLine={false}
-              tickLine={false}
-            />
-            <Tooltip content={<ActivityTooltip />} />
-            <Area
-              type="monotone"
-              dataKey="total"
-              name="Hoạt động"
-              stroke={activeColor}
-              strokeWidth={2.2}
-              fill={`url(#ovArea-${gradId})`}
-              activeDot={{ r: 5, strokeWidth: 0, fill: activeColor }}
-            />
-          </AreaChart>
-        </ResponsiveContainer>
-      </div>
-
-      <div className="ov-heatmap-wrap">
-        <span className="ov-heatmap-label">28 ngày gần nhất</span>
-        <div className="ov-heatmap" role="list" aria-label="Bản đồ nhiệt 28 ngày">
-          {last28.map((day) => {
-            const level = heatLevel(day.total)
-            return (
-              <span
-                key={day.date}
-                role="listitem"
-                className={`ov-heat-cell ov-heat-cell--${level}`}
-                title={`${day.label} (${day.date}): ${day.doneCount} bài làm, ${day.docCount} lời giải`}
-                aria-label={`${day.label}: ${day.total} hoạt động`}
-              />
-            )
-          })}
+      {dailyActivity.length === 0 ? (
+        <div className="ov-empty-state" role="status">
+          <TrendingUp size={22} aria-hidden="true" />
+          <p>Chưa có dữ liệu hoạt động trong 14 ngày gần nhất.</p>
         </div>
-      </div>
+      ) : (
+        <>
+          <div className="ov-chart-box" style={{ height: 150 }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart
+                data={recent14}
+                margin={{ top: 10, right: 12, left: -18, bottom: 0 }}
+              >
+                <defs>
+                  <linearGradient id={`ovArea-${gradId}`} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor={activeColor} stopOpacity={0.38} />
+                    <stop offset="100%" stopColor={activeColor} stopOpacity={0.02} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fill: tickColor, fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <YAxis
+                  allowDecimals={false}
+                  tick={{ fill: tickColor, fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <Tooltip content={<ActivityTooltip />} />
+                <Area
+                  type="monotone"
+                  dataKey="total"
+                  name="Hoạt động"
+                  stroke={activeColor}
+                  strokeWidth={2.2}
+                  fill={`url(#ovArea-${gradId})`}
+                  activeDot={{ r: 5, strokeWidth: 0, fill: activeColor }}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+
+          <details style={{ marginTop: 10, fontSize: 12 }}>
+            <summary style={{ cursor: 'pointer', opacity: 0.8 }}>
+              Xem bảng số liệu 14 ngày
+            </summary>
+            <div style={{ overflowX: 'auto', marginTop: 8 }}>
+              <table
+                style={{
+                  width: '100%',
+                  borderCollapse: 'collapse',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                <thead>
+                  <tr style={{ textAlign: 'left', opacity: 0.78 }}>
+                    <th style={{ padding: '4px 8px' }}>Ngày</th>
+                    <th style={{ padding: '4px 8px' }}>Bài đã làm</th>
+                    <th style={{ padding: '4px 8px' }}>Lời giải</th>
+                    <th style={{ padding: '4px 8px' }}>Tổng</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recent14.map((day) => (
+                    <tr key={day.date} style={{ borderTop: `1px solid ${gridStroke}` }}>
+                      <td style={{ padding: '4px 8px' }}>{day.label}</td>
+                      <td style={{ padding: '4px 8px' }}>{day.doneCount}</td>
+                      <td style={{ padding: '4px 8px' }}>{day.docCount}</td>
+                      <td style={{ padding: '4px 8px', fontWeight: 600 }}>{day.total}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
+
+          <div className="ov-heatmap-wrap">
+            <span className="ov-heatmap-label">28 ngày gần nhất</span>
+            <div className="ov-heatmap" role="list" aria-label="Bản đồ nhiệt 28 ngày">
+              {last28.map((day) => {
+                const level = heatLevel(day.total)
+                return (
+                  <span
+                    key={day.date}
+                    role="listitem"
+                    className={`ov-heat-cell ov-heat-cell--${level}`}
+                    title={`${day.label} (${day.date}): ${day.doneCount} bài làm, ${day.docCount} lời giải`}
+                    aria-label={`${day.label}: ${day.total} hoạt động`}
+                  />
+                )
+              })}
+            </div>
+            <div
+              className="ov-heatmap-legend"
+              aria-label="Chú thích mức độ hoạt động"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                fontSize: 11,
+                opacity: 0.76,
+                marginTop: 6,
+              }}
+            >
+              <span>Ít</span>
+              {([0, 1, 2, 3, 4] as const).map((lvl) => (
+                <span
+                  key={lvl}
+                  className={`ov-heat-cell ov-heat-cell--${lvl}`}
+                  style={{ width: 10, height: 10, display: 'inline-block' }}
+                  aria-hidden="true"
+                />
+              ))}
+              <span>Nhiều</span>
+            </div>
+          </div>
+        </>
+      )}
     </section>
   )
 }

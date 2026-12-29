@@ -8,7 +8,6 @@ import {
 import type Editor from '@monaco-editor/react'
 
 type EditorProps = ComponentProps<typeof Editor>
-type LoadedState = { language: string; component: ComponentType<EditorProps> }
 type ErrorState = { language: string; retryCount: number; message: string }
 
 function getErrorMessage(error: unknown) {
@@ -19,7 +18,7 @@ function getErrorMessage(error: unknown) {
 export default function MonacoEditor(props: EditorProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [isNearViewport, setIsNearViewport] = useState(false)
-  const [loadedEditor, setLoadedEditor] = useState<LoadedState>()
+  const [loadedEditor, setLoadedEditor] = useState<ComponentType<EditorProps>>()
   const [loadError, setLoadError] = useState<ErrorState>()
   const [retryCount, setRetryCount] = useState(0)
 
@@ -32,8 +31,8 @@ export default function MonacoEditor(props: EditorProps) {
       return () => cancelAnimationFrame(frame)
     } else {
       const observer = new IntersectionObserver(
-        ([entry]) => {
-          if (entry.isIntersecting) {
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
             setIsNearViewport(true)
             observer.disconnect()
           }
@@ -53,14 +52,13 @@ export default function MonacoEditor(props: EditorProps) {
     let active = true
     void import('./monacoSetup')
       .then((module) => module.loadMonacoLanguage(language))
-      .then(() => import('./MonacoEditorContent'))
-      .then(({ default: LoadedEditorView }) => {
+      .then(() => (loadedEditor ? null : import('./MonacoEditorContent')))
+      .then((contentModule) => {
         if (active) {
           setLoadError(undefined)
-          setLoadedEditor({
-            language,
-            component: LoadedEditorView,
-          })
+          if (contentModule) {
+            setLoadedEditor(() => contentModule.default)
+          }
         }
       })
       .catch((error: unknown) => {
@@ -76,14 +74,13 @@ export default function MonacoEditor(props: EditorProps) {
     return () => {
       active = false
     }
-  }, [isNearViewport, language, retryCount])
+  }, [isNearViewport, language, retryCount, loadedEditor])
 
   const currentError =
     loadError?.language === language && loadError.retryCount === retryCount
       ? loadError.message
       : undefined
-  const EditorView =
-    loadedEditor?.language === language ? loadedEditor.component : null
+  const EditorView = loadedEditor ?? null
 
   const height = props.height ?? '300px'
   if (currentError) {

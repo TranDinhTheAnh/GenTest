@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useMemo, useState } from 'react'
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion, useReducedMotion } from 'framer-motion'
 import {
   AlertCircle,
@@ -13,7 +13,6 @@ import {
   UserRound,
 } from 'lucide-react'
 import { GlassOptic } from './components/GlassOptic'
-import { ExerciseDocModal } from './components/ExerciseDocModal'
 import {
   ActivityRhythmCard,
   AnimatedNumber,
@@ -23,6 +22,7 @@ import {
 import { LeaderboardPodium } from './components/LeaderboardPodium'
 import { TeacherOverviewPanel } from './components/TeacherOverviewPanel'
 import { isTeacher, type AuthUser } from './services/authService'
+import type { ExercisesStatusFilter } from './lib/router'
 import {
   exerciseService,
   getGuestDoneCodes,
@@ -38,11 +38,16 @@ export interface OverviewHubProps {
   theme: 'dark' | 'light'
   today: string
   user: AuthUser | null
+  isActive?: boolean
   switchingAccount?: boolean
   onImpersonateStudent?: (userId: string) => void
   onNavigate: (page: OverviewTargetPage) => void
   onOpenAuthModal: () => void
-  onOpenExercisesWithFilter: (opts: { topic?: string; tab?: 'list' | 'docs' }) => void
+  onOpenExercisesWithFilter: (opts: {
+    topic?: string
+    tab?: 'list' | 'docs'
+    status?: ExercisesStatusFilter
+  }) => void
   onExerciseCountChange?: (count: number) => void
 }
 
@@ -111,6 +116,7 @@ export default function OverviewHub({
   theme,
   today,
   user,
+  isActive = true,
   switchingAccount = false,
   onImpersonateStudent,
   onNavigate,
@@ -120,18 +126,61 @@ export default function OverviewHub({
 }: OverviewHubProps) {
   const teacher = isTeacher(user)
   const isReducedMotion = useReducedMotion()
+  const userId = user?.id ?? null
 
   const [exercises, setExercises] = useState<ExerciseItem[]>([])
   const [stats, setStats] = useState<ExerciseOverviewStats>(EMPTY_STATS)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [teacherView, setTeacherView] = useState<TeacherViewMode>('class')
-  const [docModalExercise, setDocModalExercise] = useState<ExerciseItem | null>(null)
   const [guestDoneCodes, setGuestDoneCodes] = useState<string[]>(() =>
     getGuestDoneCodes(),
   )
+  const [highlightActivity, setHighlightActivity] = useState(false)
+  const highlightTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current)
+      }
+    }
+  }, [])
+
+  const handleScrollToActivity = useCallback(() => {
+    const el = document.getElementById('ov-activity-rhythm')
+    if (el) {
+      el.scrollIntoView({
+        behavior: isReducedMotion ? 'auto' : 'smooth',
+        block: 'center',
+      })
+    }
+    setHighlightActivity(true)
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current)
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightActivity(false)
+      highlightTimerRef.current = null
+    }, 1400)
+  }, [isReducedMotion])
+
+  const requestIdRef = useRef(0)
+  const prevIsActiveRef = useRef(isActive)
+
+  const [prevUserId, setPrevUserId] = useState<string | null>(userId)
+  if (userId !== prevUserId) {
+    setPrevUserId(userId)
+    setExercises([])
+    setStats(EMPTY_STATS)
+    setLoading(true)
+    setError(null)
+    setTeacherView('class')
+    setGuestDoneCodes(userId ? [] : getGuestDoneCodes())
+  }
 
   const loadData = useCallback(async () => {
+    const reqId = ++requestIdRef.current
     setLoading(true)
     setError(null)
     try {
@@ -139,55 +188,73 @@ export default function OverviewHub({
         exerciseService.list(),
         exerciseService.getOverviewStats(),
       ])
+      if (reqId !== requestIdRef.current) return
       setExercises(listRes.exercises)
-      setStats(statsRes)
+      setStats(user ? statsRes : EMPTY_STATS)
       onExerciseCountChange?.(listRes.total)
       if (!user) {
         setGuestDoneCodes(getGuestDoneCodes())
       }
     } catch (err) {
+      if (reqId !== requestIdRef.current) return
       setError(
         err instanceof Error && err.message.trim()
           ? err.message
           : 'Không thể tải dữ liệu tổng quan.',
       )
     } finally {
-      setLoading(false)
+      if (reqId === requestIdRef.current) {
+        setLoading(false)
+      }
     }
   }, [user, onExerciseCountChange])
 
   useEffect(() => {
-    let active = true
+    const reqId = ++requestIdRef.current
     const run = async () => {
       try {
         const [listRes, statsRes] = await Promise.all([
           exerciseService.list(),
           exerciseService.getOverviewStats(),
         ])
-        if (!active) return
+        if (reqId !== requestIdRef.current) return
         setExercises(listRes.exercises)
-        setStats(statsRes)
+        setStats(user ? statsRes : EMPTY_STATS)
         setError(null)
         onExerciseCountChange?.(listRes.total)
         if (!user) {
           setGuestDoneCodes(getGuestDoneCodes())
         }
       } catch (err) {
-        if (!active) return
+        if (reqId !== requestIdRef.current) return
         setError(
           err instanceof Error && err.message.trim()
             ? err.message
             : 'Không thể tải dữ liệu tổng quan.',
         )
       } finally {
-        if (active) setLoading(false)
+        if (reqId === requestIdRef.current) {
+          setLoading(false)
+        }
       }
     }
     void run()
     return () => {
-      active = false
+      if (requestIdRef.current === reqId) {
+        requestIdRef.current += 1
+      }
     }
   }, [user, onExerciseCountChange])
+
+  useEffect(() => {
+    const wasActive = prevIsActiveRef.current
+    prevIsActiveRef.current = isActive
+    if (!wasActive && isActive) {
+      void loadData()
+    }
+  }, [isActive, loadData])
+
+  const visibleStats = user ? stats : EMPTY_STATS
 
   const guestDoneSet = useMemo(() => new Set(guestDoneCodes), [guestDoneCodes])
 
@@ -207,10 +274,10 @@ export default function OverviewHub({
   const levelInfo = useMemo(() => getLevelInfo(doneCount), [doneCount])
 
   const pendingOrRevisionCount =
-    stats.docBreakdown.submitted + stats.docBreakdown.needsRevision
+    visibleStats.docBreakdown.submitted + visibleStats.docBreakdown.needsRevision
 
   const effectiveMode: TeacherViewMode =
-    teacher && stats.classOverview ? teacherView : 'student'
+    teacher && teacherView === 'class' ? 'class' : 'student'
 
   const greetingName = user ? user.name : 'bạn'
 
@@ -275,14 +342,22 @@ export default function OverviewHub({
           {effectiveMode === 'student' && (
             <>
               <div
-                className={`ov-streak-badge${stats.streak.current > 0 ? ' ov-streak-badge--active' : ''}`}
-                title={`Chuỗi dài nhất: ${stats.streak.longest} ngày`}
+                className={`ov-streak-badge${visibleStats.streak.current > 0 ? ' ov-streak-badge--active' : ''}`}
+                title={`Chuỗi dài nhất: ${visibleStats.streak.longest} ngày`}
               >
                 <Flame size={16} aria-hidden="true" />
                 <span>
-                  <AnimatedNumber value={stats.streak.current} /> ngày streak
+                  <AnimatedNumber value={visibleStats.streak.current} /> ngày streak
                 </span>
               </div>
+              {!user && (
+                <p
+                  className="ov-guest-note"
+                  style={{ margin: 0, fontSize: 12, opacity: 0.78 }}
+                >
+                  Đăng nhập để kích hoạt theo dõi nhịp học hằng ngày &amp; chuỗi Streak.
+                </p>
+              )}
 
               <div className="ov-level-card">
                 <div className="ov-level-head">
@@ -356,27 +431,61 @@ export default function OverviewHub({
           <RefreshCw size={22} className="exercises-spin" aria-hidden="true" />
           <p>Đang tải dữ liệu tổng quan…</p>
         </div>
-      ) : effectiveMode === 'class' && stats.classOverview ? (
-        <TeacherOverviewPanel
-          theme={theme}
-          classOverview={stats.classOverview}
-          totalExercises={totalExercises}
-          switchingAccount={switchingAccount}
-          onImpersonateStudent={onImpersonateStudent}
-          onOpenPendingDocs={() => onOpenExercisesWithFilter({ tab: 'docs' })}
-        />
+      ) : effectiveMode === 'class' ? (
+        visibleStats.classOverview ? (
+          <TeacherOverviewPanel
+            theme={theme}
+            classOverview={visibleStats.classOverview}
+            totalExercises={totalExercises}
+            switchingAccount={switchingAccount}
+            onImpersonateStudent={onImpersonateStudent}
+            onOpenPendingDocs={() => onOpenExercisesWithFilter({ tab: 'docs' })}
+          />
+        ) : (
+          <div className="ov-card ov-empty-card" role="status">
+            <GlassOptic tone={theme} blur={18} />
+            <AlertCircle size={22} aria-hidden="true" />
+            <p>
+              {error
+                ? 'Không thể tải dữ liệu tổng quan lớp. Vui lòng thử lại.'
+                : 'Chưa có dữ liệu tổng quan lớp để hiển thị.'}
+            </p>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
+              <button
+                type="button"
+                className="button button--primary"
+                onClick={() => void loadData()}
+              >
+                <RefreshCw size={14} aria-hidden="true" />
+                <span>Thử lại</span>
+              </button>
+              <button
+                type="button"
+                className="button button--secondary"
+                onClick={() => setTeacherView('student')}
+              >
+                <span>Xem góc nhìn Học sinh</span>
+              </button>
+            </div>
+          </div>
+        )
       ) : (
         <>
           <LeaderboardPodium
             theme={theme}
-            entries={stats.leaderboard}
+            entries={visibleStats.leaderboard}
             signedIn={Boolean(user)}
             onOpenAuthModal={onOpenAuthModal}
           />
 
           {/* 4 KPI Cards */}
           <div className="ov-kpi-grid">
-            <article className="ov-kpi-card">
+            <button
+              type="button"
+              className="ov-kpi-card ov-kpi-card--interactive"
+              onClick={() => onOpenExercisesWithFilter({ tab: 'list', status: 'done' })}
+              aria-label={`Xem ${doneCount} bài đã hoàn thành`}
+            >
               <GlassOptic tone={theme} blur={18} />
               <span className="ov-kpi-icon ov-kpi-icon--blue" aria-hidden="true">
                 <CheckCircle2 size={18} />
@@ -385,20 +494,34 @@ export default function OverviewHub({
                 <AnimatedNumber value={doneCount} />
               </strong>
               <span className="ov-kpi-label">Đã hoàn thành / {totalExercises} bài</span>
-            </article>
+            </button>
 
-            <article className="ov-kpi-card">
+            <button
+              type="button"
+              className="ov-kpi-card ov-kpi-card--interactive"
+              onClick={() =>
+                onOpenExercisesWithFilter({ tab: 'list', status: 'doc_approved' })
+              }
+              aria-label={`Xem ${visibleStats.docBreakdown.approved} lời giải đã duyệt`}
+            >
               <GlassOptic tone={theme} blur={18} />
               <span className="ov-kpi-icon ov-kpi-icon--green" aria-hidden="true">
                 <Award size={18} />
               </span>
               <strong className="ov-kpi-value">
-                <AnimatedNumber value={stats.docBreakdown.approved} />
+                <AnimatedNumber value={visibleStats.docBreakdown.approved} />
               </strong>
               <span className="ov-kpi-label">Lời giải đã duyệt</span>
-            </article>
+            </button>
 
-            <article className="ov-kpi-card">
+            <button
+              type="button"
+              className="ov-kpi-card ov-kpi-card--interactive"
+              onClick={() =>
+                onOpenExercisesWithFilter({ tab: 'list', status: 'doc_pending' })
+              }
+              aria-label={`Xem ${pendingOrRevisionCount} lời giải chờ duyệt hoặc cần sửa`}
+            >
               <GlassOptic tone={theme} blur={18} />
               <span className="ov-kpi-icon ov-kpi-icon--amber" aria-hidden="true">
                 <AlertCircle size={18} />
@@ -407,20 +530,25 @@ export default function OverviewHub({
                 <AnimatedNumber value={pendingOrRevisionCount} />
               </strong>
               <span className="ov-kpi-label">Chờ duyệt / Cần sửa</span>
-            </article>
+            </button>
 
-            <article className="ov-kpi-card">
+            <button
+              type="button"
+              className="ov-kpi-card ov-kpi-card--interactive"
+              onClick={handleScrollToActivity}
+              aria-label={`Xem nhịp học tập 14 ngày (chuỗi ${visibleStats.streak.current} ngày, kỷ lục ${visibleStats.streak.longest})`}
+            >
               <GlassOptic tone={theme} blur={18} />
               <span className="ov-kpi-icon ov-kpi-icon--rose" aria-hidden="true">
                 <Flame size={18} />
               </span>
               <strong className="ov-kpi-value">
-                <AnimatedNumber value={stats.streak.current} />
+                <AnimatedNumber value={visibleStats.streak.current} />
               </strong>
               <span className="ov-kpi-label">
-                Chuỗi ngày học (kỷ lục {stats.streak.longest})
+                Chuỗi ngày học (kỷ lục {visibleStats.streak.longest})
               </span>
-            </article>
+            </button>
           </div>
 
           {/* Charts Grid */}
@@ -454,25 +582,17 @@ export default function OverviewHub({
             />
 
             <ActivityRhythmCard
+              id="ov-activity-rhythm"
+              highlighted={highlightActivity}
               theme={theme}
-              dailyActivity={stats.dailyActivity}
-              streak={stats.streak}
+              dailyActivity={visibleStats.dailyActivity}
+              streak={visibleStats.streak}
             />
 
           </div>
 
         </>
       )}
-
-      <ExerciseDocModal
-        open={Boolean(docModalExercise)}
-        theme={theme}
-        exercise={docModalExercise}
-        onClose={() => setDocModalExercise(null)}
-        onSaved={() => {
-          void loadData()
-        }}
-      />
     </section>
   )
 }

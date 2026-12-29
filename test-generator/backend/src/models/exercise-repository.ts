@@ -68,6 +68,21 @@ export interface ExerciseDocRecord {
   updatedAt: string
 }
 
+export interface ExerciseDocMeta {
+  id: string
+  userId: string
+  userName: string
+  userEmail: string
+  exerciseCode: string
+  exerciseTitle: string
+  status: ExerciseDocStatus
+  teacherFeedback: string
+  reviewedBy: string | null
+  reviewedAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
 export interface UpsertExerciseDocInput {
   id: string
   userId: string
@@ -88,6 +103,8 @@ export interface ReviewExerciseDocInput {
 export interface ListExerciseDocsFilter {
   status?: ExerciseDocStatus
   userId?: string
+  limit?: number
+  offset?: number
 }
 
 export interface ExerciseRepository {
@@ -107,6 +124,8 @@ export interface ExerciseRepository {
   listUserDocStatuses(userId: string): Promise<Record<string, ExerciseDocStatus>>
   upsertDoc(input: UpsertExerciseDocInput): Promise<ExerciseDocRecord>
   listAllDocs(filter?: ListExerciseDocsFilter): Promise<ExerciseDocRecord[]>
+  listAllDocMetas?(filter?: ListExerciseDocsFilter): Promise<ExerciseDocMeta[]>
+  countApprovedDocsByUser?(): Promise<Array<{ userId: string; count: number }>>
   findDocById(id: string): Promise<ExerciseDocRecord | null>
   reviewDoc(id: string, input: ReviewExerciseDocInput): Promise<ExerciseDocRecord | null>
   listUserDoneProgress(userId: string): Promise<Array<{ exerciseCode: string; updatedAt: string }>>

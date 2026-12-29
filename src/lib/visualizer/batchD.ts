@@ -526,12 +526,17 @@ const differenceArrayAlgo: Algorithm = {
     const diff = Array(n + 2).fill(0)
     const res = [...raw]
 
-    // 3 classic overlapping range updates adapted to array length n
-    const queries: [number, number, number][] = [
-      [2, Math.min(n, 5), 3],
-      [1, Math.min(n, 3), 2],
-      [Math.min(4, n), Math.min(n, 6), -1],
+    // 3 classic overlapping range updates adapted to array length n (clamped to 1 <= l <= r <= n)
+    const rawQueries: [number, number, number][] = [
+      [2, 5, 3],
+      [1, 3, 2],
+      [4, 6, -1],
     ]
+    const queries: [number, number, number][] = rawQueries.map(([l, r, v]) => {
+      const cl = Math.max(1, Math.min(n, l))
+      const cr = Math.max(cl, Math.min(n, r))
+      return [cl, cr, v]
+    })
 
     let writes = 0
     const steps: Step[] = []
@@ -589,7 +594,7 @@ const differenceArrayAlgo: Algorithm = {
         expr: { raw: 'diff[l] += v', evaluated: `diff[${l}] = ${oldL} + (${v}) = ${diff[l]}`, result: String(diff[l]) },
         delta: [{ name: `diff[${l}]`, before: String(oldL), after: String(diff[l]) }],
         question:
-          qi === 0
+          qi === 0 && r + 1 <= n
             ? {
                 prompt: `Để hiệu ứng +${v} chỉ tác dụng đến hết vị trí r = ${r} (không lan sang vị trí ${r + 1}), ta cần sửa ô nào của diff[]?`,
                 options: [
@@ -969,8 +974,15 @@ const lisNlogNAlgo: Algorithm = {
           action: 'found',
           headline: `x = a[${i}] = ${x} > mọi phần tử trong tails → nối cuối (độ dài mới = ${tails.length})`,
           note: `lower_bound(${x}) trả về cuối mảng: mở rộng dãy con tăng dài nhất lên độ dài ${tails.length}.`,
-          reason: `Vì ${x} lớn hơn đuôi nhỏ nhất của dãy dài ${tails.length - 1}, ta chắc chắn tạo được dãy con tăng dài ${tails.length}.`,
-          expr: { raw: 'it == tails.end()', evaluated: `${x} > tails[${tails.length - 1}]`, result: true },
+          reason:
+            tails.length === 1
+              ? `Khởi tạo phần tử đầu tiên của tails[] bằng ${x} (dãy con tăng dài 1).`
+              : `Vì ${x} lớn hơn đuôi nhỏ nhất của dãy dài ${tails.length - 1}, ta chắc chắn tạo được dãy con tăng dài ${tails.length}.`,
+          expr: {
+            raw: 'it == tails.end()',
+            evaluated: tails.length === 1 ? `tails rỗng → thêm ${x}` : `${x} > tails[${tails.length - 1}]`,
+            result: true,
+          },
           delta: [{ name: `tails[${pos1}]`, before: '∅', after: String(x) }],
           metrics: { comparisons, swaps: 0, writes, calls: 0 },
           vars: { i, x, vị_trí: pos1, 'tails.size()': tails.length },

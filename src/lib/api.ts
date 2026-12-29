@@ -108,7 +108,55 @@ function apiUrl(path: string): string {
   return API_BASE_URL ? `${API_BASE_URL}${path}` : path
 }
 
-const AI_REQUEST_TIMEOUT_MS = 90_000
+const AI_REQUEST_TIMEOUT_MS = 135_000
+const AI_DEBUGGER_TIMEOUT_MS = 135_000
+const AI_CHAT_TIMEOUT_MS = 195_000
+const AI_SOLVER_TIMEOUT_MS = 195_000
+const AI_EXPLAINER_TIMEOUT_MS = 195_000
+
+function getAIHttpErrorMessage(status: number, serverMessage?: string): string {
+  if (status === 401) {
+    return 'Bạn cần đăng nhập để sử dụng tính năng AI. Vui lòng đăng nhập lại rồi thử lại.'
+  }
+  if (status === 413) {
+    return (
+      serverMessage ||
+      'Dữ liệu hoặc tệp đính kèm quá lớn (vượt giới hạn máy chủ). Vui lòng rút gọn rồi thử lại.'
+    )
+  }
+  if (status === 429) {
+    return (
+      serverMessage ||
+      'Bạn đang gửi quá nhiều yêu cầu. Vui lòng chờ một lát rồi thử lại.'
+    )
+  }
+  if (status === 502) {
+    return 'Máy chủ AI tạm thời gặp lỗi kết nối (502). Vui lòng thử lại sau.'
+  }
+  if (status === 503) {
+    return (
+      serverMessage ||
+      'Dịch vụ AI tạm thời không khả dụng (503). Vui lòng thử lại sau.'
+    )
+  }
+  if (status === 504) {
+    return 'Máy chủ AI phản hồi quá thời gian (504). Vui lòng thử lại.'
+  }
+  return serverMessage || 'Yêu cầu AI thất bại.'
+}
+
+function parseJsonObject(text: string): Record<string, unknown> | null {
+  if (!text.trim()) return null
+  try {
+    const parsed: unknown = JSON.parse(text)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>
+    }
+    return null
+  } catch {
+    return null
+  }
+}
 
 async function postAI<T>(
   path: string,
@@ -137,17 +185,14 @@ async function postAI<T>(
   }
 
   let response: Response
-  let payload: {
-    data?: T
-    error?: { message?: string }
-  }
+  let rawText: string
   try {
     try {
       const isFormData = body instanceof FormData
       response = await fetch(apiUrl(path), {
         method: 'POST',
         headers: isFormData ? undefined : { 'Content-Type': 'application/json' },
-        credentials: API_BASE_URL ? 'include' : 'same-origin',
+        credentials: 'include',
         body: isFormData ? body : JSON.stringify(body),
         signal: controller.signal,
       })
@@ -165,7 +210,7 @@ async function postAI<T>(
     }
 
     try {
-      payload = (await response.json()) as typeof payload
+      rawText = await response.text()
     } catch (error) {
       if (timedOut) {
         throw new Error('Yêu cầu AI quá thời gian chờ. Vui lòng thử lại.')
@@ -186,13 +231,27 @@ async function postAI<T>(
       signal.removeEventListener('abort', handleCallerAbort)
     }
   }
+
+  const parsed = parseJsonObject(rawText)
+  const errorObject =
+    parsed && parsed.error && typeof parsed.error === 'object'
+      ? (parsed.error as Record<string, unknown>)
+      : null
+  const serverMessage =
+    errorObject && typeof errorObject.message === 'string'
+      ? errorObject.message.trim()
+      : undefined
+
   if (!response.ok) {
-    throw new Error(payload.error?.message || 'Yêu cầu AI thất bại.')
+    throw new Error(getAIHttpErrorMessage(response.status, serverMessage))
   }
-  if (!payload.data) {
+  if (!parsed) {
+    throw new Error('Backend AI trả về phản hồi không hợp lệ.')
+  }
+  if (!('data' in parsed) || parsed.data === undefined || parsed.data === null) {
     throw new Error('Backend AI không trả về dữ liệu.')
   }
-  return payload.data
+  return parsed.data as T
 }
 
 const shortestPathSample = `# Đường đi ngắn nhất
@@ -416,10 +475,17 @@ export const api = {
     if (!input.code.trim()) throw new Error('Hãy nhập code trước khi tìm lỗi.')
     let result: DebuggerAnalysis
     if (!attachment) {
+      const payload = {
+        code: input.code,
+        language: input.language,
+        statement: input.statement,
+        failedTests: input.failedTests,
+      }
       result = await postAI<DebuggerAnalysis>(
         '/api/v1/ai/debugger/analyze',
-        input,
+        payload,
         signal,
+        AI_DEBUGGER_TIMEOUT_MS,
       )
     } else {
       if (attachment.size > 8 * 1024 * 1024) {
@@ -435,6 +501,7 @@ export const api = {
         '/api/v1/ai/debugger/analyze-with-attachment',
         body,
         signal,
+        AI_DEBUGGER_TIMEOUT_MS,
       )
     }
     if (result.kind === 'findings') {
@@ -455,16 +522,19 @@ export const api = {
     return result
   },
 
-  async chatWithAI(input: {
-    variant: 'solver' | 'debugger'
-    context: string
-    messages: {
-      role: 'user' | 'assistant'
-      content: string
-      html?: string
-    }[]
-  }): Promise<AIChatReply> {
-    return postAI('/api/v1/ai/chat', input)
+  async chatWithAI(
+    input: {
+      variant: 'solver' | 'debugger'
+      context: string
+      messages: {
+        role: 'user' | 'assistant'
+        content: string
+        html?: string
+      }[]
+    },
+    signal?: AbortSignal,
+  ): Promise<AIChatReply> {
+    return postAI('/api/v1/ai/chat', input, signal, AI_CHAT_TIMEOUT_MS)
   },
 
   chatHtmlUrl(previewId: string): string {
@@ -475,7 +545,7 @@ export const api = {
     try {
       const response = await fetch(this.chatHtmlUrl(previewId), {
         method: 'HEAD',
-        credentials: API_BASE_URL ? 'include' : 'same-origin',
+        credentials: 'include',
         cache: 'no-store',
         signal,
       })
@@ -500,7 +570,12 @@ export const api = {
     }
     let response: SolverResponse
     if (!attachment) {
-      response = await postAI('/api/v1/ai/solver/solve', { ...input, statement }, signal)
+      response = await postAI(
+        '/api/v1/ai/solver/solve',
+        { ...input, statement },
+        signal,
+        AI_SOLVER_TIMEOUT_MS,
+      )
     } else {
       if (attachment.size > 8 * 1024 * 1024) {
         throw new Error('Tệp đính kèm vượt quá giới hạn 8 MB.')
@@ -518,6 +593,7 @@ export const api = {
         '/api/v1/ai/solver/solve-with-attachment',
         body,
         signal,
+        AI_SOLVER_TIMEOUT_MS,
       )
     }
     activityStore.record({
@@ -540,6 +616,7 @@ export const api = {
       '/api/v1/ai/solver/explainer',
       input,
       signal,
+      AI_EXPLAINER_TIMEOUT_MS,
     )
     activityStore.record({
       tool: 'solver',

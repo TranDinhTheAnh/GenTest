@@ -11,44 +11,47 @@
 @import "@fontsource/ibm-plex-mono/latin-500.css";
 @import "@fontsource/ibm-plex-mono/vietnamese-500.css";
 
-:root {
-  color-scheme: dark;
-  --app-canvas: #0d1117;
-  --app-sidebar: #131922;
-  --app-surface: #18202b;
-  --app-surface-raised: #202b3a;
-  --app-border: rgb(148 163 184 / 16%);
-  --app-text-primary: #f1f5f9;
-  --app-text-secondary: #94a3b8;
-  --app-text-muted: #8a9cb3;
-  --app-action: #2563eb;
+:root,
+:root[data-theme='light'] {
+  color-scheme: light;
+  --app-canvas: #f4f6f9;
+  --app-sidebar: #ebf0f5;
+  --app-surface: #ffffff;
+  --app-surface-raised: #f1f5f9;
+  --app-border: #d8e0ea;
+  --app-text-primary: #0f172a;
+  --app-text-secondary: #475569;
+  --app-text-muted: #5a6a80;
+  --app-action: #1d4ed8;
   --app-action-text: #ffffff;
-  --app-action-hover: #3b82f6;
-  --app-accent-soft: rgb(37 99 235 / 14%);
-  --app-accent-border: rgb(59 130 246 / 32%);
-  --app-nav-active-bg: rgb(37 99 235 / 16%);
-  --app-nav-active-text: #93c5fd;
-  --app-nav-active-border: rgb(59 130 246 / 36%);
-  --app-link: #60a5fa;
-  --app-success: #34d399;
-  --app-warning: #fbbf24;
-  --app-error: #f87171;
-  --app-chart-green: #34d399;
-  --app-chart-grid: rgb(148 163 184 / 12%);
-  --app-chart-cursor: rgb(96 165 250 / 12%);
-  --app-tooltip: #202b3a;
-  --app-scrim: rgb(2 6 23 / 76%);
+  --app-action-hover: #1e40af;
+  --app-accent-soft: rgb(29 78 216 / 8%);
+  --app-accent-border: rgb(29 78 216 / 22%);
+  --app-nav-active-bg: rgb(29 78 216 / 10%);
+  --app-nav-active-text: #1d4ed8;
+  --app-nav-active-border: rgb(29 78 216 / 24%);
+  --app-link: #1d4ed8;
+  --app-success: #047857;
+  --app-warning: #b45309;
+  --app-error: #dc2626;
+  --app-chart-green: #047857;
+  --app-chart-grid: rgb(15 23 42 / 8%);
+  --app-chart-cursor: rgb(29 78 216 / 8%);
+  --app-tooltip: #ffffff;
+  --app-scrim: rgb(15 23 42 / 34%);
   --app-selection-text: #ffffff;
-  --app-shadow: rgb(2 6 23 / 44%);
-  --app-feature-surface: #1a2332;
-  --app-feature-raised: #222e40;
-  --app-feature-text: #f1f5f9;
-  --app-feature-muted: #94a3b8;
-  --app-feature-border: rgb(148 163 184 / 22%);
-  --app-feature-link: #60a5fa;
-  --app-feature-success: #34d399;
-  --app-feature-warning: #fbbf24;
-  --app-feature-error: #f87171;
+  --app-shadow: rgb(15 23 42 / 8%);
+  --app-feature-surface: #ffffff;
+  --app-feature-raised: #f1f5f9;
+  --app-feature-text: #0f172a;
+  --app-feature-muted: #475569;
+  --app-feature-border: #cbd5e1;
+  --app-feature-link: #1d4ed8;
+  --app-feature-success: #047857;
+  --app-feature-warning: #b45309;
+  --app-feature-error: #dc2626;
+  --text-secondary: var(--app-text-secondary);
+  --shadow: var(--app-shadow);
   --font-sans: "Be Vietnam Pro", "Segoe UI", sans-serif;
   --font-mono: "IBM Plex Mono", monospace;
   --type-caption-size: 0.8125rem;
@@ -93,59 +96,105 @@
   font-size: 1rem;
 }
 
-* {
-  box-sizing: border-box;
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --app-canvas: #0d1117;
+  --app-sidebar: #131922;
+  --app-surface: #18202b;
+  --app-surface-raised: #202b3a;
+  --app-border: rgb(148 163 184 / 16%);
+  --app-text-primary: #f1f5f9;
+  --app-text-secondary: #94a3b8;
+  --app-text-muted: #8a9cb3;
+  --app-action: #2563eb;
+  --app-action-text: #ffffff;
+  --app-action-hover: #3b82f6;
+  --app-accent-soft: rgb(37 99 235 / 14%);
+  --app-accent-border: rgb(59 130 246 / 32%);
+  --app-nav-active-bg: rgb(37 99 235 / 16%);
+  --app-nav-active-text: #93c5fd;
+  --app-nav-active-border: rgb(59 130 246 / 36%);
+  --app-link: #60a5fa;
+  --app-success: #34d399;
+  --app-warning: #fbbf24;
+  --app-error: #f87171;
+  --app-chart-green: #34d399;
+  --app-chart-grid: rgb(148 163 184 / 12%);
+  --app-chart-cursor: rgb(96 165 250 / 12%);
+  --app-tooltip: #202b3a;
+  --app-scrim: rgb(2 6 23 / 76%);
+  --app-selection-text: #ffffff;
+  --app-shadow: rgb(2 6 23 / 44%);
+  --app-feature-surface: #1a2332;
+  --app-feature-raised: #222e40;
+  --app-feature-text: #f1f5f9;
+  --app-feature-muted: #94a3b8;
+  --app-feature-border: rgb(148 163 184 / 22%);
+  --app-feature-link: #60a5fa;
+  --app-feature-success: #34d399;
+  --app-feature-warning: #fbbf24;
+  --app-feature-error: #f87171;
+  --text-secondary: var(--app-text-secondary);
+  --shadow: var(--app-shadow);
 }
 
-html {
-  min-width: 320px;
-  min-height: 100%;
-}
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
 
-body {
-  min-width: 320px;
-  min-height: 100vh;
-  margin: 0;
-  line-height: var(--type-leading-body);
-}
+  html {
+    min-width: 320px;
+    min-height: 100%;
+  }
 
-:is(h1, h2, h3, p) {
-  text-wrap: pretty;
-}
+  body {
+    min-width: 320px;
+    min-height: 100vh;
+    margin: 0;
+    line-height: var(--type-leading-body);
+  }
 
-pre,
-code,
-kbd,
-samp {
-  font-family: var(--font-mono);
-  font-size: var(--type-code-size);
-  line-height: var(--type-leading-code);
-}
+  :is(h1, h2, h3, p) {
+    text-wrap: pretty;
+  }
 
-button,
-input {
-  font: inherit;
-}
+  pre,
+  code,
+  kbd,
+  samp {
+    font-family: var(--font-mono);
+    font-size: var(--type-code-size);
+    line-height: var(--type-leading-code);
+  }
 
-button {
-  color: inherit;
-}
+  button,
+  input {
+    font: inherit;
+  }
 
-button:focus-visible,
-input:focus-visible {
-  outline: 2px solid var(--app-link);
-  outline-offset: 3px;
-}
+  button {
+    color: inherit;
+  }
 
-::selection {
-  color: var(--app-selection-text);
-  background: var(--app-link);
+  :is(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--app-link);
+    outline-offset: 3px;
+  }
+
+  ::selection {
+    color: var(--app-selection-text);
+    background: var(--app-link);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
 }

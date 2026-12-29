@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { Plus, X } from 'lucide-react'
 import { GlassOptic } from './GlassOptic'
@@ -40,14 +40,20 @@ export function ExerciseAddModal({
   const [submitting, setSubmitting] = useState(false)
   const isReducedMotion = useReducedMotion()
 
+  const handleClose = useCallback(() => {
+    if (submitting) return
+    setError(null)
+    onClose()
+  }, [submitting, onClose])
+
   useEffect(() => {
     if (!open) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape') handleClose()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, onClose])
+  }, [open, handleClose])
 
   const resetForm = () => {
     setCode('')
@@ -60,12 +66,6 @@ export function ExerciseAddModal({
     setPdfFileName('')
     setMainIdea('')
     setError(null)
-  }
-
-  const handleClose = () => {
-    if (submitting) return
-    setError(null)
-    onClose()
   }
 
   const handleSubmit = async (event: FormEvent) => {
@@ -144,6 +144,7 @@ export function ExerciseAddModal({
                 type="button"
                 className="icon-button"
                 aria-label="Đóng hộp thoại thêm bài tập"
+                disabled={submitting}
                 onClick={handleClose}
               >
                 <X size={18} aria-hidden="true" />
@@ -166,9 +167,13 @@ export function ExerciseAddModal({
                   </div>
                 </label>
 
-                <label className="auth-field">
-                  <span>Độ khó *</span>
-                  <div className="exercise-modal-pills" role="radiogroup" aria-label="Chọn độ khó">
+                <div className="auth-field">
+                  <span id="exercise-difficulty-label">Độ khó *</span>
+                  <div
+                    className="exercise-modal-pills"
+                    role="radiogroup"
+                    aria-labelledby="exercise-difficulty-label"
+                  >
                     {DIFFICULTIES.map((level) => {
                       const active = difficulty === level
                       const tone =
@@ -191,7 +196,7 @@ export function ExerciseAddModal({
                       )
                     })}
                   </div>
-                </label>
+                </div>
 
                 <label className="auth-field exercise-modal-field--wide">
                   <span>Tên bài *</span>

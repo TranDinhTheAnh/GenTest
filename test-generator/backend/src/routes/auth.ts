@@ -100,12 +100,29 @@ export async function registerAuthRoutes(
   })
 
   app.patch('/api/auth/profile', async (request) => {
-    const currentUser = await requireAuth(request, authService)
+    const cookies = parseCookieHeader(request.headers.cookie)
+    const session = await authService.getSessionFromToken(
+      cookies[SESSION_COOKIE_NAME],
+    )
+    if (!session) {
+      throw new AuthError(
+        'AUTH_REQUIRED',
+        401,
+        'Vui lòng đăng nhập để tiếp tục.',
+      )
+    }
+    if (session.impersonator) {
+      throw new AuthError(
+        'IMPERSONATION_FORBIDDEN',
+        403,
+        'Không thể cập nhật hồ sơ khi đang đóng vai học sinh.',
+      )
+    }
     const body = (request.body ?? {}) as {
       name?: unknown
       organization?: unknown
     }
-    const user = await authService.updateProfile(currentUser.id, body)
+    const user = await authService.updateProfile(session.user.id, body)
     return { data: { user } }
   })
 

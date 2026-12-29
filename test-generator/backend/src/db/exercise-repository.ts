@@ -2,6 +2,7 @@ import type { Pool } from 'pg'
 import type {
   CreateExerciseRecordInput,
   ExerciseDifficulty,
+  ExerciseDocMeta,
   ExerciseDocRecord,
   ExerciseDocStatus,
   ExerciseRecord,
@@ -59,6 +60,13 @@ type PgExerciseDocRow = {
   reviewed_at: Date | string | null
   created_at: Date | string
   updated_at: Date | string
+}
+
+type PgExerciseDocMetaRow = Omit<PgExerciseDocRow, 'content'>
+
+type PgApprovedDocCountRow = {
+  user_id: string
+  count: number
 }
 
 type PgExerciseDocStatusRow = {
@@ -133,6 +141,23 @@ function normalizeDocStatus(value: string): ExerciseDocStatus {
     return value
   }
   return 'draft'
+}
+
+function mapDocMetaRow(row: PgExerciseDocMetaRow): ExerciseDocMeta {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    userName: row.user_name ?? '',
+    userEmail: row.user_email ?? '',
+    exerciseCode: row.exercise_code,
+    exerciseTitle: row.exercise_title ?? '',
+    status: normalizeDocStatus(row.status),
+    teacherFeedback: row.teacher_feedback ?? '',
+    reviewedBy: row.reviewed_by ?? null,
+    reviewedAt: row.reviewed_at ? toIso(row.reviewed_at) : null,
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  }
 }
 
 function mapDocRow(row: PgExerciseDocRow): ExerciseDocRecord {
@@ -402,6 +427,8 @@ export function createPostgresExerciseRepository(pool: Pool): ExerciseRepository
     async upsertDoc(input: UpsertExerciseDocInput): Promise<ExerciseDocRecord> {
       await ensureSchema()
       const exerciseCode = input.exerciseCode.trim()
+      // When a student resubmits a doc, clear stale review metadata (reviewed_by / reviewed_at)
+      // while preserving teacher_feedback so past revision comments remain visible in the UI.
       const result = await pool.query<PgExerciseDocRow>(
         `INSERT INTO exercise_docs
           (id, user_id, user_name, user_email, exercise_code, exercise_title, content, status)
@@ -412,6 +439,8 @@ export function createPostgresExerciseRepository(pool: Pool): ExerciseRepository
            exercise_title = EXCLUDED.exercise_title,
            content = EXCLUDED.content,
            status = EXCLUDED.status,
+           reviewed_by = NULL,
+           reviewed_at = NULL,
            updated_at = now()
          RETURNING id, user_id, user_name, user_email, exercise_code, exercise_title, content, status, teacher_feedback, reviewed_by, reviewed_at, created_at, updated_at`,
         [
@@ -441,14 +470,73 @@ export function createPostgresExerciseRepository(pool: Pool): ExerciseRepository
         conditions.push(`user_id = $${params.length}`)
       }
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
+      let paginationClause = ''
+      if (typeof filter?.limit === 'number' && Number.isFinite(filter.limit)) {
+        const safeLimit = Math.max(1, Math.min(1000, Math.floor(filter.limit)))
+        params.push(safeLimit)
+        paginationClause += ` LIMIT $${params.length}`
+      }
+      if (typeof filter?.offset === 'number' && Number.isFinite(filter.offset)) {
+        const safeOffset = Math.max(0, Math.floor(filter.offset))
+        params.push(safeOffset)
+        paginationClause += ` OFFSET $${params.length}`
+      }
       const result = await pool.query<PgExerciseDocRow>(
         `SELECT id, user_id, user_name, user_email, exercise_code, exercise_title, content, status, teacher_feedback, reviewed_by, reviewed_at, created_at, updated_at
          FROM exercise_docs
          ${whereClause}
-         ORDER BY updated_at DESC`,
+         ORDER BY updated_at DESC${paginationClause}`,
         params,
       )
       return result.rows.map(mapDocRow)
+    },
+
+    async listAllDocMetas(filter?: ListExerciseDocsFilter): Promise<ExerciseDocMeta[]> {
+      await ensureSchema()
+      const conditions: string[] = []
+      const params: unknown[] = []
+      if (filter?.status) {
+        params.push(filter.status)
+        conditions.push(`status = $${params.length}`)
+      }
+      if (filter?.userId) {
+        params.push(filter.userId)
+        conditions.push(`user_id = $${params.length}`)
+      }
+      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
+      let paginationClause = ''
+      if (typeof filter?.limit === 'number' && Number.isFinite(filter.limit)) {
+        const safeLimit = Math.max(1, Math.min(1000, Math.floor(filter.limit)))
+        params.push(safeLimit)
+        paginationClause += ` LIMIT $${params.length}`
+      }
+      if (typeof filter?.offset === 'number' && Number.isFinite(filter.offset)) {
+        const safeOffset = Math.max(0, Math.floor(filter.offset))
+        params.push(safeOffset)
+        paginationClause += ` OFFSET $${params.length}`
+      }
+      const result = await pool.query<PgExerciseDocMetaRow>(
+        `SELECT id, user_id, user_name, user_email, exercise_code, exercise_title, status, teacher_feedback, reviewed_by, reviewed_at, created_at, updated_at
+         FROM exercise_docs
+         ${whereClause}
+         ORDER BY updated_at DESC${paginationClause}`,
+        params,
+      )
+      return result.rows.map(mapDocMetaRow)
+    },
+
+    async countApprovedDocsByUser(): Promise<Array<{ userId: string; count: number }>> {
+      await ensureSchema()
+      const result = await pool.query<PgApprovedDocCountRow>(
+        `SELECT user_id, COUNT(*)::int AS count
+         FROM exercise_docs
+         WHERE status = 'approved'
+         GROUP BY user_id`,
+      )
+      return result.rows.map((row) => ({
+        userId: row.user_id,
+        count: Number(row.count) || 0,
+      }))
     },
 
     async findDocById(id: string): Promise<ExerciseDocRecord | null> {

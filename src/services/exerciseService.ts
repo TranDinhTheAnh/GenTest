@@ -235,6 +235,20 @@ async function parseErrorMessage(response: Response): Promise<string> {
   return `Yêu cầu thất bại (HTTP ${response.status}).`
 }
 
+export function toSafeExternalUrl(raw?: string | null): string | null {
+  const trimmed = raw?.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href
+    }
+  } catch {
+    // Invalid URL
+  }
+  return null
+}
+
 async function requestJson<T>(
   path: string,
   init?: RequestInit,
@@ -249,7 +263,13 @@ async function requestJson<T>(
         ...(init?.headers ?? {}),
       },
     })
-  } catch {
+  } catch (err) {
+    if (
+      (err instanceof DOMException && err.name === 'AbortError') ||
+      (err instanceof Error && err.name === 'AbortError')
+    ) {
+      throw err
+    }
     throw new Error('Không thể kết nối tới máy chủ. Vui lòng thử lại sau.')
   }
 
@@ -257,8 +277,18 @@ async function requestJson<T>(
     throw new Error(await parseErrorMessage(response))
   }
 
-  const envelope = (await response.json()) as { data: T }
-  return envelope.data
+  let envelope: unknown
+  try {
+    envelope = await response.json()
+  } catch {
+    throw new Error('Phản hồi từ máy chủ không hợp lệ. Vui lòng thử lại sau.')
+  }
+
+  if (!envelope || typeof envelope !== 'object' || !('data' in envelope)) {
+    throw new Error('Dữ liệu trả về từ máy chủ không hợp lệ.')
+  }
+
+  return (envelope as { data: T }).data
 }
 
 export const exerciseService = {

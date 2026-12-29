@@ -1277,13 +1277,6 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .solver-spin,
-  .solver-skeleton::after {
-    animation: none;
-  }
-}
-
 .solver-chat-layout {
   position: relative;
   display: grid;
@@ -1839,7 +1832,7 @@
   .solver-chat-mobile-tabs {
     position: sticky;
     z-index: 5;
-    top: -25px;
+    top: 0;
     display: flex;
     gap: 5px;
     padding: 5px;
@@ -1904,24 +1897,6 @@
     min-height: 340px;
     max-height: 920px;
     border-radius: var(--radius-lg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .solver-chat-panel.is-open,
-  .solver-hint-step,
-  .solver-unlocked-solution,
-  .solver-explainer-drawer {
-    animation: none;
-  }
-
-  .solver-chat-launcher,
-  .solver-chat-icon-button,
-  .solver-chat-resizer span,
-  .solver-chat-layout,
-  .solver-button--unlock,
-  .solver-vault-action {
-    transition: none;
   }
 }
 
@@ -2523,5 +2498,25 @@
 
   .solver-explainer-drawer {
     padding: 14px 15px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .solver-spin,
+  .solver-skeleton::after,
+  .solver-chat-panel.is-open,
+  .solver-hint-step,
+  .solver-unlocked-solution,
+  .solver-explainer-drawer {
+    animation: none;
+  }
+
+  .solver-chat-launcher,
+  .solver-chat-icon-button,
+  .solver-chat-resizer span,
+  .solver-chat-layout,
+  .solver-button--unlock,
+  .solver-vault-action {
+    transition: none;
   }
 }

@@ -1,5 +1,5 @@
 import '../config/load-env.js'
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { Pool } from 'pg'
 
@@ -21,12 +21,17 @@ if (databaseHost.includes('-pooler')) {
 const pool = new Pool({ connectionString })
 
 try {
-  const migrationPath = fileURLToPath(
-    new URL('./migrations/001-create-projects.sql', import.meta.url),
-  )
-  const migration = await readFile(migrationPath, 'utf8')
-  await pool.query(migration)
-  console.info('Database migration applied.')
+  const migrationsDir = new URL('./migrations/', import.meta.url)
+  const files = (await readdir(fileURLToPath(migrationsDir)))
+    .filter((file) => file.endsWith('.sql'))
+    .sort((a, b) => a.localeCompare(b))
+
+  for (const file of files) {
+    const migrationPath = fileURLToPath(new URL(file, migrationsDir))
+    const migration = await readFile(migrationPath, 'utf8')
+    await pool.query(migration)
+    console.info(`Database migration applied: ${file}`)
+  }
 } finally {
   await pool.end()
 }

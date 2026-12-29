@@ -103,28 +103,67 @@ function useReducedMotion() {
 }
 
 /* ---------- Text labels drawn as crisp camera-facing sprites ---------- */
+const safeMin = (nums: number[], fallback = 0) => (nums.length > 0 ? Math.min(...nums) : fallback)
+const safeMax = (nums: number[], fallback = 0) => (nums.length > 0 ? Math.max(...nums) : fallback)
+
+let fontsLoadedFlag = false
+let fontsLoadPromise: Promise<void> | null = null
+const fontsListeners = new Set<() => void>()
+
+function ensureFontsLoaded() {
+  if (fontsLoadedFlag || fontsLoadPromise || typeof document === 'undefined' || !('fonts' in document)) return
+  const fontSet = document.fonts
+  if (!fontSet || typeof fontSet.load !== 'function') return
+  fontsLoadPromise = Promise.all([
+    fontSet.load('600 48px "IBM Plex Mono"'),
+    fontSet.load('500 48px "IBM Plex Mono"'),
+    fontSet.load('600 48px "Be Vietnam Pro"'),
+  ])
+    .then(() => undefined)
+    .catch(() => {
+      /* fallback font */
+    })
+    .finally(() => {
+      fontsLoadedFlag = true
+      fontsListeners.forEach((cb) => cb())
+      fontsListeners.clear()
+    })
+}
+
 function useFontsReady() {
-  const [ready, setReady] = useState(0)
+  const [ready, setReady] = useState(() => (fontsLoadedFlag ? 1 : 0))
   useEffect(() => {
-    let alive = true
-    const load = async () => {
-      try {
-        await Promise.all([
-          document.fonts.load('600 48px "IBM Plex Mono"'),
-          document.fonts.load('500 48px "IBM Plex Mono"'),
-          document.fonts.load('600 48px "Be Vietnam Pro"'),
-        ])
-      } catch {
-        /* fallback font */
-      }
-      if (alive) setReady(1)
-    }
-    void load()
+    if (fontsLoadedFlag) return
+    const listener = () => setReady(1)
+    fontsListeners.add(listener)
+    ensureFontsLoaded()
     return () => {
-      alive = false
+      fontsListeners.delete(listener)
     }
   }, [])
-  return ready
+  return fontsLoadedFlag ? 1 : ready
+}
+
+let sharedMeasureCtx: CanvasRenderingContext2D | null = null
+function getMeasureCtx(): CanvasRenderingContext2D {
+  if (!sharedMeasureCtx) {
+    sharedMeasureCtx = document.createElement('canvas').getContext('2d')!
+  }
+  return sharedMeasureCtx
+}
+
+let cachedWebGLSupport: boolean | null = null
+function hasWebGLSupport(): boolean {
+  if (cachedWebGLSupport !== null) return cachedWebGLSupport
+  if (typeof document === 'undefined') return false
+  try {
+    const canvas = document.createElement('canvas')
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl')
+    cachedWebGLSupport = Boolean(gl)
+  } catch {
+    cachedWebGLSupport = false
+  }
+  return cachedWebGLSupport
 }
 
 function Tag({
@@ -160,7 +199,7 @@ function Tag({
     const px = 96
     const family = sans ? '"Be Vietnam Pro", system-ui, sans-serif' : '"IBM Plex Mono", ui-monospace, monospace'
     const font = `${weight} ${px}px ${family}`
-    const measure = document.createElement('canvas').getContext('2d')!
+    const measure = getMeasureCtx()
     measure.font = font
     const padX = chip ? 42 : 24
     const width = Math.max(76, Math.ceil(measure.measureText(label).width) + padX * 2)
@@ -375,8 +414,10 @@ function FlowGroup({
     () => new Map(nodes.map((n) => [n.id, { ...n, x: n.x * FLOW_SX, y: n.y * FLOW_SY }])),
     [nodes],
   )
-  const cx = ((Math.min(...nodes.map((n) => n.x)) + Math.max(...nodes.map((n) => n.x))) / 2) * FLOW_SX
-  const cy = ((Math.min(...nodes.map((n) => n.y)) + Math.max(...nodes.map((n) => n.y))) / 2) * FLOW_SY
+  const nodeXs = nodes.map((n) => n.x)
+  const nodeYs = nodes.map((n) => n.y)
+  const cx = ((safeMin(nodeXs) + safeMax(nodeXs)) / 2) * FLOW_SX
+  const cy = ((safeMin(nodeYs) + safeMax(nodeYs)) / 2) * FLOW_SY
 
   const activeFrom = activeEdge ? byId.get(activeEdge[0]) : undefined
   const activeTo = activeEdge ? byId.get(activeEdge[1]) : undefined
@@ -832,23 +873,26 @@ function ArrayGroup({
   reduced: boolean
 }) {
   const { values } = view
-  const minVal = useMemo(() => {
-    const all = view.targetValue !== undefined ? [...values, view.targetValue] : values
-    return Math.min(...all)
-  }, [values, view.targetValue])
-  const maxVal = useMemo(() => {
-    const all = view.targetValue !== undefined ? [...values, view.targetValue] : values
-    return Math.max(...all)
+  const [minVal, maxVal] = useMemo(() => {
+    const all = (view.targetValue !== undefined ? [...values, view.targetValue] : values).filter((v) =>
+      Number.isFinite(v),
+    )
+    if (all.length === 0) return [0, 1] as const
+    return [Math.min(...all), Math.max(...all)] as const
   }, [values, view.targetValue])
 
   const gap = 1.16
   const base = view.indexBase ?? 0
   const maxIdx = base + values.length - 1
   const toSlot = (idx: number) => idx - base
-  const heightOf = (v: number) => 0.62 + (maxVal === minVal ? 0.5 : (v - minVal) / (maxVal - minVal)) * 2.35
+  const heightOf = (v: number) => {
+    if (!Number.isFinite(v) || !Number.isFinite(minVal) || !Number.isFinite(maxVal)) return 0.62
+    const norm = maxVal === minVal ? 0.5 : (v - minVal) / (maxVal - minVal)
+    return 0.62 + Math.max(0, Math.min(1, norm)) * 2.35
+  }
   const xOf = (idx: number) => (toSlot(idx) - (values.length - 1) / 2) * gap
   const arraySpan = Math.max(2.4, values.length * gap)
-  const maxBarH = values.length > 0 ? Math.max(...values.map((v) => heightOf(v))) : 1.5
+  const maxBarH = values.length > 0 ? safeMax(values.map((v) => heightOf(v)), 1.5) : 1.5
 
   const slots = new Map<number, number>()
   const validRange =
@@ -1092,10 +1136,12 @@ function CallTreeGroup({
   stepIndex: number
   reduced: boolean
 }) {
-  const minX = Math.min(...nodes.map((n) => n.x))
-  const maxX = Math.max(...nodes.map((n) => n.x))
-  const minY = Math.min(...nodes.map((n) => n.y))
-  const maxY = Math.max(...nodes.map((n) => n.y))
+  const callXs = nodes.map((n) => n.x)
+  const callYs = nodes.map((n) => n.y)
+  const minX = safeMin(callXs)
+  const maxX = safeMax(callXs)
+  const minY = safeMin(callYs)
+  const maxY = safeMax(callYs)
   const stackX = minX - 3.35
   const totalCenterX = (stackX - 1.35 + (maxX + 1.0)) / 2
   const cy = (minY + maxY) / 2
@@ -1806,10 +1852,12 @@ function Table3DGroup({ view, pal, reduced }: { view: TableView; pal: Palette; r
 
 /* ---------- 3D Segment Tree ---------- */
 function SegTree3DGroup({ view, pal, reduced }: { view: SegTreeView; pal: Palette; reduced: boolean }) {
-  const minX = Math.min(...view.nodes.map((n) => n.x))
-  const maxX = Math.max(...view.nodes.map((n) => n.x))
-  const minY = Math.min(...view.nodes.map((n) => n.y))
-  const maxY = Math.max(...view.nodes.map((n) => n.y))
+  const segXs = view.nodes.map((n) => n.x)
+  const segYs = view.nodes.map((n) => n.y)
+  const minX = safeMin(segXs)
+  const maxX = safeMax(segXs)
+  const minY = safeMin(segYs)
+  const maxY = safeMax(segYs)
   const cx = (minX + maxX) / 2
   const cy = (minY + maxY) / 2
   const byId = useMemo(() => new Map(view.nodes.map((n) => [n.id, n])), [view.nodes])
@@ -2599,8 +2647,9 @@ function Printer3DGroup({
 }) {
   const n = Math.max(1, view.docs.length)
   const radius = Math.max(3.35, Math.min(4.45, n * 0.48))
-  const maxP = Math.max(1, ...view.docs.map((d) => d.p))
-  const minP = Math.min(...view.docs.map((d) => d.p))
+  const docPs = view.docs.map((d) => d.p)
+  const maxP = safeMax(docPs, 1)
+  const minP = safeMin(docPs, 0)
   const spanP = Math.max(1, maxP - minP)
 
   const heightOf = (p: number, state: PrinterDocState) => {
@@ -2854,23 +2903,24 @@ function Printer3DGroup({
                       : item.state === 'top'
                         ? pal.inkBlue
                         : pal.text
+              const isBrightBlock = item.state !== 'idle'
               return (
                 <group key={`${item.idx}-${level}`} position={[0, y, 0]}>
                   <RoundedBox args={[2.0, 0.54, 1.1]} radius={0.08} smoothness={2} castShadow receiveShadow>
                     <meshStandardMaterial
                       color={c}
                       roughness={0.35}
-                      emissive={item.state !== 'idle' ? c : '#000000'}
-                      emissiveIntensity={item.state !== 'idle' ? 0.3 : 0}
+                      emissive={isBrightBlock ? c : '#000000'}
+                      emissiveIntensity={isBrightBlock ? 0.3 : 0}
                     />
                   </RoundedBox>
                   <Tag
                     position={[0, 0, 0.62]}
                     text={item.label ? `#${item.idx}  ${item.label}` : `vị trí #${item.idx}`}
-                    color={ink}
+                    color={isBrightBlock ? pal.textOnBright : ink}
                     size={0.4}
                     weight={700}
-                    outline={pal.halo}
+                    outline={isBrightBlock ? undefined : pal.halo}
                     renderOrder={19}
                   />
                 </group>
@@ -2925,10 +2975,9 @@ function Printer3DGroup({
                   <Tag
                     position={[0, 0, 0.58]}
                     text={`Lượt ${entry.order}: #${entry.idx}${entry.isTarget ? ' (m)' : ''}`}
-                    color={entry.isTarget ? pal.inkCoral : pal.inkSage}
+                    color={pal.textOnBright}
                     size={0.38}
                     weight={700}
-                    outline={pal.halo}
                     renderOrder={19}
                   />
                 </group>
@@ -2972,6 +3021,7 @@ function Printer3DGroup({
                   : g.state === 'done'
                     ? pal.inkSage
                     : pal.muted
+            const isBrightGroup = g.state !== 'pending'
             return (
               <group key={g.p} position={[gx, 0, 0]}>
                 <RoundedBox args={[2.18, 0.58, 0.88]} radius={0.08} smoothness={2} receiveShadow>
@@ -2987,10 +3037,10 @@ function Printer3DGroup({
                 <Tag
                   position={[0, 0.08, 0.52]}
                   text={`p=${g.p}  [${g.indices.join(',')}]`}
-                  color={ink}
+                  color={isBrightGroup ? pal.textOnBright : ink}
                   size={0.36}
                   weight={700}
-                  outline={pal.halo}
+                  outline={isBrightGroup ? undefined : pal.halo}
                   renderOrder={17}
                 />
               </group>
@@ -3090,7 +3140,9 @@ function CameraRig({
       controlsRef.current.target.lerp(targetLook.current, speed)
       controlsRef.current.update()
     }
-    if (camera.position.distanceTo(targetPos.current) < 0.04) {
+    const posClose = camera.position.distanceTo(targetPos.current) < 0.04
+    const targetClose = !controlsRef.current || controlsRef.current.target.distanceTo(targetLook.current) < 0.04
+    if (posClose && targetClose) {
       animating.current = false
     }
   })
@@ -3141,14 +3193,26 @@ export default function Scene3D({
   cameraResetTick,
   isActive = true,
 }: Scene3DProps) {
-  const pal = palette(theme)
+  const pal = useMemo(() => palette(theme), [theme])
   const reduced = useReducedMotion()
+  const [webglAvailable] = useState(() => hasWebGLSupport())
+  const [contextLost, setContextLost] = useState(false)
+  const canvasCleanupRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    return () => {
+      canvasCleanupRef.current?.()
+      canvasCleanupRef.current = null
+    }
+  }, [])
 
   const layout = useMemo(() => {
     const sections: Section[] = []
     if (flow) {
-      const h = (Math.max(...flow.nodes.map((n) => n.y)) - Math.min(...flow.nodes.map((n) => n.y))) * FLOW_SY + 2.4
-      const w = (Math.max(...flow.nodes.map((n) => n.x)) - Math.min(...flow.nodes.map((n) => n.x))) * FLOW_SX + 4.4
+      const fxs = flow.nodes.map((n) => n.x)
+      const fys = flow.nodes.map((n) => n.y)
+      const h = (safeMax(fys) - safeMin(fys)) * FLOW_SY + 2.4
+      const w = (safeMax(fxs) - safeMin(fxs)) * FLOW_SX + 4.4
       sections.push({ key: 'flow', h, w })
     }
     const slots = Math.max(0, ...steps.map((s) => (s.arrays ? s.arrays.length : s.array ? 1 : 0)))
@@ -3172,8 +3236,8 @@ export default function Scene3D({
       const ys = callNodes.map((n) => n.y)
       sections.push({
         key: 'tree',
-        h: Math.max(...ys) - Math.min(...ys) + 4.8,
-        w: Math.max(...xs) - Math.min(...xs) + 10.6,
+        h: safeMax(ys) - safeMin(ys) + 4.8,
+        w: safeMax(xs) - safeMin(xs) + 10.6,
       })
     }
     const sampleGrid = steps.find((s) => s.grid)?.grid
@@ -3206,8 +3270,8 @@ export default function Scene3D({
       const ys = sampleSeg.nodes.map((n) => n.y)
       sections.push({
         key: 'segTree',
-        h: Math.max(...ys) - Math.min(...ys) + 5.0,
-        w: Math.max(...xs) - Math.min(...xs) + 5.6,
+        h: safeMax(ys) - safeMin(ys) + 5.0,
+        w: safeMax(xs) - safeMin(xs) + 5.6,
       })
     }
     const sampleDeque = steps.find((s) => s.deque)?.deque
@@ -3268,12 +3332,39 @@ export default function Scene3D({
 
   const arrays = step.arrays ?? (step.array ? [{ name: '', view: step.array }] : [])
 
+  if (!webglAvailable || contextLost) {
+    return (
+      <div className="viz-stage-loading" role="alert">
+        {contextLost
+          ? 'Ngữ cảnh đồ họa 3D (WebGL) tạm thời bị mất. Đang chờ khôi phục…'
+          : 'Trình duyệt hoặc thiết bị này không hỗ trợ WebGL để hiển thị sân khấu 3D.'}
+      </div>
+    )
+  }
+
   return (
     <Canvas
       frameloop={isActive ? 'always' : 'demand'}
       shadows
       camera={{ position: [layout.initDist * 0.12, layout.initDist * 0.22, layout.initDist * 0.98], fov: 44 }}
       dpr={[1, 2]}
+      onCreated={({ gl }) => {
+        canvasCleanupRef.current?.()
+        const dom = gl.domElement
+        const onLost = (event: Event) => {
+          event.preventDefault()
+          setContextLost(true)
+        }
+        const onRestored = () => {
+          setContextLost(false)
+        }
+        dom.addEventListener('webglcontextlost', onLost, false)
+        dom.addEventListener('webglcontextrestored', onRestored, false)
+        canvasCleanupRef.current = () => {
+          dom.removeEventListener('webglcontextlost', onLost, false)
+          dom.removeEventListener('webglcontextrestored', onRestored, false)
+        }
+      }}
     >
       <color attach="background" args={[pal.bg]} />
       <ambientLight intensity={theme === 'dark' ? 0.52 : 0.42} />

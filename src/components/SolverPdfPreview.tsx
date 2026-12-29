@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { ArrowLeft, Printer } from 'lucide-react'
 import type { SolverLanguage, SolverResult } from '../lib/api'
 import { solverHtmlIdeaToStaticHtml } from '../lib/solverHtml'
@@ -192,7 +193,7 @@ export default function SolverPdfPreview({
   renderMarkdown,
   renderInlineMarkdown,
 }: Props) {
-  const dialogRef = useRef<HTMLDialogElement>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
   const [codeTokens, setCodeTokens] = useState<CodeTokens>({ main: [] })
   const [tokenError, setTokenError] = useState('')
   const [isTokenizing, setIsTokenizing] = useState(true)
@@ -209,16 +210,35 @@ export default function SolverPdfPreview({
   const languageLabel =
     language === 'cpp17' ? 'C++17' : language === 'python' ? 'Python 3' : 'Pascal'
   const mainCode = selectedResult.code[language]
+  const tokenKey = `${language}\0${mainCode}`
+  const [prevTokenKey, setPrevTokenKey] = useState(tokenKey)
+
+  if (tokenKey !== prevTokenKey) {
+    setPrevTokenKey(tokenKey)
+    setIsTokenizing(true)
+    setTokenError('')
+    setCodeTokens({ main: [] })
+  }
 
   useEffect(() => {
     const dialog = dialogRef.current
     if (!dialog) return
-    if (!dialog.open) dialog.showModal()
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
     dialog.querySelector<HTMLButtonElement>('.solver-pdf-back')?.focus()
-    return () => {
-      if (dialog.open) dialog.close()
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        onClose()
+      }
     }
-  }, [])
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+      document.body.style.overflow = previousOverflow
+    }
+  }, [onClose])
 
   useEffect(() => {
     const previousTitle = document.title
@@ -255,15 +275,14 @@ export default function SolverPdfPreview({
     if (!isTokenizing) window.print()
   }
 
-  return (
-    <dialog
+  return createPortal(
+    <div
       className="solver-pdf-dialog"
+      role="dialog"
+      aria-modal="true"
       ref={dialogRef}
       aria-labelledby="solver-pdf-preview-title"
-      onCancel={(event) => {
-        event.preventDefault()
-        onClose()
-      }}
+      tabIndex={-1}
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose()
       }}
@@ -340,8 +359,8 @@ export default function SolverPdfPreview({
                 <tr><th>Đại lượng</th><th>Giới hạn</th></tr>
               </thead>
               <tbody>
-                {selectedResult.constraints.map((constraint) => (
-                  <tr key={constraint.label}>
+                {selectedResult.constraints.map((constraint, index) => (
+                  <tr key={`${constraint.label}-${index}`}>
                     <th scope="row">{renderInlineMarkdown(constraint.label)}</th>
                     <td>{renderInlineMarkdown(constraint.value)}</td>
                   </tr>
@@ -386,6 +405,7 @@ export default function SolverPdfPreview({
           </section>
         </main>
       </div>
-    </dialog>
+    </div>,
+    document.body,
   )
 }

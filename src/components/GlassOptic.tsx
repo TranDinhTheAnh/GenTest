@@ -60,6 +60,7 @@ export function GlassOptic({
   const ref = Optics.useRef<HTMLSpanElement>(null)
   const ripple = Optics.useRef<HTMLSpanElement>(null)
   const [map, setMap] = Optics.useState('')
+  const isChrome = typeof window !== 'undefined' && 'chrome' in window
 
   Optics.useEffect(() => {
     const node = ref.current
@@ -67,14 +68,22 @@ export function GlassOptic({
     if (!node || !host) return
 
     let timer = 0
+    let rafId = 0
+    let lastClientX = 0
+    let hostRect = { left: 0, width: 0 }
     let view: IntersectionObserver | undefined
-    let measure: ResizeObserver | undefined
+    let resizeLens: (() => void) | undefined
 
-    if (power > 0) {
+    const updateHostRect = () => {
+      const rect = host.getBoundingClientRect()
+      hostRect = { left: rect.left, width: rect.width }
+    }
+
+    if (power > 0 && isChrome) {
       let lastSize = ''
       let visible = false
 
-      const resize = () => {
+      resizeLens = () => {
         window.clearTimeout(timer)
         if (!visible) return
         timer = window.setTimeout(() => {
@@ -95,21 +104,30 @@ export function GlassOptic({
 
       view = new IntersectionObserver(([entry]) => {
         visible = Boolean(entry?.isIntersecting)
-        resize()
+        resizeLens?.()
       })
-      measure = new ResizeObserver(resize)
       view.observe(node)
-      measure.observe(node)
     }
+
+    const measure = new ResizeObserver(() => {
+      updateHostRect()
+      resizeLens?.()
+    })
+    measure.observe(host)
+    updateHostRect()
 
     const reduce = matchMedia('(prefers-reduced-motion: reduce)')
     const shine = (e: PointerEvent) => {
-      const bounds = host.getBoundingClientRect()
-      if (bounds.width <= 0) return
-      node.style.setProperty(
-        '--glint',
-        `${(100 * (e.clientX - bounds.left)) / bounds.width}%`,
-      )
+      lastClientX = e.clientX
+      if (rafId) return
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0
+        if (hostRect.width <= 0) return
+        node.style.setProperty(
+          '--glint',
+          `${(100 * (lastClientX - hostRect.left)) / hostRect.width}%`,
+        )
+      })
     }
 
     let wave: Animation | undefined
@@ -144,12 +162,18 @@ export function GlassOptic({
         if (!motionAttached) return
         motionAttached = false
         wave?.cancel()
+        if (rafId) {
+          window.cancelAnimationFrame(rafId)
+          rafId = 0
+        }
+        host.removeEventListener('pointerenter', updateHostRect)
         host.removeEventListener('pointermove', shine)
         if (liquid) host.removeEventListener('click', refract)
         return
       }
       if (motionAttached) return
       motionAttached = true
+      host.addEventListener('pointerenter', updateHostRect)
       host.addEventListener('pointermove', shine)
       if (liquid) host.addEventListener('click', refract)
     }
@@ -159,15 +183,20 @@ export function GlassOptic({
     return () => {
       reduce.removeEventListener('change', syncMotion)
       wave?.cancel()
+      if (rafId) {
+        window.cancelAnimationFrame(rafId)
+        rafId = 0
+      }
       if (motionAttached) {
+        host.removeEventListener('pointerenter', updateHostRect)
         host.removeEventListener('pointermove', shine)
         if (liquid) host.removeEventListener('click', refract)
       }
       window.clearTimeout(timer)
-      measure?.disconnect()
+      measure.disconnect()
       view?.disconnect()
     }
-  }, [liquid, power])
+  }, [isChrome, liquid, power])
 
   const isLight = tone === 'light'
   const resolvedTint =
@@ -175,11 +204,7 @@ export function GlassOptic({
   const baseFilter = isLight
     ? `blur(${blur}px) saturate(165%)`
     : `blur(${blur}px) saturate(155%)`
-  const bend =
-    Boolean(map) &&
-    power > 0 &&
-    typeof window !== 'undefined' &&
-    'chrome' in window
+  const bend = Boolean(map) && power > 0 && isChrome
 
   const background = isLight
     ? `radial-gradient(ellipse 52% 52% at var(--glint, 26%) -18%, rgb(255 255 255 / 88%), transparent), linear-gradient(155deg, rgb(255 255 255 / 56%), transparent 46%, rgb(224 242 254 / 22%)), ${resolvedTint}`
@@ -231,7 +256,7 @@ export function GlassOptic({
           />
         </span>
       )}
-      {map && power > 0 && (
+      {bend && (
         <svg style={{ position: 'absolute', width: 0, height: 0 }}>
           <defs>
             <filter

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { Lock, LogIn, Mail, UserPlus, UserRound, X } from 'lucide-react'
 import { GlassOptic } from './GlassOptic'
@@ -29,6 +29,20 @@ export function AuthModal({
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const isReducedMotion = useReducedMotion()
+  const mountedRef = useRef(true)
+  const openRef = useRef(open)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    openRef.current = open
+  }, [open])
+
   const [prevOpen, setPrevOpen] = useState(open)
   const [prevInitialMode, setPrevInitialMode] = useState(initialMode)
 
@@ -38,38 +52,64 @@ export function AuthModal({
     if (open) {
       setMode(initialMode)
       setError(null)
+    } else {
+      setName('')
+      setEmail('')
+      setPassword('')
+      setOrganization('')
+      setError(null)
+      setSubmitting(false)
     }
   }
 
   useEffect(() => {
     if (!open) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape' && !submitting) onClose()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, onClose])
+  }, [open, onClose, submitting])
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
+    if (submitting) return
     setError(null)
+    const trimmedName = name.trim()
+    if (mode === 'register' && trimmedName.length < 2) {
+      setError('Họ và tên phải có ít nhất 2 ký tự.')
+      return
+    }
     setSubmitting(true)
     try {
       const user =
         mode === 'login'
-          ? await authService.login({ email, password })
-          : await authService.register({ name, email, password, organization })
+          ? await authService.login({ email: email.trim(), password })
+          : await authService.register({
+              name: trimmedName,
+              email: email.trim(),
+              password,
+              organization: organization.trim(),
+            })
+      if (!mountedRef.current || !openRef.current) return
+      setName('')
+      setEmail('')
       setPassword('')
+      setOrganization('')
+      setError(null)
       onAuthenticated(user)
       onClose()
     } catch (err) {
+      if (!mountedRef.current || !openRef.current) return
       setError(
         err instanceof Error && err.message.trim()
           ? err.message
           : 'Không thể xác thực tài khoản.',
       )
     } finally {
-      setSubmitting(false)
+      if (mountedRef.current) {
+        setSubmitting(false)
+      }
     }
   }
 
@@ -83,7 +123,7 @@ export function AuthModal({
           exit={{ opacity: 0 }}
           transition={{ duration: isReducedMotion ? 0.1 : 0.18 }}
           onClick={(event) => {
-            if (event.target === event.currentTarget) onClose()
+            if (event.target === event.currentTarget && !submitting) onClose()
           }}
         >
           <motion.div
@@ -113,6 +153,7 @@ export function AuthModal({
                 type="button"
                 className="icon-button"
                 aria-label="Đóng hộp thoại tài khoản"
+                disabled={submitting}
                 onClick={onClose}
               >
                 <X size={18} aria-hidden="true" />
@@ -124,6 +165,7 @@ export function AuthModal({
                 type="button"
                 role="tab"
                 aria-selected={mode === 'login'}
+                disabled={submitting}
                 className={mode === 'login' ? 'auth-mode-tab auth-mode-tab--active' : 'auth-mode-tab'}
                 onClick={() => {
                   setMode('login')
@@ -137,6 +179,7 @@ export function AuthModal({
                 type="button"
                 role="tab"
                 aria-selected={mode === 'register'}
+                disabled={submitting}
                 className={mode === 'register' ? 'auth-mode-tab auth-mode-tab--active' : 'auth-mode-tab'}
                 onClick={() => {
                   setMode('register')
@@ -190,6 +233,7 @@ export function AuthModal({
                     type="password"
                     required
                     minLength={mode === 'register' ? 8 : 1}
+                    maxLength={128}
                     autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                     placeholder={mode === 'register' ? 'Tối thiểu 8 ký tự' : 'Nhập mật khẩu'}
                     value={password}

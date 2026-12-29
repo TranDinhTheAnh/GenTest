@@ -42,6 +42,25 @@ async function parseErrorMessage(response: Response): Promise<string> {
   return `Yêu cầu thất bại (HTTP ${response.status}).`
 }
 
+type UnauthorizedHandler = () => void
+const unauthorizedHandlers = new Set<UnauthorizedHandler>()
+
+const SKIP_UNAUTHORIZED_PATHS = new Set([
+  '/api/auth/login',
+  '/api/auth/register',
+  '/api/auth/me',
+])
+
+function notifyUnauthorized() {
+  for (const handler of unauthorizedHandlers) {
+    try {
+      handler()
+    } catch {
+      // Ignore handler errors so remaining listeners still run.
+    }
+  }
+}
+
 async function requestJson<T>(
   path: string,
   init?: RequestInit,
@@ -61,6 +80,9 @@ async function requestJson<T>(
   }
 
   if (!response.ok) {
+    if (response.status === 401 && !SKIP_UNAUTHORIZED_PATHS.has(path)) {
+      notifyUnauthorized()
+    }
     throw new Error(await parseErrorMessage(response))
   }
 
@@ -74,6 +96,13 @@ export interface AuthSession {
 }
 
 export const authService = {
+  onUnauthorized(handler: UnauthorizedHandler): () => void {
+    unauthorizedHandlers.add(handler)
+    return () => {
+      unauthorizedHandlers.delete(handler)
+    }
+  },
+
   async getSessionDetails(): Promise<AuthSession> {
     try {
       const response = await fetch(authUrl('/api/auth/me'), {
@@ -145,13 +174,17 @@ export const authService = {
   },
 
   async logout(): Promise<void> {
+    let response: Response
     try {
-      await fetch(authUrl('/api/auth/logout'), {
+      response = await fetch(authUrl('/api/auth/logout'), {
         method: 'POST',
         credentials: 'include',
       })
     } catch {
-      // Ignore network errors on logout.
+      throw new Error('Không thể kết nối tới máy chủ để đăng xuất. Vui lòng thử lại.')
+    }
+    if (!response.ok) {
+      throw new Error(await parseErrorMessage(response))
     }
   },
 

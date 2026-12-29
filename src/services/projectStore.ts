@@ -6,63 +6,39 @@ import type {
 import { notifyWorkspaceUpdated } from './activityStore'
 
 const STORAGE_KEY = 'testgen-projects'
-const LEGACY_PREFIX = 'testgen-projects-'
-const LEGACY_SESSION_KEY = 'testgen-auth-session'
 
-function readLegacyArray(key: string): string | null {
+function generateProjectId(): string {
   try {
-    const raw = localStorage.getItem(key)
-    if (!raw) return null
-    const parsed: unknown = JSON.parse(raw)
-    return Array.isArray(parsed) ? raw : null
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID()
+    }
   } catch {
-    return null
+    // Fallback for non-HTTPS LAN origins where randomUUID may be unavailable.
   }
+  return `proj-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function isValidProject(value: unknown): value is Project {
+  if (!value || typeof value !== 'object') return false
+  const item = value as Partial<Project>
+  return (
+    typeof item.id === 'string' &&
+    typeof item.name === 'string' &&
+    Array.isArray(item.tags) &&
+    item.tags.every((tag) => typeof tag === 'string') &&
+    typeof item.difficulty === 'string' &&
+    typeof item.subtaskCount === 'number' &&
+    Number.isFinite(item.subtaskCount) &&
+    typeof item.testCount === 'number' &&
+    Number.isFinite(item.testCount) &&
+    typeof item.status === 'string' &&
+    typeof item.updatedAt === 'string'
+  )
 }
 
 function readRawProjects(): string | null {
   try {
-    const current = localStorage.getItem(STORAGE_KEY)
-    if (current !== null) return current
-
-    const candidates: string[] = []
-    try {
-      const sessionRaw = localStorage.getItem(LEGACY_SESSION_KEY)
-      if (sessionRaw) {
-        const session = JSON.parse(sessionRaw) as { id?: unknown }
-        if (typeof session.id === 'string' && session.id) {
-          candidates.push(`${LEGACY_PREFIX}${session.id}`)
-        }
-      }
-    } catch {
-      // Bỏ qua nếu dữ liệu session cũ không hợp lệ.
-    }
-
-    candidates.push(`${LEGACY_PREFIX}local-guest`)
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const key = localStorage.key(i)
-      if (key && key.startsWith(LEGACY_PREFIX) && !candidates.includes(key)) {
-        candidates.push(key)
-      }
-    }
-
-    let firstValid: string | null = null
-    for (const key of candidates) {
-      const raw = readLegacyArray(key)
-      if (!raw) continue
-      if (firstValid === null) firstValid = raw
-      const parsed = JSON.parse(raw) as unknown[]
-      if (parsed.length > 0) {
-        localStorage.setItem(STORAGE_KEY, raw)
-        return raw
-      }
-    }
-
-    if (firstValid !== null) {
-      localStorage.setItem(STORAGE_KEY, firstValid)
-      return firstValid
-    }
-    return null
+    return localStorage.getItem(STORAGE_KEY)
   } catch {
     return null
   }
@@ -72,7 +48,10 @@ export const projectStore = {
   list(): Project[] {
     try {
       const value = readRawProjects()
-      return value ? (JSON.parse(value) as Project[]) : []
+      if (!value) return []
+      const parsed: unknown = JSON.parse(value)
+      if (!Array.isArray(parsed)) return []
+      return parsed.filter(isValidProject)
     } catch {
       return []
     }
@@ -86,7 +65,7 @@ export const projectStore = {
 
   create(input: CreateProjectInput): Project {
     const project: Project = {
-      id: crypto.randomUUID(),
+      id: generateProjectId(),
       name: input.name,
       tags: input.tags,
       difficulty: input.difficulty,
@@ -132,8 +111,13 @@ export const projectStore = {
     this.save(projects.filter((project) => project.id !== id))
   },
 
-  save(projects: Project[]) {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(projects))
-    notifyWorkspaceUpdated()
+  save(projects: Project[]): boolean {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(projects))
+      notifyWorkspaceUpdated()
+      return true
+    } catch {
+      return false
+    }
   },
 }

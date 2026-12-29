@@ -156,13 +156,13 @@ test('learning profile: auto-records for student, skips noise/teacher/impersonat
     assert.equal(teacherLogin.statusCode, 200)
     const teacherCookie = extractCookie(teacherLogin.headers['set-cookie'])
 
-    // 1. Guest debug -> no profile update
+    // 1. Guest debug -> unauthorized (401), no profile update
     const guestDebug = await app.inject({
       method: 'POST',
       url: '/api/v1/ai/debugger/analyze',
       payload: { code: 'int sum = 0;', language: 'cpp', statement: '', failedTests: [] },
     })
-    assert.equal(guestDebug.statusCode, 200)
+    assert.equal(guestDebug.statusCode, 401)
     await flushBackground()
     assert.equal(synthesizeCalls, 0)
 

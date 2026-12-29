@@ -5,9 +5,9 @@ import type {
 } from '../../../shared/src/project.js'
 
 export interface ProjectRepository {
-  list(): Promise<Project[]>
-  findById(id: string): Promise<Project | null>
-  create(input: CreateProjectInput): Promise<Project>
-  update(id: string, input: UpdateProjectInput): Promise<Project | null>
-  delete(id: string): Promise<boolean>
+  list(ownerId?: string): Promise<Project[]>
+  findById(id: string, ownerId?: string): Promise<Project | null>
+  create(input: CreateProjectInput, ownerId?: string): Promise<Project>
+  update(id: string, input: UpdateProjectInput, ownerId?: string): Promise<Project | null>
+  delete(id: string, ownerId?: string): Promise<boolean>
 }

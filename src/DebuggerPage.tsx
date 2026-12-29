@@ -76,8 +76,15 @@ type SplitSettings = { ratio: number; warning: string | null }
 
 const EMPTY_ISSUES: DebuggerIssue[] = []
 const splitStorageKey = 'test-generator.debugger-split-ratio'
+const chatWidthStorageKey = 'debugger-chat-width'
 const minSplitRatio = 32
 const maxSplitRatio = 68
+const MAX_CODE_CHARS = 30_000
+const MAX_STATEMENT_CHARS = 12_000
+const MAX_FAILED_TESTS = 10
+const MAX_TEST_FIELD_CHARS = 4_000
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
+const MAX_CHAT_CONTEXT_CHARS = 30_000
 
 const confidenceLabels: Record<DebuggerConfidence, string> = {
   high: 'Cao',
@@ -179,19 +186,37 @@ function replaceUnique(
     return null
   }
   const applyLineRange = (startLine: number, lineCount: number) => {
-    const baseIndent = srcLines[startLine].match(/^[ \t]*/)![0]
-    const rawRepLines = replacement.replace(/^\r?\n|\r?\n$/g, '').split(/\r?\n/)
-    const repMinIndent = rawRepLines
-      .filter((l) => l.trim().length > 0)
-      .reduce<number>((min, l) => {
-        const len = l.match(/^[ \t]*/)![0].length
-        return Math.min(min, len)
-      }, Infinity)
-    const normalizedRep = rawRepLines.map((l) => {
-      if (l.trim().length === 0) return ''
-      const stripped = Number.isFinite(repMinIndent) ? l.slice(repMinIndent) : l
-      return `${baseIndent}${stripped}`
-    })
+    const matchedSlice = srcLines.slice(startLine, startLine + lineCount)
+    let baseIndent = ''
+    let minMatchedIndent = Infinity
+    for (const line of matchedSlice) {
+      if (line.trim().length === 0) continue
+      const indent = line.match(/^[ \t]*/)![0]
+      if (indent.length < minMatchedIndent) {
+        minMatchedIndent = indent.length
+        baseIndent = indent
+      }
+    }
+    const trimmedReplacement = replacement.replace(/^\r?\n|\r?\n$/g, '')
+    const normalizedRep =
+      trimmedReplacement.length === 0
+        ? []
+        : (() => {
+            const rawRepLines = trimmedReplacement.split(/\r?\n/)
+            const repMinIndent = rawRepLines
+              .filter((l) => l.trim().length > 0)
+              .reduce<number>((min, l) => {
+                const len = l.match(/^[ \t]*/)![0].length
+                return Math.min(min, len)
+              }, Infinity)
+            return rawRepLines.map((l) => {
+              if (l.trim().length === 0) return ''
+              const stripped = Number.isFinite(repMinIndent)
+                ? l.slice(repMinIndent)
+                : l
+              return `${baseIndent}${stripped}`
+            })
+          })()
 
     const nextLines = [
       ...srcLines.slice(0, startLine),
@@ -327,7 +352,43 @@ function ResultSkeleton() {
   )
 }
 
-function DebuggerPage({ theme }: { theme: Theme }) {
+function locateLineInCode(
+  source: string,
+  anchor: string,
+  fallbackLine: number,
+): number {
+  const anchorText = anchor.trim()
+  if (!anchorText) return fallbackLine
+  const lines = source.split(/\r?\n/)
+  const hintedLine = lines[fallbackLine - 1]
+  if (hintedLine !== undefined && hintedLine.trim().includes(anchorText)) {
+    return fallbackLine
+  }
+  const positions = lines.reduce<number[]>((matches, line, index) => {
+    if (line.trim().includes(anchorText)) matches.push(index + 1)
+    return matches
+  }, [])
+  if (positions.length === 0) return fallbackLine
+  return positions.reduce((best, candidate) =>
+    Math.abs(candidate - fallbackLine) < Math.abs(best - fallbackLine)
+      ? candidate
+      : best,
+  )
+}
+
+function clampChatContext(value: string): string {
+  if (value.length <= MAX_CHAT_CONTEXT_CHARS) return value
+  const suffix = '\n… (đã cắt bớt nội dung để giữ trong giới hạn 30.000 ký tự)'
+  return `${value.slice(0, MAX_CHAT_CONTEXT_CHARS - suffix.length)}${suffix}`
+}
+
+function DebuggerPage({
+  theme,
+  isActive = true,
+}: {
+  theme: Theme
+  isActive?: boolean
+}) {
   const [initialSplitSettings] = useState(readSplitSettings)
   const [splitRatio, setSplitRatio] = useState(initialSplitSettings.ratio)
   const [splitStorageWarning, setSplitStorageWarning] = useState(
@@ -360,13 +421,19 @@ function DebuggerPage({ theme }: { theme: Theme }) {
   const [chatOpen, setChatOpen] = useState(false)
   const [chatExpanded, setChatExpanded] = useState(false)
   const [chatWidth, setChatWidth] = useState(() => {
-    const savedWidth = window.localStorage.getItem('debugger-chat-width')
-    const storedWidth = savedWidth ? Number(savedWidth) : Number.NaN
-    return Number.isFinite(storedWidth)
-      ? Math.min(640, Math.max(340, storedWidth))
-      : 420
+    if (typeof window === 'undefined') return 420
+    try {
+      const savedWidth = window.localStorage.getItem(chatWidthStorageKey)
+      const storedWidth = savedWidth ? Number(savedWidth) : Number.NaN
+      return Number.isFinite(storedWidth)
+        ? Math.min(640, Math.max(340, storedWidth))
+        : 420
+    } catch {
+      return 420
+    }
   })
   const [mobileChatTab, setMobileChatTab] = useState<'debugger' | 'chat'>('debugger')
+  const chatWidthRef = useRef(chatWidth)
   const nextFailedTestIdRef = useRef(1)
   const statementPreviewUrlRef = useRef<string | null>(null)
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null)
@@ -428,24 +495,24 @@ function DebuggerPage({ theme }: { theme: Theme }) {
     [analysisIssues, lineContent],
   )
   const hasUnresolvedAnchors =
-    analysisIssues.length > 0 && locatedIssues.some((issue) => issue === null)
+    analysisIssues.length > 0 &&
+    analysisIssues.some(
+      (issue, index) => !appliedFixes[issue.id] && locatedIssues[index] === null,
+    )
   const resolvedIssues = useMemo(
     () =>
-      hasUnresolvedAnchors
-        ? []
-        : locatedIssues.filter(
-            (issue): issue is DebuggerIssue => issue !== null,
-          ),
-    [hasUnresolvedAnchors, locatedIssues],
+      locatedIssues.filter(
+        (issue): issue is DebuggerIssue =>
+          issue !== null && !appliedFixes[issue.id],
+      ),
+    [appliedFixes, locatedIssues],
   )
   const analysisIsOutdated = Boolean(
     analysis &&
       (!analyzedInput || !sameInput(analyzedInput, currentInput)),
   )
   const analysisIsStale = analysisIsOutdated || hasUnresolvedAnchors
-  const hasCurrentAnalysis = Boolean(
-    analysis && !analysisIsStale && runStatus !== 'loading',
-  )
+  const canUseChat = Boolean(analysis && runStatus !== 'loading')
 
   const closeChat = useCallback(() => {
     setChatOpen(false)
@@ -468,11 +535,47 @@ function DebuggerPage({ theme }: { theme: Theme }) {
         setRunStatus('error')
         return
       }
+      if (input.code.length > MAX_CODE_CHARS) {
+        setRunError(
+          `Code vượt quá giới hạn ${MAX_CODE_CHARS.toLocaleString('vi-VN')} ký tự. Hãy rút gọn trước khi tìm lỗi.`,
+        )
+        setRunStatus('error')
+        return
+      }
+      if (input.statement.length > MAX_STATEMENT_CHARS) {
+        setRunError(
+          `Đề bài vượt quá giới hạn ${MAX_STATEMENT_CHARS.toLocaleString('vi-VN')} ký tự. Hãy rút gọn trước khi tìm lỗi.`,
+        )
+        setRunStatus('error')
+        return
+      }
+      if (input.failedTests.length > MAX_FAILED_TESTS) {
+        setRunError(
+          `Tối đa ${MAX_FAILED_TESTS} test thất bại mỗi lần phân tích.`,
+        )
+        setRunStatus('error')
+        return
+      }
+      const oversizedTestIndex = input.failedTests.findIndex(
+        (test) =>
+          test.input.length > MAX_TEST_FIELD_CHARS ||
+          test.expected.length > MAX_TEST_FIELD_CHARS ||
+          test.actual.length > MAX_TEST_FIELD_CHARS,
+      )
+      if (oversizedTestIndex >= 0) {
+        setRunError(
+          `Test ${oversizedTestIndex + 1} có ô vượt quá ${MAX_TEST_FIELD_CHARS.toLocaleString('vi-VN')} ký tự.`,
+        )
+        setRunStatus('error')
+        return
+      }
 
       runControllerRef.current?.abort()
       const controller = new AbortController()
       runControllerRef.current = controller
       setRunError(null)
+      setFixErrors({})
+      setCopyFeedback({})
       setRunStatus('loading')
 
       try {
@@ -490,6 +593,7 @@ function DebuggerPage({ theme }: { theme: Theme }) {
         )
         setAppliedFixes({})
         setFixErrors({})
+        setCopyFeedback({})
         setRunStatus('idle')
       } catch (error: unknown) {
         if (runControllerRef.current !== controller) return
@@ -517,13 +621,17 @@ function DebuggerPage({ theme }: { theme: Theme }) {
 
       setSelectedIssueId(issue.id)
       setActiveMobileTab(destination)
-      const activeEditor = editorRef.current
-      if (activeEditor) {
-        activeEditor.revealLineInCenter(issue.line)
-        activeEditor.setPosition({ lineNumber: issue.line, column: 1 })
-        if (destination === 'code') activeEditor.focus()
+      if (destination === 'code') {
+        setActiveInputSection('code')
       }
       window.requestAnimationFrame(() => {
+        const activeEditor = editorRef.current
+        if (activeEditor) {
+          activeEditor.layout()
+          activeEditor.revealLineInCenter(issue.line)
+          activeEditor.setPosition({ lineNumber: issue.line, column: 1 })
+          if (destination === 'code') activeEditor.focus()
+        }
         issueCardRefs.current.get(issueId)?.scrollIntoView({
           block: 'nearest',
           behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -538,6 +646,7 @@ function DebuggerPage({ theme }: { theme: Theme }) {
   const handleEditorMount: OnMount = (mountedEditor, monaco) => {
     editorRef.current = mountedEditor
     monacoRef.current = monaco
+    decorationIdsRef.current = []
     setEditorReady(true)
     mountedEditor.onMouseDown((event) => {
       if (
@@ -605,6 +714,7 @@ function DebuggerPage({ theme }: { theme: Theme }) {
   }, [editorReady, resolvedIssues, selectedIssueId])
 
   useEffect(() => {
+    if (!isActive) return
     const handleShortcuts = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
         event.preventDefault()
@@ -628,9 +738,9 @@ function DebuggerPage({ theme }: { theme: Theme }) {
       }
       if (!(event.ctrlKey || event.metaKey) || !event.shiftKey) return
       if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
-      event.preventDefault()
       const issues = resolvedIssuesRef.current
       if (issues.length === 0) return
+      event.preventDefault()
       const currentIndex = issues.findIndex(
         (issue) => issue.id === selectedIssueId,
       )
@@ -642,11 +752,31 @@ function DebuggerPage({ theme }: { theme: Theme }) {
 
     window.addEventListener('keydown', handleShortcuts, true)
     return () => window.removeEventListener('keydown', handleShortcuts, true)
-  }, [chatOpen, closeChat, navigateToIssue, runAnalysis, selectedIssueId])
+  }, [chatOpen, closeChat, isActive, navigateToIssue, runAnalysis, selectedIssueId])
 
   useEffect(() => {
-    window.localStorage.setItem('debugger-chat-width', String(chatWidth))
+    chatWidthRef.current = chatWidth
   }, [chatWidth])
+
+  useEffect(() => {
+    const persistChatWidth = () => {
+      try {
+        window.localStorage.setItem(
+          chatWidthStorageKey,
+          String(chatWidthRef.current),
+        )
+      } catch {
+        // Ignore storage errors (e.g. private browsing or quota exceeded)
+      }
+    }
+    window.addEventListener('pointerup', persistChatWidth)
+    window.addEventListener('pointercancel', persistChatWidth)
+    return () => {
+      window.removeEventListener('pointerup', persistChatWidth)
+      window.removeEventListener('pointercancel', persistChatWidth)
+      persistChatWidth()
+    }
+  }, [])
 
   useEffect(
     () => () => {
@@ -721,6 +851,10 @@ function DebuggerPage({ theme }: { theme: Theme }) {
       )
       return
     }
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      setStatementAttachmentError('Tệp đính kèm vượt quá giới hạn 8 MB.')
+      return
+    }
 
     setStatementAttachmentError('')
     changeProblemAttachment({ file, kind })
@@ -728,6 +862,12 @@ function DebuggerPage({ theme }: { theme: Theme }) {
 
   const handleCodeFile = async (file: File | null) => {
     if (!file) return
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      setCodeUploadError('Tệp code vượt quá giới hạn 8 MB.')
+      return
+    }
+    runControllerRef.current?.abort()
+    runControllerRef.current = null
     try {
       const loaded = await readCodeFile(file)
       setCode(loaded.code)
@@ -738,6 +878,8 @@ function DebuggerPage({ theme }: { theme: Theme }) {
       setAnalyzedInput(null)
       setSelectedIssueId(null)
       setAppliedFixes({})
+      setFixErrors({})
+      setCopyFeedback({})
       setRunStatus('idle')
       setRunError(null)
     } catch (error: unknown) {
@@ -794,25 +936,34 @@ function DebuggerPage({ theme }: { theme: Theme }) {
   const handleApplyAllFixes = () => {
     if (analysis?.kind !== 'findings') return
     let nextCode = code
+    let lineDelta = 0
     const newlyApplied: Record<string, boolean> = {}
     const nextErrors: Record<string, string> = {}
 
     for (const issue of analysis.issues) {
       if (appliedFixes[issue.id]) continue
-      const locatedLine =
+      const originalLocated =
         locatedIssues.find((candidate) => candidate?.id === issue.id)?.line ??
         issue.line
+      const preferredLine = locateLineInCode(
+        nextCode,
+        issue.anchor,
+        Math.max(1, originalLocated + lineDelta),
+      )
       const patched = replaceUnique(
         nextCode,
         issue.fix.before,
         issue.fix.after,
-        locatedLine,
+        preferredLine,
       )
       if (patched === null) {
         nextErrors[issue.id] =
           'Không tìm thấy duy nhất đoạn code cần sửa; bỏ qua bản vá này.'
         continue
       }
+      const prevLineCount = nextCode.split(/\r?\n/).length
+      const nextLineCount = patched.split(/\r?\n/).length
+      lineDelta += nextLineCount - prevLineCount
       nextCode = patched
       newlyApplied[issue.id] = true
     }
@@ -840,6 +991,8 @@ function DebuggerPage({ theme }: { theme: Theme }) {
   }
 
   const handleClearCode = () => {
+    runControllerRef.current?.abort()
+    runControllerRef.current = null
     setCode('')
     setUploadedCodeName('')
     setCodeUploadError('')
@@ -848,6 +1001,7 @@ function DebuggerPage({ theme }: { theme: Theme }) {
     setSelectedIssueId(null)
     setAppliedFixes({})
     setFixErrors({})
+    setCopyFeedback({})
     setRunError(null)
     setRunStatus('idle')
   }
@@ -940,11 +1094,32 @@ function DebuggerPage({ theme }: { theme: Theme }) {
   const appliedFixCount = resultIssues.filter(
     (issue) => Boolean(appliedFixes[issue.id]),
   ).length
-  const pendingApplicableCount = resultIssues.filter(
-    (issue) =>
-      !appliedFixes[issue.id] &&
-      replaceUnique(code, issue.fix.before, issue.fix.after) !== null,
-  ).length
+  const pendingApplicableCount = resultIssues.filter((issue) => {
+    if (appliedFixes[issue.id]) return false
+    const locatedLine =
+      locatedIssues.find((candidate) => candidate?.id === issue.id)?.line ??
+      issue.line
+    return (
+      replaceUnique(code, issue.fix.before, issue.fix.after, locatedLine) !==
+      null
+    )
+  }).length
+  const codeTooLong = code.length > MAX_CODE_CHARS
+  const statementTooLong = statement.length > MAX_STATEMENT_CHARS
+  const tooManyFailedTests = failedTests.length > MAX_FAILED_TESTS
+  const oversizedTestFieldIndex = failedTests.findIndex(
+    (test) =>
+      test.input.length > MAX_TEST_FIELD_CHARS ||
+      test.expected.length > MAX_TEST_FIELD_CHARS ||
+      test.actual.length > MAX_TEST_FIELD_CHARS,
+  )
+  const chatContext = useMemo(
+    () =>
+      clampChatContext(
+        `Đề bài:\n${currentInput.statement || '(chưa cung cấp)'}\nNgôn ngữ: ${currentInput.language}\nCode:\n${currentInput.code}\nTest thất bại:\n${JSON.stringify(currentInput.failedTests)}\nKết quả phân tích:\n${analysis ? JSON.stringify(analysis) : '(chưa có)'}`,
+      ),
+    [analysis, currentInput],
+  )
 
   return (
     <div
@@ -1216,8 +1391,18 @@ function DebuggerPage({ theme }: { theme: Theme }) {
                     <FileText size={14} aria-hidden="true" />
                     Nhập hoặc dán văn bản thuần
                   </span>
-                  <span>{statement.length.toLocaleString('vi-VN')} ký tự</span>
+                  <span>
+                    {statement.length.toLocaleString('vi-VN')} /{' '}
+                    {MAX_STATEMENT_CHARS.toLocaleString('vi-VN')} ký tự
+                  </span>
                 </div>
+                {statementTooLong && (
+                  <p className="debugger-inline-error" role="alert">
+                    Đề bài vượt quá giới hạn{' '}
+                    {MAX_STATEMENT_CHARS.toLocaleString('vi-VN')} ký tự. Hãy rút
+                    gọn trước khi tìm lỗi.
+                  </p>
+                )}
               </div>
             </div>
           )}
@@ -1306,14 +1491,27 @@ function DebuggerPage({ theme }: { theme: Theme }) {
                   type="button"
                   className="debugger-add-test"
                   onClick={addFailedTest}
+                  disabled={failedTests.length >= MAX_FAILED_TESTS}
                 >
                   <Plus size={15} aria-hidden="true" />
-                  Thêm test
+                  Thêm test ({failedTests.length}/{MAX_FAILED_TESTS})
                 </button>
                 <p className="debugger-test-hint">
                   Test thất bại giúp khoanh vùng chính xác hơn là chỉ đọc code.
                 </p>
               </div>
+              {tooManyFailedTests && (
+                <p className="debugger-inline-error" role="alert">
+                  Chỉ hỗ trợ tối đa {MAX_FAILED_TESTS} test thất bại mỗi lần
+                  phân tích.
+                </p>
+              )}
+              {oversizedTestFieldIndex >= 0 && (
+                <p className="debugger-inline-error" role="alert">
+                  Test {oversizedTestFieldIndex + 1} có ô vượt quá{' '}
+                  {MAX_TEST_FIELD_CHARS.toLocaleString('vi-VN')} ký tự.
+                </p>
+              )}
             </div>
           )}
 
@@ -1418,6 +1616,14 @@ function DebuggerPage({ theme }: { theme: Theme }) {
             </div>
           )}
 
+          {activeInputSection === 'code' && codeTooLong && (
+            <p className="code-upload-message is-error" role="alert">
+              Code vượt quá giới hạn {MAX_CODE_CHARS.toLocaleString('vi-VN')} ký
+              tự (hiện tại {code.length.toLocaleString('vi-VN')} ký tự). Hãy rút
+              gọn trước khi tìm lỗi.
+            </p>
+          )}
+
           {activeInputSection === 'code' && isEmpty && (
             <div className="debugger-empty-code" role="note">
               <Code2 size={15} aria-hidden="true" />
@@ -1425,14 +1631,15 @@ function DebuggerPage({ theme }: { theme: Theme }) {
             </div>
           )}
 
-          {activeInputSection === 'code' && (
-            <div
-              className="debugger-editor-wrap"
-              id="debugger-input-panel-code"
-              role="tabpanel"
-              aria-labelledby="debugger-input-tab-code"
-            >
-              <MonacoEditor
+          <div
+            className="debugger-editor-wrap"
+            id="debugger-input-panel-code"
+            role="tabpanel"
+            aria-labelledby="debugger-input-tab-code"
+            hidden={activeInputSection !== 'code'}
+            style={activeInputSection !== 'code' ? { display: 'none' } : undefined}
+          >
+            <MonacoEditor
               height="100%"
               language={language}
               theme={
@@ -1453,9 +1660,8 @@ function DebuggerPage({ theme }: { theme: Theme }) {
                   Đang mở trình soạn thảo…
                 </div>
               }
-              />
-            </div>
-          )}
+            />
+          </div>
 
           {activeInputSection === 'code' && (
             <footer className="debugger-editor-footer">
@@ -1573,6 +1779,28 @@ function DebuggerPage({ theme }: { theme: Theme }) {
                   </div>
                 )}
 
+              {runStatus === 'idle' && !analysis && !isEmpty && (
+                <div className="debugger-empty-results">
+                  <span className="debugger-empty-mark" aria-hidden="true">
+                    <Play size={18} />
+                  </span>
+                  <h3>Sẵn sàng tìm lỗi</h3>
+                  <p>
+                    Bấm <strong>Tìm lỗi</strong> hoặc nhấn{' '}
+                    <strong>Ctrl+Enter</strong> để AI phân tích code và khoanh
+                    vùng từng dòng lỗi.
+                  </p>
+                  <button
+                    type="button"
+                    className="debugger-button debugger-button--primary"
+                    onClick={() => void runAnalysis()}
+                  >
+                    <Play size={15} fill="currentColor" aria-hidden="true" />
+                    Tìm lỗi ngay
+                  </button>
+                </div>
+              )}
+
               {runStatus !== 'error' &&
                 analysis?.kind === 'no-clear-findings' && (
                   <section className="debugger-no-findings" role="status">
@@ -1647,13 +1875,13 @@ function DebuggerPage({ theme }: { theme: Theme }) {
                     )}
 
                     <div className="debugger-issue-list" aria-label="Danh sách lỗi">
-                      {analysis.issues.map((issue) => {
+                      {analysis.issues.map((issue, issueIndex) => {
                         const isSelected = issue.id === selectedIssueId
-                        const currentIssue = resolvedIssues.find(
-                          (candidate) => candidate.id === issue.id,
-                        )
+                        const currentIssue = locatedIssues[issueIndex]
                         const line = currentIssue?.line ?? issue.line
                         const isApplied = Boolean(appliedFixes[issue.id])
+                        const isIssueUnresolved =
+                          !isApplied && currentIssue === null
                         const canApply = isApplied
                           ? replaceUnique(
                               code,
@@ -1671,7 +1899,7 @@ function DebuggerPage({ theme }: { theme: Theme }) {
                           confidenceIcons[issue.confidence]
                         return (
                           <article
-                            className={`debugger-issue${isSelected ? ' debugger-issue--selected' : ''}${hasUnresolvedAnchors ? ' debugger-issue--stale' : ''}`}
+                            className={`debugger-issue${isSelected ? ' debugger-issue--selected' : ''}${isIssueUnresolved ? ' debugger-issue--stale' : ''}`}
                             key={issue.id}
                             ref={(node) => {
                               if (node) issueCardRefs.current.set(issue.id, node)
@@ -1696,15 +1924,17 @@ function DebuggerPage({ theme }: { theme: Theme }) {
                                 type="button"
                                 className="debugger-line-chip"
                                 onClick={() => navigateToIssue(issue.id)}
-                                disabled={hasUnresolvedAnchors}
+                                disabled={isIssueUnresolved || isApplied}
                                 aria-label={
-                                  hasUnresolvedAnchors
+                                  isIssueUnresolved
                                     ? `Vị trí cũ, dòng ${line}`
-                                    : `Đi tới dòng ${line}`
+                                    : isApplied
+                                      ? `Đã áp dụng sửa ở dòng ${line}`
+                                      : `Đi tới dòng ${line}`
                                 }
                               >
                                 Dòng {line}
-                                {hasUnresolvedAnchors && ' · cũ'}
+                                {isIssueUnresolved && ' · cũ'}
                               </button>
                             </div>
 
@@ -1714,7 +1944,7 @@ function DebuggerPage({ theme }: { theme: Theme }) {
                               aria-label={`${issue.kind}, dòng ${line}, độ chắc chắn ${confidenceLabels[issue.confidence]}`}
                               aria-pressed={isSelected}
                               onClick={() => navigateToIssue(issue.id)}
-                              disabled={hasUnresolvedAnchors}
+                              disabled={isIssueUnresolved || isApplied}
                             >
                               {issue.explanation}
                             </button>
@@ -1819,9 +2049,9 @@ function DebuggerPage({ theme }: { theme: Theme }) {
       </section>
       <SolverChatPanel
         open={chatOpen}
-        hasSolution={hasCurrentAnalysis}
+        hasSolution={canUseChat}
         problemTitle={statement.trim() || 'Code hiện tại'}
-        context={`Đề bài:\n${currentInput.statement || '(chưa cung cấp)'}\nNgôn ngữ: ${currentInput.language}\nCode:\n${currentInput.code}\nTest thất bại:\n${JSON.stringify(currentInput.failedTests)}\nKết quả phân tích:\n${analysis ? JSON.stringify(analysis) : '(chưa có)'}`}
+        context={chatContext}
         variant="debugger"
         width={chatWidth}
         expanded={chatExpanded}

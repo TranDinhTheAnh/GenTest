@@ -136,6 +136,47 @@ export function createLearningProfileService(
         issues: significantIssues,
       })
 
+      const latestProfile = await repository.getByUserId(userId)
+      // Profile was deleted/reset while AI synthesis was running; do not resurrect it.
+      if (previousProfile && !latestProfile) {
+        return null
+      }
+
+      const concurrentUpdate =
+        (previousProfile &&
+          latestProfile &&
+          (latestProfile.updatedAt !== previousProfile.updatedAt ||
+            latestProfile.analysisCount !== previousProfile.analysisCount)) ||
+        (!previousProfile && latestProfile !== null)
+
+      if (concurrentUpdate && latestProfile) {
+        const mergedWeaknesses = new Map<string, LearningWeakness>()
+        for (const item of latestProfile.weaknesses) {
+          mergedWeaknesses.set(item.kind, { ...item })
+        }
+        for (const item of next.weaknesses) {
+          const existing = mergedWeaknesses.get(item.kind)
+          if (existing) {
+            mergedWeaknesses.set(item.kind, {
+              ...item,
+              count: Math.max(existing.count, item.count),
+            })
+          } else {
+            mergedWeaknesses.set(item.kind, { ...item })
+          }
+        }
+        return repository.upsert({
+          userId,
+          weaknesses: [...mergedWeaknesses.values()].slice(0, 6),
+          improvementPlan: (next.improvementPlan.length > 0
+            ? next.improvementPlan
+            : latestProfile.improvementPlan
+          ).slice(0, 5),
+          analysisCount: latestProfile.analysisCount + 1,
+          updatedAt: now(),
+        })
+      }
+
       return repository.upsert({
         userId,
         weaknesses: next.weaknesses.slice(0, 6),

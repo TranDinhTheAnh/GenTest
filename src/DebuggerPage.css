@@ -204,7 +204,7 @@
   border-color: var(--panel-border);
   color: var(--app-link);
   background: var(--app-canvas);
-  box-shadow: 0 2px 8px var(--shadow);
+  box-shadow: 0 2px 8px var(--app-shadow);
 }
 
 .debugger-input-tabs button > span {
@@ -421,6 +421,7 @@
 .debugger-editor-toolbar {
   display: flex;
   min-height: 48px;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-sm);
@@ -431,8 +432,13 @@
 .debugger-editor-navigation,
 .debugger-run-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-sm);
+}
+
+.debugger-run-actions {
+  margin-left: auto;
 }
 
 .debugger-editor-navigation > span {
@@ -1269,7 +1275,7 @@
   .debugger-chat-mobile-tabs {
     position: sticky;
     z-index: 5;
-    top: -25px;
+    top: 0;
     display: flex;
     grid-column: 1;
     grid-row: 1;

@@ -1,8 +1,9 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   CheckCircle2,
   KeyRound,
   LogIn,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   UserRound,
@@ -36,11 +37,15 @@ function getInitials(name: string): string {
 export default function AccountPage({
   user,
   theme,
+  isActive = true,
+  impersonator = null,
   onUserChange,
   onOpenAuthModal,
 }: {
   user: AuthUser | null
   theme: 'dark' | 'light'
+  isActive?: boolean
+  impersonator?: { id?: string; name?: string; email?: string } | null
   onUserChange: (user: AuthUser) => void
   onOpenAuthModal: () => void
 }) {
@@ -61,7 +66,7 @@ export default function AccountPage({
   const [members, setMembers] = useState<AuthUser[]>([])
   const [loadingMembers, setLoadingMembers] = useState(false)
   const [membersError, setMembersError] = useState<string | null>(null)
-  const [updatingRoleId, setUpdatingRoleId] = useState<string | null>(null)
+  const [updatingRoleIds, setUpdatingRoleIds] = useState<Set<string>>(() => new Set())
 
   const [learningProfile, setLearningProfile] =
     useState<LearningProfile | null>(null)
@@ -72,6 +77,41 @@ export default function AccountPage({
 
   const teacher = isTeacher(user)
   const userId = user?.id ?? null
+  const currentUserIdRef = useRef<string | null>(userId)
+  const learningReqIdRef = useRef(0)
+  const membersReqIdRef = useRef(0)
+  const prevIsActiveRef = useRef(isActive)
+
+  useEffect(() => {
+    currentUserIdRef.current = userId
+  }, [userId])
+
+  const [prevUserId, setPrevUserId] = useState<string | null>(userId)
+  if (userId !== prevUserId) {
+    setPrevUserId(userId)
+    setActiveTab('profile')
+    setCurrentPassword('')
+    setNewPassword('')
+    setConfirmPassword('')
+    setProfileMessage(null)
+    setProfileError(null)
+    setSavingProfile(false)
+    setSecurityMessage(null)
+    setSecurityError(null)
+    setSavingPassword(false)
+    setMembers([])
+    setLoadingMembers(false)
+    setMembersError(null)
+    setUpdatingRoleIds(new Set())
+    setLearningProfile(null)
+    setLoadingLearningProfile(false)
+    setLearningProfileError(null)
+  }
+
+  if (!teacher && activeTab === 'members') {
+    setActiveTab('profile')
+  }
+
   const userKey = `${userId ?? ''}\0${user?.name ?? ''}\0${user?.organization ?? ''}`
   const [prevUserKey, setPrevUserKey] = useState(userKey)
   if (userKey !== prevUserKey) {
@@ -79,6 +119,28 @@ export default function AccountPage({
     setName(user?.name ?? '')
     setOrganization(user?.organization ?? '')
   }
+
+  const fetchLearningProfile = useCallback(async () => {
+    const reqId = ++learningReqIdRef.current
+    setLoadingLearningProfile(true)
+    setLearningProfileError(null)
+    try {
+      const profile = await authService.getMyLearningProfile()
+      if (reqId !== learningReqIdRef.current) return
+      setLearningProfile(profile)
+    } catch (err) {
+      if (reqId !== learningReqIdRef.current) return
+      setLearningProfileError(
+        err instanceof Error
+          ? err.message
+          : 'Không thể tải phân tích học tập.',
+      )
+    } finally {
+      if (reqId === learningReqIdRef.current) {
+        setLoadingLearningProfile(false)
+      }
+    }
+  }, [])
 
   const learningProfileKey =
     userId && !teacher && activeTab === 'profile' ? userId : null
@@ -93,14 +155,14 @@ export default function AccountPage({
 
   useEffect(() => {
     if (!learningProfileKey) return
-    let active = true
+    const reqId = ++learningReqIdRef.current
     authService
       .getMyLearningProfile()
       .then((profile) => {
-        if (active) setLearningProfile(profile)
+        if (reqId === learningReqIdRef.current) setLearningProfile(profile)
       })
       .catch((err) => {
-        if (active) {
+        if (reqId === learningReqIdRef.current) {
           setLearningProfileError(
             err instanceof Error
               ? err.message
@@ -109,12 +171,38 @@ export default function AccountPage({
         }
       })
       .finally(() => {
-        if (active) setLoadingLearningProfile(false)
+        if (reqId === learningReqIdRef.current) setLoadingLearningProfile(false)
       })
     return () => {
-      active = false
+      if (learningReqIdRef.current === reqId) learningReqIdRef.current += 1
     }
   }, [learningProfileKey])
+
+  useEffect(() => {
+    const wasActive = prevIsActiveRef.current
+    prevIsActiveRef.current = isActive
+    if (!wasActive && isActive && learningProfileKey) {
+      void fetchLearningProfile()
+    }
+  }, [isActive, learningProfileKey, fetchLearningProfile])
+
+  const fetchMembers = useCallback(async () => {
+    const reqId = ++membersReqIdRef.current
+    setLoadingMembers(true)
+    setMembersError(null)
+    try {
+      const list = await authService.listUsers()
+      if (reqId !== membersReqIdRef.current) return
+      setMembers(list)
+    } catch (err) {
+      if (reqId !== membersReqIdRef.current) return
+      setMembersError(
+        err instanceof Error ? err.message : 'Không thể tải danh sách thành viên.',
+      )
+    } finally {
+      if (reqId === membersReqIdRef.current) setLoadingMembers(false)
+    }
+  }, [])
 
   const membersKey = userId && teacher && activeTab === 'members' ? userId : null
   const [prevMembersKey, setPrevMembersKey] = useState<string | null>(null)
@@ -128,24 +216,24 @@ export default function AccountPage({
 
   useEffect(() => {
     if (!membersKey) return
-    let active = true
+    const reqId = ++membersReqIdRef.current
     authService
       .listUsers()
       .then((list) => {
-        if (active) setMembers(list)
+        if (reqId === membersReqIdRef.current) setMembers(list)
       })
       .catch((err) => {
-        if (active) {
+        if (reqId === membersReqIdRef.current) {
           setMembersError(
             err instanceof Error ? err.message : 'Không thể tải danh sách thành viên.',
           )
         }
       })
       .finally(() => {
-        if (active) setLoadingMembers(false)
+        if (reqId === membersReqIdRef.current) setLoadingMembers(false)
       })
     return () => {
-      active = false
+      if (membersReqIdRef.current === reqId) membersReqIdRef.current += 1
     }
   }, [membersKey])
 
@@ -180,57 +268,95 @@ export default function AccountPage({
     event.preventDefault()
     setProfileError(null)
     setProfileMessage(null)
+    const trimmedName = name.trim()
+    if (trimmedName.length < 2) {
+      setProfileError('Họ và tên phải có ít nhất 2 ký tự.')
+      return
+    }
+    const saveUserId = user.id
     setSavingProfile(true)
     try {
-      const updated = await authService.updateProfile({ name, organization })
+      const updated = await authService.updateProfile({
+        name: trimmedName,
+        organization: organization.trim(),
+      })
+      if (currentUserIdRef.current !== saveUserId) return
       onUserChange(updated)
       setProfileMessage('Đã lưu thông tin hồ sơ.')
     } catch (err) {
+      if (currentUserIdRef.current !== saveUserId) return
       setProfileError(
         err instanceof Error ? err.message : 'Không thể lưu hồ sơ.',
       )
     } finally {
-      setSavingProfile(false)
+      if (currentUserIdRef.current === saveUserId) {
+        setSavingProfile(false)
+      }
     }
   }
 
   const handleChangePassword = async (event: FormEvent) => {
     event.preventDefault()
+    if (impersonator) return
     setSecurityError(null)
     setSecurityMessage(null)
     if (newPassword !== confirmPassword) {
       setSecurityError('Mật khẩu xác nhận không khớp.')
       return
     }
+    const saveUserId = user.id
     setSavingPassword(true)
     try {
       await authService.changePassword({ currentPassword, newPassword })
+      if (currentUserIdRef.current !== saveUserId) return
       setCurrentPassword('')
       setNewPassword('')
       setConfirmPassword('')
       setSecurityMessage('Đã đổi mật khẩu thành công.')
     } catch (err) {
+      if (currentUserIdRef.current !== saveUserId) return
       setSecurityError(
         err instanceof Error ? err.message : 'Không thể đổi mật khẩu.',
       )
     } finally {
-      setSavingPassword(false)
+      if (currentUserIdRef.current === saveUserId) {
+        setSavingPassword(false)
+      }
     }
   }
 
   const handleToggleRole = async (member: AuthUser) => {
     const nextRole: UserRole = member.role === 'teacher' ? 'student' : 'teacher'
-    setUpdatingRoleId(member.id)
+    const actionLabel =
+      nextRole === 'teacher'
+        ? `Cấp quyền Giáo viên cho "${member.name}"?`
+        : `Chuyển "${member.name}" về vai trò Học sinh?`
+    if (!window.confirm(actionLabel)) return
+
+    const requestUserId = user.id
+    setUpdatingRoleIds((prev) => {
+      const next = new Set(prev)
+      next.add(member.id)
+      return next
+    })
     setMembersError(null)
     try {
       const updated = await authService.updateUserRole(member.id, nextRole)
+      if (currentUserIdRef.current !== requestUserId) return
       setMembers((prev) => prev.map((item) => (item.id === updated.id ? updated : item)))
     } catch (err) {
+      if (currentUserIdRef.current !== requestUserId) return
       setMembersError(
         err instanceof Error ? err.message : 'Không thể cập nhật vai trò.',
       )
     } finally {
-      setUpdatingRoleId(null)
+      if (currentUserIdRef.current === requestUserId) {
+        setUpdatingRoleIds((prev) => {
+          const next = new Set(prev)
+          next.delete(member.id)
+          return next
+        })
+      }
     }
   }
 
@@ -250,9 +376,11 @@ export default function AccountPage({
       </header>
 
       <div className="account-glass-layout">
-        <nav className="account-glass-tabs" aria-label="Mục tài khoản">
+        <nav className="account-glass-tabs" role="tablist" aria-label="Mục tài khoản">
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'profile'}
             className={
               activeTab === 'profile'
                 ? 'account-glass-tab account-glass-tab--active'
@@ -265,6 +393,8 @@ export default function AccountPage({
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'security'}
             className={
               activeTab === 'security'
                 ? 'account-glass-tab account-glass-tab--active'
@@ -278,6 +408,8 @@ export default function AccountPage({
           {teacher && (
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'members'}
               className={
                 activeTab === 'members'
                   ? 'account-glass-tab account-glass-tab--active'
@@ -319,6 +451,7 @@ export default function AccountPage({
                       onChange={(event) => {
                         setName(event.target.value)
                         setProfileMessage(null)
+                        setProfileError(null)
                       }}
                     />
                   </div>
@@ -342,6 +475,7 @@ export default function AccountPage({
                       onChange={(event) => {
                         setOrganization(event.target.value)
                         setProfileMessage(null)
+                        setProfileError(null)
                       }}
                     />
                   </div>
@@ -353,7 +487,7 @@ export default function AccountPage({
                 <span>
                   {teacher
                     ? 'Quyền Giáo viên: toàn quyền sử dụng công cụ, quản lý vai trò thành viên và thêm/xóa mục Bài tập.'
-                    : 'Quyền Học sinh: toàn quyền sử dụng các công cụ. Riêng mục Bài tập (sắp ra mắt) chỉ Giáo viên được thêm hoặc xóa.'}
+                    : 'Quyền Học sinh: toàn quyền sử dụng các công cụ. Riêng mục Bài tập chỉ Giáo viên được thêm hoặc xóa.'}
                 </span>
               </div>
 
@@ -413,6 +547,7 @@ export default function AccountPage({
                     profile={learningProfile}
                     loading={loadingLearningProfile}
                     error={learningProfileError}
+                    headingTag="h3"
                     emptyHint='Chưa có dữ liệu phân tích. Hãy thử bấm "Tìm lỗi" ở trang Tìm lỗi để AI tự động xây dựng lộ trình khắc phục cho bạn.'
                   />
                 </section>
@@ -428,6 +563,17 @@ export default function AccountPage({
                 <p>Sử dụng mật khẩu tối thiểu 8 ký tự để bảo vệ tài khoản.</p>
               </div>
 
+              {impersonator && (
+                <div className="account-glass-permission-note" role="alert">
+                  <ShieldCheck size={16} aria-hidden="true" />
+                  <span>
+                    Bạn đang đăng nhập dưới quyền học sinh
+                    {impersonator.name ? ` (từ tài khoản Giáo viên ${impersonator.name})` : ''}.
+                    Tính năng đổi mật khẩu tạm khóa trong phiên xem hộ.
+                  </span>
+                </div>
+              )}
+
               <div className="account-glass-grid">
                 <label className="auth-field account-glass-field--wide">
                   <span>Mật khẩu hiện tại</span>
@@ -435,9 +581,15 @@ export default function AccountPage({
                     <input
                       type="password"
                       required
+                      maxLength={128}
+                      disabled={Boolean(impersonator) || savingPassword}
                       autoComplete="current-password"
                       value={currentPassword}
-                      onChange={(event) => setCurrentPassword(event.target.value)}
+                      onChange={(event) => {
+                        setCurrentPassword(event.target.value)
+                        setSecurityError(null)
+                        setSecurityMessage(null)
+                      }}
                     />
                   </div>
                 </label>
@@ -448,9 +600,15 @@ export default function AccountPage({
                       type="password"
                       required
                       minLength={8}
+                      maxLength={128}
+                      disabled={Boolean(impersonator) || savingPassword}
                       autoComplete="new-password"
                       value={newPassword}
-                      onChange={(event) => setNewPassword(event.target.value)}
+                      onChange={(event) => {
+                        setNewPassword(event.target.value)
+                        setSecurityError(null)
+                        setSecurityMessage(null)
+                      }}
                     />
                   </div>
                 </label>
@@ -461,9 +619,15 @@ export default function AccountPage({
                       type="password"
                       required
                       minLength={8}
+                      maxLength={128}
+                      disabled={Boolean(impersonator) || savingPassword}
                       autoComplete="new-password"
                       value={confirmPassword}
-                      onChange={(event) => setConfirmPassword(event.target.value)}
+                      onChange={(event) => {
+                        setConfirmPassword(event.target.value)
+                        setSecurityError(null)
+                        setSecurityMessage(null)
+                      }}
                     />
                   </div>
                 </label>
@@ -485,7 +649,7 @@ export default function AccountPage({
                 <button
                   type="submit"
                   className="button button--primary"
-                  disabled={savingPassword}
+                  disabled={Boolean(impersonator) || savingPassword}
                 >
                   {savingPassword ? 'Đang cập nhật…' : 'Cập nhật mật khẩu'}
                 </button>
@@ -502,17 +666,30 @@ export default function AccountPage({
               </div>
 
               {membersError && (
-                <p className="auth-error" role="alert">
-                  {membersError}
-                </p>
+                <div className="auth-error" role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                  <span>{membersError}</span>
+                  <button
+                    type="button"
+                    className="button button--secondary"
+                    onClick={() => void fetchMembers()}
+                  >
+                    <RefreshCw size={14} aria-hidden="true" />
+                    <span>Thử lại</span>
+                  </button>
+                </div>
               )}
 
               {loadingMembers ? (
                 <p className="account-glass-muted">Đang tải danh sách thành viên…</p>
+              ) : members.length === 0 ? (
+                <p className="account-glass-muted">
+                  {membersError ? 'Không thể hiển thị danh sách thành viên.' : 'Chưa có thành viên nào.'}
+                </p>
               ) : (
                 <ul className="account-members-list">
                   {members.map((member) => {
                     const isSelf = member.id === user.id
+                    const isUpdating = updatingRoleIds.has(member.id)
                     return (
                       <li key={member.id} className="account-member-row">
                         <span className="account-member-avatar" aria-hidden="true">
@@ -531,10 +708,10 @@ export default function AccountPage({
                         <button
                           type="button"
                           className="button button--secondary account-role-btn"
-                          disabled={isSelf || updatingRoleId === member.id}
-                          onClick={() => handleToggleRole(member)}
+                          disabled={isSelf || isUpdating}
+                          onClick={() => void handleToggleRole(member)}
                         >
-                          {updatingRoleId === member.id
+                          {isUpdating
                             ? 'Đang cập nhật…'
                             : member.role === 'teacher'
                               ? 'Chuyển về Học sinh'

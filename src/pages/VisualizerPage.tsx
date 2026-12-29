@@ -35,6 +35,7 @@ import {
   type StepAction,
 } from '../lib/visualizer/algorithms'
 import CatalogModal from '../components/visualizer/CatalogModal'
+import { ErrorBoundary } from '../components/ErrorBoundary'
 import {
   codeSnippets,
   sampleCode,
@@ -99,13 +100,14 @@ export default function VisualizerPage({
   const algorithm = algorithms.find((a) => a.id === algoId) ?? algorithms[0]
   const topicSiblings = useMemo(() => getTopicSiblings(algorithms, algorithm.id), [algorithm.id])
   const [params, setParams] = useState<Record<string, string>>(() => defaultParams(algorithm))
-  const lastInitialAlgoRef = useRef<string | undefined>(initialAlgo)
+  const [prevInitialAlgo, setPrevInitialAlgo] = useState<string | undefined>(initialAlgo)
+  const [runRevision, setRunRevision] = useState(0)
 
   const [code, setCode] = useState(sampleCode)
   const [activeSnippetId, setActiveSnippetId] = useState(codeSnippets[0].id)
   const [input, setInput] = useState('')
   const [editing, setEditing] = useState(false)
-  const [trace, setTrace] = useState<TraceResult | undefined>(() => traceProgram(sampleCode))
+  const [trace, setTrace] = useState<TraceResult | undefined>(undefined)
   const [tracedCode, setTracedCode] = useState(sampleCode)
 
   const [index, setIndex] = useState(0)
@@ -120,6 +122,23 @@ export default function VisualizerPage({
   // Active learning: Predict Mode
   const [predictMode, setPredictMode] = useState(false)
   const [answers, setAnswers] = useState<Record<number, number>>({})
+
+  if (initialAlgo !== prevInitialAlgo) {
+    setPrevInitialAlgo(initialAlgo)
+    if (initialAlgo) {
+      const match = algorithms.find((a) => a.id === initialAlgo)
+      if (match) {
+        setMode('sample')
+        setAlgoId(match.id)
+        setParams(defaultParams(match))
+        setOpenPopover(null)
+        setIndex(0)
+        setPlaying(false)
+        setAnswers({})
+        setRunRevision((r) => r + 1)
+      }
+    }
+  }
 
   const activeLineRef = useRef<HTMLDivElement | null>(null)
   const studioRef = useRef<HTMLElement | null>(null)
@@ -190,32 +209,19 @@ export default function VisualizerPage({
     setAnswers({})
   }, [])
 
-  useEffect(() => {
-    if (!initialAlgo || initialAlgo === lastInitialAlgoRef.current) {
-      lastInitialAlgoRef.current = initialAlgo
-      return
-    }
-    const match = algorithms.find((a) => a.id === initialAlgo)
-    lastInitialAlgoRef.current = initialAlgo
-    if (!match) return
-    setMode('sample')
-    setAlgoId(match.id)
-    setParams(defaultParams(match))
-    setOpenPopover(null)
-    resetPlayback()
-  }, [initialAlgo, resetPlayback])
-
   const chooseAlgorithm = (id: string) => {
     const next = algorithms.find((a) => a.id === id) ?? algorithms[0]
     setMode('sample')
     setAlgoId(next.id)
     setParams(defaultParams(next))
     setOpenPopover(null)
+    setRunRevision((r) => r + 1)
     resetPlayback()
   }
 
   const changeParam = (key: string, value: string) => {
     setParams((current) => ({ ...current, [key]: value }))
+    setRunRevision((r) => r + 1)
     resetPlayback()
   }
 
@@ -224,6 +230,7 @@ export default function VisualizerPage({
       const result = traceProgram(source, stdinValue)
       setTrace(result)
       setTracedCode(source)
+      setRunRevision((r) => r + 1)
       resetPlayback()
       setEditing(result.steps.length === 0)
       activityStore.record({
@@ -252,6 +259,7 @@ export default function VisualizerPage({
   useEffect(() => {
     if (!isActive) return
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return
       if (event.key === 'Escape') {
         if (openPopover) {
           setOpenPopover(null)
@@ -262,17 +270,20 @@ export default function VisualizerPage({
           return
         }
       }
+      if (openPopover === 'catalog') return
       const target = event.target as HTMLElement | null
       if (
         target &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
           target.isContentEditable ||
           target.closest('.monaco-editor'))
       ) {
         return
       }
       if (event.code === 'Space') {
+        if (target?.closest('button, a, summary')) return
         event.preventDefault()
         if (!hasSteps || pendingQuestion) return
         if (atEnd) {
@@ -685,6 +696,10 @@ export default function VisualizerPage({
               onClick={() => {
                 setMode('custom')
                 setOpenPopover(null)
+                if (!trace) {
+                  setTrace(traceProgram(code, input))
+                  setTracedCode(code)
+                }
                 resetPlayback()
               }}
             >
@@ -828,21 +843,26 @@ export default function VisualizerPage({
             </div>
 
             {step ? (
-              <Suspense fallback={<div className="viz-stage-loading">Đang dựng sân khấu 3D…</div>}>
-                <Scene3D
-                  sceneKey={custom ? `custom-${tracedCode.length}-${steps.length}` : algorithm.id}
-                  stepIndex={safeIndex}
-                  flow={custom ? undefined : algorithm.flow}
-                  callNodes={callNodes}
-                  steps={steps}
-                  step={step}
-                  visited={visited}
-                  theme={theme}
-                  cameraPreset={cameraPreset}
-                  cameraResetTick={cameraResetTick}
-                  isActive={isActive}
-                />
-              </Suspense>
+              <ErrorBoundary
+                sectionName="Sân khấu 3D"
+                resetKey={custom ? `custom-${runRevision}` : `${algorithm.id}-${runRevision}`}
+              >
+                <Suspense fallback={<div className="viz-stage-loading">Đang dựng sân khấu 3D…</div>}>
+                  <Scene3D
+                    sceneKey={custom ? `custom-${runRevision}` : `${algorithm.id}-${runRevision}`}
+                    stepIndex={safeIndex}
+                    flow={custom ? undefined : algorithm.flow}
+                    callNodes={callNodes}
+                    steps={steps}
+                    step={step}
+                    visited={visited}
+                    theme={theme}
+                    cameraPreset={cameraPreset}
+                    cameraResetTick={cameraResetTick}
+                    isActive={isActive}
+                  />
+                </Suspense>
+              </ErrorBoundary>
             ) : (
               <div className="viz-stage-loading">Chưa có bước mô phỏng.</div>
             )}
@@ -865,11 +885,14 @@ export default function VisualizerPage({
                     }
                     return (
                       <button
-                        key={opt}
+                        key={optIdx}
                         type="button"
                         disabled={answeredChoice !== undefined}
                         className={`viz-predict-opt${stateClass}`}
-                        onClick={() => setAnswers((prev) => ({ ...prev, [safeIndex]: optIdx }))}
+                        onClick={() => {
+                          setPlaying(false)
+                          setAnswers((prev) => ({ ...prev, [safeIndex]: optIdx }))
+                        }}
                       >
                         <span>{opt}</span>
                         {answeredChoice !== undefined && isCorrect && <CheckCircle2 size={15} aria-hidden="true" />}

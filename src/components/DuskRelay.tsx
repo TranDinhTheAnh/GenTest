@@ -18,7 +18,7 @@ export function DuskRelay({
   defaultChecked = false,
   onChange,
   bend = 32,
-  variant = 'showcase',
+  variant = 'compact',
   ariaLabel = 'Night mode',
   className,
 }: DuskRelayProps) {
@@ -42,39 +42,9 @@ export function DuskRelay({
     .filter(Boolean)
     .join(' ')
 
-  if (variant === 'compact') {
-    return (
-      <div className={rootClassName}>
-        <div className="world">
-          <button
-            className="pane"
-            type="button"
-            role="switch"
-            aria-label={ariaLabel}
-            aria-checked={night}
-            onClick={handleToggle}
-          >
-            <div className="sky" style={{ opacity: night ? 1 : 0 }} aria-hidden="true" />
-            <GlassOptic
-              liquid
-              tone={night ? 'dark' : 'light'}
-              power={bend}
-              blur={5}
-              tint={night ? '#10172755' : 'rgb(219 234 254 / 45%)'}
-            />
-            <Sun aria-hidden="true" />
-            <Moon aria-hidden="true" />
-            <i aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-    )
-  }
-
   return (
     <div className={rootClassName}>
       <div className="world">
-        <div className="sky" style={{ opacity: night ? 1 : 0 }} aria-hidden="true" />
         <button
           className="pane"
           type="button"
@@ -83,7 +53,14 @@ export function DuskRelay({
           aria-checked={night}
           onClick={handleToggle}
         >
-          <GlassOptic liquid power={bend} blur={5} tint="#10172755" />
+          <div className="sky" style={{ opacity: night ? 1 : 0 }} aria-hidden="true" />
+          <GlassOptic
+            liquid
+            tone={night ? 'dark' : 'light'}
+            power={bend}
+            blur={5}
+            tint={night ? '#10172755' : 'rgb(219 234 254 / 45%)'}
+          />
           <Sun aria-hidden="true" />
           <Moon aria-hidden="true" />
           <i aria-hidden="true" />

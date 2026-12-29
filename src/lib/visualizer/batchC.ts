@@ -209,9 +209,11 @@ const coinChange: Algorithm = {
         const c = coins[i - 1]
         if (x < c) continue
         comparisons++
-        const cand = dp[x - c] + 1
+        const cand = dp[x - c] >= INF ? INF : dp[x - c] + 1
         const better = cand < dp[x]
         const prevText = dp[x] >= INF ? '∞' : String(dp[x])
+        const srcText = dp[x - c] >= INF ? '∞' : String(dp[x - c])
+        const candText = cand >= INF ? '∞' : String(cand)
         if (better) {
           dp[x] = cand
           bestCoin = c
@@ -221,13 +223,13 @@ const coinChange: Algorithm = {
           line: 4,
           action: better ? 'assign' : 'compare',
           headline: better
-            ? `Tổng ${x}: dùng xu ${c} từ dp[${x - c}] (${dp[x - c]}) + 1 = ${cand} ✓`
-            : `Tổng ${x}: thử xu ${c} → dp[${x - c}] + 1 = ${cand} ≥ ${prevText} (giữ cũ)`,
+            ? `Tổng ${x}: dùng xu ${c} từ dp[${x - c}] (${srcText}) + 1 = ${candText} ✓`
+            : `Tổng ${x}: thử xu ${c} → dp[${x - c}] (${srcText}) + 1 = ${candText} ≥ ${prevText} (giữ cũ)`,
           note: better
-            ? `Cập nhật dp[${x}]: ${prevText} → ${cand}.`
+            ? `Cập nhật dp[${x}]: ${prevText} → ${candText}.`
             : `Không tốt hơn phương án hiện tại (${prevText} xu).`,
-          expr: { raw: 'dp[x - coin[i]] + 1 < dp[x]', evaluated: `dp[${x - c}] (${dp[x - c]}) + 1 < ${prevText}`, result: better },
-          delta: better ? [{ name: `dp[${x}]`, before: prevText, after: String(cand) }] : undefined,
+          expr: { raw: 'dp[x - coin[i]] + 1 < dp[x]', evaluated: `dp[${x - c}] (${srcText}) + 1 < ${prevText}`, result: better },
+          delta: better ? [{ name: `dp[${x}]`, before: prevText, after: candText }] : undefined,
           question:
             x === 6 && c === 3 && coins.includes(4)
               ? {
@@ -620,6 +622,7 @@ const segmentTreeAlgo: Algorithm = {
     let comparisons = 0
     let writes = 0
     let calls = 0
+    let askedCovered = false
     const steps: Step[] = [
       {
         line: 0,
@@ -662,13 +665,14 @@ const segmentTreeAlgo: Algorithm = {
           reason: 'Chính cơ chế cắt nhánh khi đoạn nằm trọn giúp mỗi tầng cây chỉ lấy tối đa 2 nút → tổng số nút ghé thăm là O(log n).',
           expr: { raw: 'ql <= l && r <= qr', evaluated: `${ql} <= ${l} && ${r} <= ${qr}`, result: true },
           question:
-            calls === 2
-              ? {
+            !askedCovered
+              ? ((askedCovered = true),
+                {
                   prompt: `Nút [${l}..${r}] nằm trọn bên trong đoạn truy vấn [${ql}..${qr}]. Segment Tree có cần gọi tiếp xuống 2 nút con không?`,
                   options: ['Không — trả về ngay giá trị tổng đã lưu ở nút này', 'Có — vẫn phải xuống tận các lá để cộng từng phần tử'],
                   correctIndex: 0,
                   explanation: `Nút [${l}..${r}] đã lưu sẵn tổng cả đoạn nên trả về ngay ${nd.value}, đó là lý do truy vấn đạt O(log n).`,
-                }
+                })
               : undefined,
           metrics: { comparisons, swaps: 0, writes, calls },
           vars: { nút: `[${l}..${r}]`, lấy_tổng: nd.value },

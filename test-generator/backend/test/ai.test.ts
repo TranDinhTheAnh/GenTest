@@ -26,6 +26,26 @@ const emptyProjectRepository: ProjectRepository = {
   },
 }
 
+async function registerTestUser(
+  app: Awaited<ReturnType<typeof createApp>>,
+  email = 'student@example.com',
+): Promise<string> {
+  const response = await app.inject({
+    method: 'POST',
+    url: '/api/auth/register',
+    payload: {
+      name: 'Test Student',
+      email,
+      password: 'Password123!',
+    },
+  })
+  assert.equal(response.statusCode, 201)
+  const setCookie = response.headers['set-cookie']
+  assert.ok(setCookie)
+  const header = Array.isArray(setCookie) ? setCookie[0] : setCookie
+  return header.split(';')[0]
+}
+
 function createChatService(reply: unknown) {
   return createDeepSeekAIService({
     apiKey: 'chat-secret',
@@ -1008,13 +1028,17 @@ test('solver route cancels provider work when the HTTP client disconnects', asyn
   })
   context.after(() => app.close())
 
+  const authCookie = await registerTestUser(app, 'cancel-test@example.com')
   const address = new URL(await app.listen({ host: '127.0.0.1', port: 0 }))
   const clientRequest = httpRequest({
     hostname: address.hostname,
     port: Number(address.port),
     path: '/api/v1/ai/solver/solve',
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: {
+      'content-type': 'application/json',
+      cookie: authCookie,
+    },
   })
   clientRequest.on('error', () => {})
   clientRequest.end(
@@ -1079,9 +1103,23 @@ test('AI routes validate inputs and return the configured service result', async
   })
   context.after(() => app.close())
 
+  const unauthenticatedChat = await app.inject({
+    method: 'POST',
+    url: '/api/v1/ai/chat',
+    payload: {
+      variant: 'solver',
+      context: 'Đề bài',
+      messages: [{ role: 'user', content: 'Giải thích.' }],
+    },
+  })
+  assert.equal(unauthenticatedChat.statusCode, 401)
+
+  const authCookie = await registerTestUser(app, 'routes-test@example.com')
+
   const solver = await app.inject({
     method: 'POST',
     url: '/api/v1/ai/solver/solve',
+    headers: { cookie: authCookie },
     payload: {
       statement: 'Cho dãy số, hãy tìm kết quả.',
       language: 'cpp17',
@@ -1104,6 +1142,7 @@ test('AI routes validate inputs and return the configured service result', async
   const explainer = await app.inject({
     method: 'POST',
     url: '/api/v1/ai/solver/explainer',
+    headers: { cookie: authCookie },
     payload: {
       problemStatement: 'Tính C(n, k) mod p.',
       idea: '[ĐOÁN] Dùng quy hoạch động.',
@@ -1124,14 +1163,18 @@ test('AI routes validate inputs and return the configured service result', async
   const explainerPreview = await app.inject({
     method: 'GET',
     url: `/api/v1/ai/chat-html/${explainerData.previewId}`,
-    headers: { cookie: explainerCookieHeader.split(';')[0] },
+    headers: { cookie: `${authCookie}; ${explainerCookieHeader.split(';')[0]}` },
   })
   assert.equal(explainerPreview.statusCode, 200)
-  assert.equal(explainerPreview.headers['content-security-policy'], "default-src 'none'; connect-src 'none'; navigate-to 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+  assert.equal(
+    explainerPreview.headers['content-security-policy'],
+    "sandbox allow-scripts; default-src 'none'; connect-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+  )
 
   const invalidSolver = await app.inject({
     method: 'POST',
     url: '/api/v1/ai/solver/solve',
+    headers: { cookie: authCookie },
     payload: {
       statement: 'Đề bài',
       language: 'unknown',
@@ -1163,7 +1206,10 @@ test('AI routes validate inputs and return the configured service result', async
   const uploaded = await app.inject({
     method: 'POST',
     url: '/api/v1/ai/solver/solve-with-attachment',
-    headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+    headers: {
+      'content-type': `multipart/form-data; boundary=${boundary}`,
+      cookie: authCookie,
+    },
     payload: upload,
   })
   assert.equal(uploaded.statusCode, 200)
@@ -1177,6 +1223,7 @@ test('AI routes validate inputs and return the configured service result', async
   const chat = await app.inject({
     method: 'POST',
     url: '/api/v1/ai/chat',
+    headers: { cookie: authCookie },
     payload: {
       variant: 'solver',
       context: 'Đề bài',
@@ -1198,7 +1245,7 @@ test('AI routes validate inputs and return the configured service result', async
   const previewResponse = await app.inject({
     method: 'GET',
     url: `/api/v1/ai/chat-html/${chatData.previewId}`,
-    headers: { cookie: chatSessionCookie },
+    headers: { cookie: `${authCookie}; ${chatSessionCookie}` },
   })
   assert.equal(previewResponse.statusCode, 200)
   assert.equal(previewResponse.body, chatData.html)
@@ -1213,7 +1260,7 @@ test('AI routes validate inputs and return the configured service result', async
   const previewHeadResponse = await app.inject({
     method: 'HEAD',
     url: `/api/v1/ai/chat-html/${chatData.previewId}`,
-    headers: { cookie: chatSessionCookie },
+    headers: { cookie: `${authCookie}; ${chatSessionCookie}` },
   })
   assert.equal(previewHeadResponse.statusCode, 200)
   assert.equal(previewHeadResponse.body, '')
@@ -1223,101 +1270,120 @@ test('AI routes validate inputs and return the configured service result', async
     previewResponse.headers['content-security-policy'],
   )
 
-  const chatHtmlApp = await createApp({
-    projectRepository: emptyProjectRepository,
-    aiService: createChatService({ html: '<!doctype html><html><head></head><body><script>window.ready=true</script></body></html>' }),
-    logger: false,
-  })
-  context.after(() => chatHtmlApp.close())
+  const previousRateLimit = process.env.AI_RATE_LIMIT_MAX
+  process.env.AI_RATE_LIMIT_MAX = '100'
+  try {
+    const chatHtmlApp = await createApp({
+      projectRepository: emptyProjectRepository,
+      aiService: createChatService({ html: '<!doctype html><html><head></head><body><script>window.ready=true</script></body></html>' }),
+      logger: false,
+    })
+    context.after(() => chatHtmlApp.close())
 
-  const chatWithPreview = await chatHtmlApp.inject({
-    method: 'POST',
-    url: '/api/v1/ai/chat',
-    payload: {
-      variant: 'solver',
-      context: 'Bài toán',
-      messages: [{ role: 'user', content: 'Tạo trang.' }],
-    },
-  })
-  assert.equal(chatWithPreview.statusCode, 200)
-  const previewReply = chatWithPreview.json().data as { html: string; previewId: string }
-  assert.ok(previewReply.previewId)
-  const cookie = chatWithPreview.headers['set-cookie']
-  assert.ok(cookie)
-  const previewCookieHeader = Array.isArray(cookie) ? cookie[0] : cookie
-  const previewSessionCookie = previewCookieHeader.split(';')[0]
-  const previewHtmlResponse = await chatHtmlApp.inject({
-    method: 'GET',
-    url: `/api/v1/ai/chat-html/${previewReply.previewId}`,
-    headers: { cookie: previewSessionCookie },
-  })
-  assert.equal(previewHtmlResponse.statusCode, 200)
-  assert.equal(previewHtmlResponse.body, previewReply.html)
-  assert.equal(previewHtmlResponse.headers['content-type'], 'text/html; charset=utf-8')
-  assert.match(previewHtmlResponse.headers['content-security-policy'] ?? '', /default-src 'none'/)
-  assert.equal(previewHtmlResponse.headers['x-content-type-options'], 'nosniff')
-  assert.equal(previewHtmlResponse.headers['referrer-policy'], 'no-referrer')
+    const chatHtmlAuthCookie = await registerTestUser(chatHtmlApp, 'preview-test@example.com')
 
-  const crossSessionPreview = await chatHtmlApp.inject({
-    method: 'GET',
-    url: `/api/v1/ai/chat-html/${previewReply.previewId}`,
-  })
-  assert.equal(crossSessionPreview.statusCode, 404)
-
-  const previewIds = [previewReply.previewId]
-  for (let index = 0; index < 20; index += 1) {
-    const added = await chatHtmlApp.inject({
+    const chatWithPreview = await chatHtmlApp.inject({
       method: 'POST',
       url: '/api/v1/ai/chat',
-      headers: { cookie: previewSessionCookie },
+      headers: { cookie: chatHtmlAuthCookie },
       payload: {
         variant: 'solver',
         context: 'Bài toán',
-        messages: [{ role: 'user', content: `Tạo trang ${index}.` }],
+        messages: [{ role: 'user', content: 'Tạo trang.' }],
       },
     })
-    assert.equal(added.statusCode, 200)
-    previewIds.push((added.json().data as { previewId: string }).previewId)
-  }
-  assert.equal(previewIds.length, 21)
-  const oldestPreview = await chatHtmlApp.inject({
-    method: 'GET',
-    url: `/api/v1/ai/chat-html/${previewIds[0]}`,
-    headers: { cookie: previewSessionCookie },
-  })
-  assert.equal(oldestPreview.statusCode, 404)
-  const newestPreview = await chatHtmlApp.inject({
-    method: 'GET',
-    url: `/api/v1/ai/chat-html/${previewIds[20]}`,
-    headers: { cookie: previewSessionCookie },
-  })
-  assert.equal(newestPreview.statusCode, 200)
+    assert.equal(chatWithPreview.statusCode, 200)
+    const previewReply = chatWithPreview.json().data as { html: string; previewId: string }
+    assert.ok(previewReply.previewId)
+    const cookie = chatWithPreview.headers['set-cookie']
+    assert.ok(cookie)
+    const previewCookieHeader = Array.isArray(cookie) ? cookie[0] : cookie
+    const previewSessionCookie = previewCookieHeader.split(';')[0]
+    const previewHtmlResponse = await chatHtmlApp.inject({
+      method: 'GET',
+      url: `/api/v1/ai/chat-html/${previewReply.previewId}`,
+      headers: { cookie: `${chatHtmlAuthCookie}; ${previewSessionCookie}` },
+    })
+    assert.equal(previewHtmlResponse.statusCode, 200)
+    assert.equal(previewHtmlResponse.body, previewReply.html)
+    assert.equal(previewHtmlResponse.headers['content-type'], 'text/html; charset=utf-8')
+    assert.match(previewHtmlResponse.headers['content-security-policy'] ?? '', /default-src 'none'/)
+    assert.equal(previewHtmlResponse.headers['x-content-type-options'], 'nosniff')
+    assert.equal(previewHtmlResponse.headers['referrer-policy'], 'no-referrer')
 
-  const realDateNow = Date.now
-  Date.now = () => realDateNow() + 60 * 60 * 1000 + 1
-  try {
-    const expiredPreview = await chatHtmlApp.inject({
+    const crossSessionPreview = await chatHtmlApp.inject({
+      method: 'GET',
+      url: `/api/v1/ai/chat-html/${previewReply.previewId}`,
+      headers: { cookie: chatHtmlAuthCookie },
+    })
+    assert.equal(crossSessionPreview.statusCode, 404)
+
+    const previewIds = [previewReply.previewId]
+    for (let index = 0; index < 20; index += 1) {
+      const added = await chatHtmlApp.inject({
+        method: 'POST',
+        url: '/api/v1/ai/chat',
+        headers: { cookie: `${chatHtmlAuthCookie}; ${previewSessionCookie}` },
+        payload: {
+          variant: 'solver',
+          context: 'Bài toán',
+          messages: [{ role: 'user', content: `Tạo trang ${index}.` }],
+        },
+      })
+      assert.equal(added.statusCode, 200)
+      previewIds.push((added.json().data as { previewId: string }).previewId)
+    }
+    assert.equal(previewIds.length, 21)
+    const oldestPreview = await chatHtmlApp.inject({
+      method: 'GET',
+      url: `/api/v1/ai/chat-html/${previewIds[0]}`,
+      headers: { cookie: `${chatHtmlAuthCookie}; ${previewSessionCookie}` },
+    })
+    assert.equal(oldestPreview.statusCode, 404)
+    const newestPreview = await chatHtmlApp.inject({
       method: 'GET',
       url: `/api/v1/ai/chat-html/${previewIds[20]}`,
-      headers: { cookie: previewSessionCookie },
+      headers: { cookie: `${chatHtmlAuthCookie}; ${previewSessionCookie}` },
     })
-    assert.equal(expiredPreview.statusCode, 404)
+    assert.equal(newestPreview.statusCode, 200)
+
+    const realDateNow = Date.now
+    Date.now = () => realDateNow() + 60 * 60 * 1000 + 1
+    try {
+      const expiredPreview = await chatHtmlApp.inject({
+        method: 'GET',
+        url: `/api/v1/ai/chat-html/${previewIds[20]}`,
+        headers: { cookie: `${chatHtmlAuthCookie}; ${previewSessionCookie}` },
+      })
+      assert.equal(expiredPreview.statusCode, 404)
+    } finally {
+      Date.now = realDateNow
+    }
   } finally {
-    Date.now = realDateNow
+    if (previousRateLimit === undefined) delete process.env.AI_RATE_LIMIT_MAX
+    else process.env.AI_RATE_LIMIT_MAX = previousRateLimit
   }
 
   const anonymousPreview = await app.inject({
     method: 'GET',
     url: `/api/v1/ai/chat-html/${chatData.previewId}`,
   })
-  assert.equal(anonymousPreview.statusCode, 404)
+  assert.equal(anonymousPreview.statusCode, 401)
+
+  const missingSessionPreview = await app.inject({
+    method: 'GET',
+    url: `/api/v1/ai/chat-html/${chatData.previewId}`,
+    headers: { cookie: authCookie },
+  })
+  assert.equal(missingSessionPreview.statusCode, 404)
 
   const htmlPrefix = '<!doctype html><html><head></head><body>'
   const htmlSuffix = '</body></html>'
-  const largeHtml = `${htmlPrefix}${'x'.repeat(65000 - htmlPrefix.length - htmlSuffix.length)}${htmlSuffix}`
-  const chatWithLargeHtmlHistory = await app.inject({
+  const validLargeHtml = `${htmlPrefix}${'x'.repeat(59000 - htmlPrefix.length - htmlSuffix.length)}${htmlSuffix}`
+  const chatWithValidLargeHtmlHistory = await app.inject({
     method: 'POST',
     url: '/api/v1/ai/chat',
+    headers: { cookie: authCookie },
     payload: {
       variant: 'solver',
       context: 'Đề bài',
@@ -1325,17 +1391,39 @@ test('AI routes validate inputs and return the configured service result', async
         {
           role: 'assistant',
           content: 'Phản hồi HTML.',
-          html: largeHtml,
+          html: validLargeHtml,
         },
         { role: 'user', content: 'Chỉnh sửa trang.' },
       ],
     },
   })
-  assert.equal(chatWithLargeHtmlHistory.statusCode, 200)
+  assert.equal(chatWithValidLargeHtmlHistory.statusCode, 200)
+
+  const oversizedHtml = `${htmlPrefix}${'x'.repeat(65000 - htmlPrefix.length - htmlSuffix.length)}${htmlSuffix}`
+  const chatWithOversizedHtmlHistory = await app.inject({
+    method: 'POST',
+    url: '/api/v1/ai/chat',
+    headers: { cookie: authCookie },
+    payload: {
+      variant: 'solver',
+      context: 'Đề bài',
+      messages: [
+        {
+          role: 'assistant',
+          content: 'Phản hồi HTML.',
+          html: oversizedHtml,
+        },
+        { role: 'user', content: 'Chỉnh sửa trang.' },
+      ],
+    },
+  })
+  assert.equal(chatWithOversizedHtmlHistory.statusCode, 400)
+  assert.equal(chatWithOversizedHtmlHistory.json().error.code, 'VALIDATION_ERROR')
 
   const invalidChat = await app.inject({
     method: 'POST',
     url: '/api/v1/ai/chat',
+    headers: { cookie: authCookie },
     payload: {
       variant: 'invalid',
       context: 'Đề bài',
@@ -1354,9 +1442,12 @@ test('AI route returns an actionable error when the DeepSeek key is missing', as
   })
   context.after(() => app.close())
 
+  const authCookie = await registerTestUser(app, 'missing-key@example.com')
+
   const response = await app.inject({
     method: 'POST',
     url: '/api/v1/ai/chat',
+    headers: { cookie: authCookie },
     payload: {
       variant: 'solver',
       context: 'Bài toán',
@@ -1486,10 +1577,15 @@ test('AI debugger attachment route parses multipart upload and forwards attachme
   const payload = new Response(form)
   const body = Buffer.from(await payload.arrayBuffer())
 
+  const authCookie = await registerTestUser(app, 'debugger-upload@example.com')
+
   const response = await app.inject({
     method: 'POST',
     url: '/api/v1/ai/debugger/analyze-with-attachment',
-    headers: { 'content-type': payload.headers.get('content-type') ?? '' },
+    headers: {
+      'content-type': payload.headers.get('content-type') ?? '',
+      cookie: authCookie,
+    },
     payload: body,
   })
 

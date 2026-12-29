@@ -2,9 +2,11 @@ import {
   createHmac,
   randomBytes,
   randomUUID,
+  scrypt,
   scryptSync,
   timingSafeEqual,
 } from 'node:crypto'
+import { promisify } from 'node:util'
 import type {
   CreateUserInput,
   PublicUser,
@@ -13,6 +15,8 @@ import type {
   UserRepository,
   UserRole,
 } from '../models/user-repository.js'
+
+const scryptAsync = promisify(scrypt)
 
 export const SESSION_COOKIE_NAME = 'testgen_session'
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7 // 7 days
@@ -62,17 +66,74 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   }
 }
 
+export async function hashPasswordAsync(password: string): Promise<string> {
+  const salt = randomBytes(16).toString('hex')
+  const derived = (await scryptAsync(password, salt, 64)) as Buffer
+  return `scrypt:${salt}:${derived.toString('hex')}`
+}
+
+export async function verifyPasswordAsync(
+  password: string,
+  storedHash: string,
+): Promise<boolean> {
+  const parts = storedHash.split(':')
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false
+  const [, salt, expectedHex] = parts
+  if (!salt || !expectedHex) return false
+  try {
+    const derived = (await scryptAsync(password, salt, 64)) as Buffer
+    const expected = Buffer.from(expectedHex, 'hex')
+    if (derived.length !== expected.length) return false
+    return timingSafeEqual(derived, expected)
+  } catch {
+    return false
+  }
+}
+
+// Constant dummy hash used to equalize login timing when the email does not exist.
+const DUMMY_PASSWORD_HASH = hashPassword(randomBytes(16).toString('hex'))
+
+function isUniqueConstraintError(error: unknown): boolean {
+  if (typeof error === 'object' && error !== null) {
+    if ('code' in error && (error as { code?: unknown }).code === '23505') {
+      return true
+    }
+    if (
+      error instanceof Error &&
+      /UNIQUE constraint failed|duplicate key value/i.test(error.message)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
 function toPublicUser(user: StoredUser): PublicUser {
-  const { passwordHash: _passwordHash, ...publicUser } = user
+  const {
+    passwordHash: _passwordHash,
+    tokenVersion: _tokenVersion,
+    ...publicUser
+  } = user
   return publicUser
+}
+
+function isDevOrTestEnv(env: NodeJS.ProcessEnv): boolean {
+  if (env.NODE_ENV === 'development' || env.NODE_ENV === 'test') return true
+  if (env.NODE_ENV === 'production' || Boolean(env.VERCEL)) return false
+  // Allow Node's built-in test runner when NODE_ENV is unset.
+  return Boolean(env.NODE_TEST_CONTEXT)
+}
+
+function shouldUseSecureCookie(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.NODE_ENV === 'production' || Boolean(env.VERCEL)
 }
 
 function resolveAuthSecret(env: NodeJS.ProcessEnv): string {
   const configured = env.AUTH_SECRET?.trim()
   if (configured && configured.length >= 16) return configured
-  if (env.NODE_ENV === 'production') {
+  if (!isDevOrTestEnv(env)) {
     throw new Error(
-      'Cần cấu hình AUTH_SECRET (ít nhất 16 ký tự) khi chạy môi trường production.',
+      'Cần cấu hình AUTH_SECRET (ít nhất 16 ký tự) khi không chạy môi trường development/test.',
     )
   }
   return 'gentest-dev-session-secret-change-in-production'
@@ -83,6 +144,7 @@ type SessionPayload = {
   role: UserRole
   exp: number
   impersonatorId?: string
+  tv?: number
 }
 
 export interface AuthSession {
@@ -127,11 +189,16 @@ function verifyToken(token: string, secret: string): SessionPayload | null {
       typeof parsed.impersonatorId === 'string' && parsed.impersonatorId.trim()
         ? parsed.impersonatorId.trim()
         : undefined
+    const tv =
+      typeof parsed.tv === 'number' && Number.isInteger(parsed.tv) && parsed.tv >= 0
+        ? parsed.tv
+        : undefined
     return {
       sub: parsed.sub,
       role: parsed.role,
       exp: parsed.exp,
       ...(impersonatorId ? { impersonatorId } : {}),
+      ...(tv !== undefined ? { tv } : {}),
     }
   } catch {
     return null
@@ -168,7 +235,7 @@ export function buildSessionCookie(
     'SameSite=Lax',
     `Max-Age=${SESSION_TTL_SECONDS}`,
   ]
-  if (env.NODE_ENV === 'production') {
+  if (shouldUseSecureCookie(env)) {
     parts.push('Secure')
   }
   return parts.join('; ')
@@ -184,7 +251,7 @@ export function buildClearSessionCookie(
     'SameSite=Lax',
     'Max-Age=0',
   ]
-  if (env.NODE_ENV === 'production') {
+  if (shouldUseSecureCookie(env)) {
     parts.push('Secure')
   }
   return parts.join('; ')
@@ -226,6 +293,7 @@ export function createInMemoryUserRepository(): UserRepository {
         passwordHash: input.passwordHash,
         role: input.role,
         organization: (input.organization ?? '').trim(),
+        tokenVersion: 0,
         createdAt: now,
         updatedAt: now,
       }
@@ -244,6 +312,7 @@ export function createInMemoryUserRepository(): UserRepository {
       const user = byId.get(id)
       if (!user) return false
       user.passwordHash = passwordHash
+      user.tokenVersion = (user.tokenVersion ?? 0) + 1
       user.updatedAt = new Date().toISOString()
       return true
     },
@@ -260,7 +329,10 @@ export function createInMemoryUserRepository(): UserRepository {
 export interface AuthService {
   ensureReady(): Promise<void>
   seedTeacherFromEnv(): Promise<void>
-  issueToken(user: PublicUser, options?: { impersonatorId?: string }): string
+  issueToken(
+    user: PublicUser,
+    options?: { impersonatorId?: string; tokenVersion?: number },
+  ): string
   register(input: {
     name?: unknown
     email?: unknown
@@ -305,12 +377,16 @@ export function createAuthService(
 
   async function seedTeacherFromEnv(): Promise<void> {
     await userRepository.ensureSchema()
-    const isProd = env.NODE_ENV === 'production'
+    const allowDefaultSeed = isDevOrTestEnv(env)
+    const configuredEmail =
+      env.SEED_TEACHER_EMAIL?.trim() || env.TEACHER_EMAIL?.trim() || ''
+    const configuredPassword =
+      env.SEED_TEACHER_PASSWORD?.trim() || env.TEACHER_PASSWORD?.trim() || ''
     const email = (
-      env.TEACHER_EMAIL?.trim() || (isProd ? '' : 'teacher@testgen.local')
+      configuredEmail || (allowDefaultSeed ? 'teacher@testgen.local' : '')
     ).toLowerCase()
     const password =
-      env.TEACHER_PASSWORD?.trim() || (isProd ? '' : 'Teacher@123456')
+      configuredPassword || (allowDefaultSeed ? 'Teacher@123456' : '')
     const name = env.TEACHER_NAME?.trim() || 'Giáo viên'
 
     if (!email || !password) return
@@ -328,7 +404,7 @@ export function createAuthService(
       id: randomUUID(),
       name,
       email,
-      passwordHash: hashPassword(password),
+      passwordHash: await hashPasswordAsync(password),
       role: 'teacher',
       organization: '',
     })
@@ -346,13 +422,14 @@ export function createAuthService(
 
   function issueToken(
     user: PublicUser,
-    options?: { impersonatorId?: string },
+    options?: { impersonatorId?: string; tokenVersion?: number },
   ): string {
     return signToken(
       {
         sub: user.id,
         role: user.role,
         exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
+        tv: options?.tokenVersion ?? 0,
         ...(options?.impersonatorId
           ? { impersonatorId: options.impersonatorId }
           : {}),
@@ -414,16 +491,28 @@ export function createAuthService(
       }
 
       // Public registration ALWAYS creates a student account.
-      const user = await userRepository.create({
-        id: randomUUID(),
-        name,
-        email,
-        passwordHash: hashPassword(password),
-        role: 'student',
-        organization,
-      })
+      let user: PublicUser
+      try {
+        user = await userRepository.create({
+          id: randomUUID(),
+          name,
+          email,
+          passwordHash: await hashPasswordAsync(password),
+          role: 'student',
+          organization,
+        })
+      } catch (error) {
+        if (isUniqueConstraintError(error)) {
+          throw new AuthError(
+            'EMAIL_TAKEN',
+            409,
+            'Email này đã được đăng ký.',
+          )
+        }
+        throw error
+      }
 
-      return { user, token: issueToken(user) }
+      return { user, token: issueToken(user, { tokenVersion: 0 }) }
     },
 
     async login(input) {
@@ -441,7 +530,15 @@ export function createAuthService(
       }
 
       const user = await userRepository.findByEmail(email)
-      if (!user || !verifyPassword(password, user.passwordHash)) {
+      if (!user) {
+        await verifyPasswordAsync(password, DUMMY_PASSWORD_HASH)
+        throw new AuthError(
+          'INVALID_CREDENTIALS',
+          401,
+          'Email hoặc mật khẩu không đúng.',
+        )
+      }
+      if (!(await verifyPasswordAsync(password, user.passwordHash))) {
         throw new AuthError(
           'INVALID_CREDENTIALS',
           401,
@@ -450,7 +547,10 @@ export function createAuthService(
       }
 
       const publicUser = toPublicUser(user)
-      return { user: publicUser, token: issueToken(publicUser) }
+      return {
+        user: publicUser,
+        token: issueToken(publicUser, { tokenVersion: user.tokenVersion ?? 0 }),
+      }
     },
 
     async getSessionFromToken(token) {
@@ -460,7 +560,13 @@ export function createAuthService(
       await ensureReady()
       const user = await userRepository.findById(payload.sub)
       if (!user) return null
+      if (payload.tv !== undefined && payload.tv !== (user.tokenVersion ?? 0)) {
+        return null
+      }
       if (payload.impersonatorId) {
+        if (user.role !== 'student') {
+          return null
+        }
         const impersonator = await userRepository.findById(payload.impersonatorId)
         if (!impersonator || impersonator.role !== 'teacher') {
           return null
@@ -529,7 +635,10 @@ export function createAuthService(
       return {
         user: publicTarget,
         impersonator: session.user,
-        token: issueToken(publicTarget, { impersonatorId: session.user.id }),
+        token: issueToken(publicTarget, {
+          impersonatorId: session.user.id,
+          tokenVersion: target.tokenVersion ?? 0,
+        }),
       }
     },
 
@@ -568,7 +677,9 @@ export function createAuthService(
       const publicTeacher = toPublicUser(teacher)
       return {
         user: publicTeacher,
-        token: issueToken(publicTeacher),
+        token: issueToken(publicTeacher, {
+          tokenVersion: teacher.tokenVersion ?? 0,
+        }),
       }
     },
 
@@ -630,7 +741,7 @@ export function createAuthService(
           'Không tìm thấy tài khoản.',
         )
       }
-      if (!verifyPassword(currentPassword, user.passwordHash)) {
+      if (!(await verifyPasswordAsync(currentPassword, user.passwordHash))) {
         throw new AuthError(
           'INVALID_CREDENTIALS',
           401,
@@ -638,7 +749,10 @@ export function createAuthService(
         )
       }
 
-      await userRepository.updatePasswordHash(userId, hashPassword(newPassword))
+      await userRepository.updatePasswordHash(
+        userId,
+        await hashPasswordAsync(newPassword),
+      )
     },
 
     async listUsers() {

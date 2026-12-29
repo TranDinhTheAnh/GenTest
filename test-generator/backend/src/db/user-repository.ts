@@ -8,6 +8,18 @@ import type {
   UserRole,
 } from '../models/user-repository.js'
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function isInvalidUuidError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === '22P02'
+  )
+}
+
 type PgUserRow = {
   id: string
   name: string
@@ -15,6 +27,7 @@ type PgUserRow = {
   password_hash: string
   role: string
   organization: string
+  token_version?: number | string
   created_at: Date | string
   updated_at: Date | string
 }
@@ -32,6 +45,7 @@ function mapStoredUser(row: PgUserRow): StoredUser {
     passwordHash: row.password_hash,
     role,
     organization: row.organization ?? '',
+    tokenVersion: Number(row.token_version ?? 0),
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
   }
@@ -58,9 +72,11 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash text NOT NULL,
   role text NOT NULL DEFAULT 'student' CHECK (role IN ('teacher', 'student')),
   organization varchar(160) NOT NULL DEFAULT '',
+  token_version integer NOT NULL DEFAULT 0,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version integer NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS users_role_idx ON users (role);
 `
 
@@ -86,7 +102,7 @@ export function createPostgresUserRepository(pool: Pool): UserRepository {
     async findByEmail(email: string): Promise<StoredUser | null> {
       await ensureSchema()
       const result = await pool.query<PgUserRow>(
-        'SELECT id, name, email, password_hash, role, organization, created_at, updated_at FROM users WHERE email = $1 LIMIT 1',
+        'SELECT id, name, email, password_hash, role, organization, token_version, created_at, updated_at FROM users WHERE email = $1 LIMIT 1',
         [email.trim().toLowerCase()],
       )
       const row = result.rows[0]
@@ -95,12 +111,18 @@ export function createPostgresUserRepository(pool: Pool): UserRepository {
 
     async findById(id: string): Promise<StoredUser | null> {
       await ensureSchema()
-      const result = await pool.query<PgUserRow>(
-        'SELECT id, name, email, password_hash, role, organization, created_at, updated_at FROM users WHERE id = $1 LIMIT 1',
-        [id],
-      )
-      const row = result.rows[0]
-      return row ? mapStoredUser(row) : null
+      if (!UUID_REGEX.test(id)) return null
+      try {
+        const result = await pool.query<PgUserRow>(
+          'SELECT id, name, email, password_hash, role, organization, token_version, created_at, updated_at FROM users WHERE id = $1 LIMIT 1',
+          [id],
+        )
+        const row = result.rows[0]
+        return row ? mapStoredUser(row) : null
+      } catch (error) {
+        if (isInvalidUuidError(error)) return null
+        throw error
+      }
     },
 
     async listAll(): Promise<PublicUser[]> {
@@ -129,15 +151,21 @@ export function createPostgresUserRepository(pool: Pool): UserRepository {
       input: UpdateUserProfileInput,
     ): Promise<PublicUser | null> {
       await ensureSchema()
-      const result = await pool.query<PgUserRow>(
-        `UPDATE users
-         SET name = $1, organization = $2, updated_at = now()
-         WHERE id = $3
-         RETURNING id, name, email, password_hash, role, organization, created_at, updated_at`,
-        [input.name.trim(), input.organization.trim(), id],
-      )
-      const row = result.rows[0]
-      return row ? mapPublicUser(row) : null
+      if (!UUID_REGEX.test(id)) return null
+      try {
+        const result = await pool.query<PgUserRow>(
+          `UPDATE users
+           SET name = $1, organization = $2, updated_at = now()
+           WHERE id = $3
+           RETURNING id, name, email, password_hash, role, organization, created_at, updated_at`,
+          [input.name.trim(), input.organization.trim(), id],
+        )
+        const row = result.rows[0]
+        return row ? mapPublicUser(row) : null
+      } catch (error) {
+        if (isInvalidUuidError(error)) return null
+        throw error
+      }
     },
 
     async updatePasswordHash(
@@ -145,24 +173,36 @@ export function createPostgresUserRepository(pool: Pool): UserRepository {
       passwordHash: string,
     ): Promise<boolean> {
       await ensureSchema()
-      const result = await pool.query(
-        'UPDATE users SET password_hash = $1, updated_at = now() WHERE id = $2',
-        [passwordHash, id],
-      )
-      return (result.rowCount ?? 0) > 0
+      if (!UUID_REGEX.test(id)) return false
+      try {
+        const result = await pool.query(
+          'UPDATE users SET password_hash = $1, token_version = token_version + 1, updated_at = now() WHERE id = $2',
+          [passwordHash, id],
+        )
+        return (result.rowCount ?? 0) > 0
+      } catch (error) {
+        if (isInvalidUuidError(error)) return false
+        throw error
+      }
     },
 
     async updateRole(id: string, role: UserRole): Promise<PublicUser | null> {
       await ensureSchema()
-      const result = await pool.query<PgUserRow>(
-        `UPDATE users
-         SET role = $1, updated_at = now()
-         WHERE id = $2
-         RETURNING id, name, email, password_hash, role, organization, created_at, updated_at`,
-        [role, id],
-      )
-      const row = result.rows[0]
-      return row ? mapPublicUser(row) : null
+      if (!UUID_REGEX.test(id)) return null
+      try {
+        const result = await pool.query<PgUserRow>(
+          `UPDATE users
+           SET role = $1, updated_at = now()
+           WHERE id = $2
+           RETURNING id, name, email, password_hash, role, organization, created_at, updated_at`,
+          [role, id],
+        )
+        const row = result.rows[0]
+        return row ? mapPublicUser(row) : null
+      } catch (error) {
+        if (isInvalidUuidError(error)) return null
+        throw error
+      }
     },
   }
 }

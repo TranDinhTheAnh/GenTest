@@ -32,7 +32,17 @@ function toProject(row: ProjectRow): Project {
 
 export function createPostgresProjectRepository(pool: Pool): ProjectRepository {
   return {
-    async list() {
+    async list(ownerId) {
+      if (ownerId !== undefined) {
+        const result = await pool.query<ProjectRow>(
+          `SELECT id, name, tags, difficulty, subtask_count, test_count, updated_at, status
+           FROM projects
+           WHERE user_id = $1
+           ORDER BY updated_at DESC, id`,
+          [ownerId],
+        )
+        return result.rows.map(toProject)
+      }
       const result = await pool.query<ProjectRow>(
         `SELECT id, name, tags, difficulty, subtask_count, test_count, updated_at, status
          FROM projects
@@ -41,7 +51,16 @@ export function createPostgresProjectRepository(pool: Pool): ProjectRepository {
       return result.rows.map(toProject)
     },
 
-    async findById(id) {
+    async findById(id, ownerId) {
+      if (ownerId !== undefined) {
+        const result = await pool.query<ProjectRow>(
+          `SELECT id, name, tags, difficulty, subtask_count, test_count, updated_at, status
+           FROM projects
+           WHERE id = $1 AND user_id = $2`,
+          [id, ownerId],
+        )
+        return result.rows[0] ? toProject(result.rows[0]) : null
+      }
       const result = await pool.query<ProjectRow>(
         `SELECT id, name, tags, difficulty, subtask_count, test_count, updated_at, status
          FROM projects
@@ -51,17 +70,17 @@ export function createPostgresProjectRepository(pool: Pool): ProjectRepository {
       return result.rows[0] ? toProject(result.rows[0]) : null
     },
 
-    async create(input: CreateProjectInput) {
+    async create(input: CreateProjectInput, ownerId) {
       const result = await pool.query<ProjectRow>(
-        `INSERT INTO projects (name, tags, difficulty)
-         VALUES ($1, $2::jsonb, $3)
+        `INSERT INTO projects (name, tags, difficulty, user_id)
+         VALUES ($1, $2::jsonb, $3, $4)
          RETURNING id, name, tags, difficulty, subtask_count, test_count, updated_at, status`,
-        [input.name, JSON.stringify(input.tags), input.difficulty],
+        [input.name, JSON.stringify(input.tags), input.difficulty, ownerId ?? null],
       )
       return toProject(result.rows[0])
     },
 
-    async update(id: string, input: UpdateProjectInput) {
+    async update(id: string, input: UpdateProjectInput, ownerId) {
       const fields: string[] = []
       const values: unknown[] = [id]
 
@@ -77,20 +96,32 @@ export function createPostgresProjectRepository(pool: Pool): ProjectRepository {
         values.push(input.difficulty)
         fields.push(`difficulty = $${values.length}`)
       }
-      if (fields.length === 0) return this.findById(id)
+      if (fields.length === 0) return this.findById(id, ownerId)
 
       fields.push('updated_at = now()')
+      let whereClause = 'WHERE id = $1'
+      if (ownerId !== undefined) {
+        values.push(ownerId)
+        whereClause += ` AND user_id = $${values.length}`
+      }
       const result = await pool.query<ProjectRow>(
         `UPDATE projects
          SET ${fields.join(', ')}
-         WHERE id = $1
+         ${whereClause}
          RETURNING id, name, tags, difficulty, subtask_count, test_count, updated_at, status`,
         values,
       )
       return result.rows[0] ? toProject(result.rows[0]) : null
     },
 
-    async delete(id) {
+    async delete(id, ownerId) {
+      if (ownerId !== undefined) {
+        const result = await pool.query(
+          'DELETE FROM projects WHERE id = $1 AND user_id = $2',
+          [id, ownerId],
+        )
+        return result.rowCount === 1
+      }
       const result = await pool.query('DELETE FROM projects WHERE id = $1', [id])
       return result.rowCount === 1
     },

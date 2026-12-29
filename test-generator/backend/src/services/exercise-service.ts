@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type {
   CreateExerciseRecordInput,
   ExerciseDifficulty,
+  ExerciseDocMeta,
   ExerciseDocRecord,
   ExerciseDocStatus,
   ExerciseOrigin,
@@ -485,6 +486,7 @@ export function createInMemoryExerciseRepository(options?: {
       const now = new Date().toISOString()
       const existing = docsByKey.get(key)
       if (existing) {
+        // Clear stale review metadata while preserving teacherFeedback for revision context
         const updated: ExerciseDocRecord = {
           ...existing,
           userName: input.userName,
@@ -492,6 +494,8 @@ export function createInMemoryExerciseRepository(options?: {
           exerciseTitle: input.exerciseTitle,
           content: input.content,
           status: input.status,
+          reviewedBy: null,
+          reviewedAt: null,
           updatedAt: now,
         }
         docsByKey.set(key, updated)
@@ -517,14 +521,47 @@ export function createInMemoryExerciseRepository(options?: {
     },
 
     async listAllDocs(filter?: ListExerciseDocsFilter) {
-      return [...docsByKey.values()]
+      let rows = [...docsByKey.values()]
         .filter((doc) => {
           if (filter?.status && doc.status !== filter.status) return false
           if (filter?.userId && doc.userId !== filter.userId) return false
           return true
         })
         .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
-        .map((doc) => ({ ...doc }))
+      if (typeof filter?.offset === 'number' && Number.isFinite(filter.offset)) {
+        rows = rows.slice(Math.max(0, Math.floor(filter.offset)))
+      }
+      if (typeof filter?.limit === 'number' && Number.isFinite(filter.limit)) {
+        rows = rows.slice(0, Math.max(1, Math.min(1000, Math.floor(filter.limit))))
+      }
+      return rows.map((doc) => ({ ...doc }))
+    },
+
+    async listAllDocMetas(filter?: ListExerciseDocsFilter) {
+      let rows = [...docsByKey.values()]
+        .filter((doc) => {
+          if (filter?.status && doc.status !== filter.status) return false
+          if (filter?.userId && doc.userId !== filter.userId) return false
+          return true
+        })
+        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+      if (typeof filter?.offset === 'number' && Number.isFinite(filter.offset)) {
+        rows = rows.slice(Math.max(0, Math.floor(filter.offset)))
+      }
+      if (typeof filter?.limit === 'number' && Number.isFinite(filter.limit)) {
+        rows = rows.slice(0, Math.max(1, Math.min(1000, Math.floor(filter.limit))))
+      }
+      return rows.map(({ content: _content, ...meta }) => ({ ...meta }))
+    },
+
+    async countApprovedDocsByUser() {
+      const counts = new Map<string, number>()
+      for (const doc of docsByKey.values()) {
+        if (doc.status === 'approved') {
+          counts.set(doc.userId, (counts.get(doc.userId) ?? 0) + 1)
+        }
+      }
+      return [...counts.entries()].map(([userId, count]) => ({ userId, count }))
     },
 
     async findDocById(id: string) {
@@ -591,6 +628,8 @@ export interface ExerciseService {
   listAllDocs(filter?: {
     status?: unknown
     userId?: unknown
+    limit?: unknown
+    offset?: unknown
   }): Promise<TeacherExerciseDoc[]>
   reviewDoc(
     teacher: PublicUser,
@@ -737,8 +776,17 @@ export function createExerciseService(
 
   async function loadProblemUrlMap(): Promise<Map<string, string>> {
     const urlByCode = new Map<string, string>()
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      const { records } = await loadMergedRecords(false)
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('Problem URL sheet lookup timed out'))
+        }, 5_000)
+      })
+      const { records } = await Promise.race([
+        loadMergedRecords(false),
+        timeoutPromise,
+      ])
       for (const record of records) {
         const trimmed = record.problemUrl.trim()
         if (trimmed) {
@@ -759,6 +807,8 @@ export function createExerciseService(
         // Ignore enrichment errors so teacher doc listing never fails
       }
       return urlByCode
+    } finally {
+      if (timer) clearTimeout(timer)
     }
   }
 
@@ -938,20 +988,38 @@ export function createExerciseService(
         )
       }
 
-      await repository.unmarkDeleted(code)
+      let created: ExerciseRecord
+      try {
+        created = await repository.addExercise({
+          code,
+          topic,
+          title,
+          source,
+          difficulty: difficulty as ExerciseDifficulty,
+          problemUrl,
+          pdfSolutionUrl,
+          pdfFileName,
+          mainIdea,
+          createdBy: user.id,
+        })
+      } catch (error) {
+        const pgCode =
+          typeof error === 'object' && error !== null && 'code' in error
+            ? String((error as { code: unknown }).code)
+            : ''
+        const message = error instanceof Error ? error.message : ''
+        if (pgCode === '23505' || message.includes('UNIQUE constraint failed')) {
+          throw new ExerciseError(
+            'EXERCISE_EXISTS',
+            409,
+            `Mã bài tập "${code}" đã tồn tại.`,
+          )
+        }
+        throw error
+      }
 
-      const created = await repository.addExercise({
-        code,
-        topic,
-        title,
-        source,
-        difficulty: difficulty as ExerciseDifficulty,
-        problemUrl,
-        pdfSolutionUrl,
-        pdfFileName,
-        mainIdea,
-        createdBy: user.id,
-      })
+      // Only unmark deleted after addExercise succeeds so failures never resurrect a deleted code
+      await repository.unmarkDeleted(code)
 
       return toExerciseItem(created, {
         isTeacher: true,
@@ -1052,6 +1120,18 @@ export function createExerciseService(
       if (typeof filter?.userId === 'string' && filter.userId.trim()) {
         parsed.userId = filter.userId.trim()
       }
+      if (filter?.limit !== undefined && filter.limit !== '') {
+        const parsedLimit = Number(filter.limit)
+        if (Number.isFinite(parsedLimit) && parsedLimit >= 1) {
+          parsed.limit = Math.min(1000, Math.floor(parsedLimit))
+        }
+      }
+      if (filter?.offset !== undefined && filter.offset !== '') {
+        const parsedOffset = Number(filter.offset)
+        if (Number.isFinite(parsedOffset) && parsedOffset >= 0) {
+          parsed.offset = Math.floor(parsedOffset)
+        }
+      }
       const docs = await repository.listAllDocs(parsed)
       if (docs.length === 0) return docs
       const urlByCode = await loadProblemUrlMap()
@@ -1143,13 +1223,27 @@ export function createExerciseService(
         }
       }
 
-      const [userProgress, userDocs, students, allDoneProgress, allApprovedDocs] =
+      const [userProgress, userDocs, students, allDoneProgress, approvedCounts] =
         await Promise.all([
           repository.listUserDoneProgress(user.id),
           repository.listUserDocs(user.id),
           repository.listStudents(),
           repository.listAllDoneProgress(),
-          repository.listAllDocs({ status: 'approved' }),
+          repository.countApprovedDocsByUser
+            ? repository.countApprovedDocsByUser()
+            : (repository.listAllDocMetas
+                ? repository.listAllDocMetas({ status: 'approved' })
+                : repository.listAllDocs({ status: 'approved' })
+              ).then((docs) => {
+                const counts = new Map<string, number>()
+                for (const doc of docs) {
+                  counts.set(doc.userId, (counts.get(doc.userId) ?? 0) + 1)
+                }
+                return [...counts.entries()].map(([userId, count]) => ({
+                  userId,
+                  count,
+                }))
+              }),
         ])
 
       const doneDateKeys = userProgress
@@ -1189,11 +1283,8 @@ export function createExerciseService(
         doneCountByUser.set(row.userId, (doneCountByUser.get(row.userId) ?? 0) + 1)
       }
       const approvedCountByUser = new Map<string, number>()
-      for (const doc of allApprovedDocs) {
-        approvedCountByUser.set(
-          doc.userId,
-          (approvedCountByUser.get(doc.userId) ?? 0) + 1,
-        )
+      for (const entry of approvedCounts) {
+        approvedCountByUser.set(entry.userId, entry.count)
       }
 
       const rankedStudents = students
@@ -1243,11 +1334,13 @@ export function createExerciseService(
       }
 
       if (user.role === 'teacher') {
-        const allDocs = await repository.listAllDocs()
+        const allDocs: ExerciseDocMeta[] = repository.listAllDocMetas
+          ? await repository.listAllDocMetas()
+          : await repository.listAllDocs()
         const studentIdSet = new Set(students.map((s) => s.id))
         const submittedCountByUser = new Map<string, number>()
         const needsRevCountByUser = new Map<string, number>()
-        const pendingDocs: ExerciseDocRecord[] = []
+        const pendingDocs: ExerciseDocMeta[] = []
 
         for (const doc of allDocs) {
           if (doc.status === 'submitted') {

@@ -15,6 +15,7 @@ type D1UserRow = {
   password_hash: string
   role: string
   organization: string
+  token_version?: number
   created_at: string
   updated_at: string
 }
@@ -28,6 +29,7 @@ function mapStoredUser(row: D1UserRow): StoredUser {
     passwordHash: row.password_hash,
     role,
     organization: row.organization ?? '',
+    tokenVersion: Number(row.token_version ?? 0),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -54,6 +56,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'student' CHECK (role IN ('teacher', 'student')),
   organization TEXT NOT NULL DEFAULT '',
+  token_version INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -67,7 +70,18 @@ export function createD1UserRepository(client: D1Client): UserRepository {
     if (!schemaPromise) {
       schemaPromise = client
         .executeBatch(SCHEMA_SQL)
-        .then(() => undefined)
+        .then(async () => {
+          try {
+            await client.query(
+              'ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0',
+            )
+          } catch (error) {
+            const message = error instanceof Error ? error.message : ''
+            if (!/duplicate column name/i.test(message)) {
+              throw error
+            }
+          }
+        })
         .catch((error) => {
           schemaPromise = undefined
           throw error
@@ -82,7 +96,7 @@ export function createD1UserRepository(client: D1Client): UserRepository {
     async findByEmail(email: string): Promise<StoredUser | null> {
       await ensureSchema()
       const result = await client.query<D1UserRow>(
-        'SELECT id, name, email, password_hash, role, organization, created_at, updated_at FROM users WHERE email = ? LIMIT 1',
+        'SELECT id, name, email, password_hash, role, organization, token_version, created_at, updated_at FROM users WHERE email = ? LIMIT 1',
         [email.trim().toLowerCase()],
       )
       const row = result.results[0]
@@ -92,7 +106,7 @@ export function createD1UserRepository(client: D1Client): UserRepository {
     async findById(id: string): Promise<StoredUser | null> {
       await ensureSchema()
       const result = await client.query<D1UserRow>(
-        'SELECT id, name, email, password_hash, role, organization, created_at, updated_at FROM users WHERE id = ? LIMIT 1',
+        'SELECT id, name, email, password_hash, role, organization, token_version, created_at, updated_at FROM users WHERE id = ? LIMIT 1',
         [id],
       )
       const row = result.results[0]
@@ -159,7 +173,7 @@ export function createD1UserRepository(client: D1Client): UserRepository {
       await ensureSchema()
       const now = new Date().toISOString()
       const result = await client.query(
-        'UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?',
+        'UPDATE users SET password_hash = ?, token_version = token_version + 1, updated_at = ? WHERE id = ?',
         [passwordHash, now, id],
       )
       return (result.meta?.changes ?? 0) > 0

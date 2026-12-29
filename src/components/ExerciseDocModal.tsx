@@ -61,17 +61,28 @@ const STATUS_LABELS: Record<ExerciseDocStatus, string> = {
 }
 
 function formatSavedTime(iso: string): string {
-  try {
-    return new Date(iso).toLocaleString('vi-VN', {
-      hour: '2-digit',
-      minute: '2-digit',
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-    })
-  } catch {
-    return iso
-  }
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  return date.toLocaleString('vi-VN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  })
+}
+
+function isMonacoPopupOpen(): boolean {
+  if (typeof document === 'undefined') return false
+  return Boolean(
+    document.querySelector(
+      '.exdoc-monaco-wrap .suggest-widget.visible, ' +
+        '.exdoc-monaco-wrap .find-widget.visible, ' +
+        '.exdoc-monaco-wrap .parameter-hints-widget.visible, ' +
+        '.exdoc-monaco-wrap .rename-box.visible, ' +
+        '.context-view.monaco-menu-container',
+    ),
+  )
 }
 
 function truncateQuote(quote: string, maxLen = 72): string {
@@ -97,8 +108,13 @@ export function ExerciseDocModal({
   >({ idea: false, timeComplexity: false })
 
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
+  const [reloadNonce, setReloadNonce] = useState(0)
   const [savingStatus, setSavingStatus] = useState<'draft' | 'submitted' | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [initialSerialized, setInitialSerialized] = useState<string>(() =>
+    serializeExerciseDocContent(emptyStructuredDoc()),
+  )
   const [savedNotice, setSavedNotice] = useState<string | null>(null)
   const [copiedCode, setCopiedCode] = useState(false)
 
@@ -106,35 +122,59 @@ export function ExerciseDocModal({
   const ideaSectionRef = useRef<HTMLDivElement>(null)
   const timeSectionRef = useRef<HTMLDivElement>(null)
   const codeSectionRef = useRef<HTMLDivElement>(null)
+  const copiedTimerRef = useRef<number | null>(null)
   const monacoRef = useRef<{
     editor: any
     monaco: any
     decorations: string[]
   } | null>(null)
 
-  const activeKey = open && exercise ? exercise.code : null
+  const activeKey = open && exercise ? `${exercise.code}:${reloadNonce}` : null
   const loading = activeKey !== null && loadedKey !== activeKey
   const isSaving = savingStatus !== null
 
+  const currentSerialized = useMemo(
+    () => serializeExerciseDocContent(fields),
+    [fields],
+  )
+  const isDirty =
+    !loading && !loadError && open && exercise !== null && currentSerialized !== initialSerialized
+
   useEffect(() => {
-    if (!open || !exercise) return
+    return () => {
+      monacoRef.current = null
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current)
+        copiedTimerRef.current = null
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!open || !exercise) {
+      monacoRef.current = null
+      return
+    }
 
     let cancelled = false
     const code = exercise.code
+    const key = `${code}:${reloadNonce}`
 
     exerciseService
       .getMyDoc(code)
       .then((existing) => {
         if (cancelled) return
         setDoc(existing)
-        setError(null)
+        setLoadError(null)
+        setSaveError(null)
         setSavedNotice(null)
         setActiveCommentId(null)
-        if (existing && existing.content.trim().length > 0) {
-          setFields(parseExerciseDocContent(existing.content))
-        } else {
-          setFields(emptyStructuredDoc())
-        }
+        const nextFields =
+          existing && existing.content.trim().length > 0
+            ? parseExerciseDocContent(existing.content)
+            : emptyStructuredDoc()
+        setFields(nextFields)
+        setInitialSerialized(serializeExerciseDocContent(nextFields))
         const parsedFeedback = parseTeacherFeedback(existing?.teacherFeedback)
         setFeedbackGeneral(parsedFeedback.general)
         setComments(parsedFeedback.comments)
@@ -150,26 +190,29 @@ export function ExerciseDocModal({
       .catch((err) => {
         if (cancelled) return
         setDoc(null)
-        setFields(emptyStructuredDoc())
+        const empty = emptyStructuredDoc()
+        setFields(empty)
+        setInitialSerialized(serializeExerciseDocContent(empty))
         setFeedbackGeneral('')
         setComments([])
         setActiveCommentId(null)
         setSavedNotice(null)
+        setSaveError(null)
         setShowAnnotatedSections({ idea: false, timeComplexity: false })
-        setError(
+        setLoadError(
           err instanceof Error && err.message.trim()
             ? err.message
             : 'Không thể tải tài liệu lời giải.',
         )
       })
       .finally(() => {
-        if (!cancelled) setLoadedKey(code)
+        if (!cancelled) setLoadedKey(key)
       })
 
     return () => {
       cancelled = true
     }
-  }, [open, exercise])
+  }, [open, exercise, reloadNonce])
 
   const unresolvedComments = useMemo(
     () => comments.filter((c) => !c.resolved),
@@ -222,19 +265,46 @@ export function ExerciseDocModal({
     syncCodeDecorations()
   }, [syncCodeDecorations])
 
+  const handleRetryLoad = useCallback(() => {
+    if (!exercise || loading) return
+    setLoadError(null)
+    setSaveError(null)
+    setReloadNonce((prev) => prev + 1)
+  }, [exercise, loading])
+
   const handleClose = useCallback(() => {
     if (isSaving) return
+    if (isDirty) {
+      const confirmed = window.confirm(
+        'Bạn có thay đổi chưa lưu. Bạn có chắc muốn đóng và bỏ các thay đổi này?',
+      )
+      if (!confirmed) return
+    }
+    monacoRef.current = null
     setLoadedKey(null)
-    setError(null)
+    setLoadError(null)
+    setSaveError(null)
     setSavedNotice(null)
     setActiveCommentId(null)
     onClose()
-  }, [isSaving, onClose])
+  }, [isSaving, isDirty, onClose])
+
+  const docStatus = doc?.status ?? null
 
   const handleSave = useCallback(
     async (status: 'draft' | 'submitted') => {
-      if (!exercise || loading || isSaving) return
-      setError(null)
+      if (!exercise || loading || isSaving || loadError) return
+      if (
+        status === 'draft' &&
+        (docStatus === 'approved' || docStatus === 'submitted')
+      ) {
+        const statusText = docStatus === 'approved' ? 'Đã duyệt' : 'Đã gửi'
+        const confirmed = window.confirm(
+          `Bài làm đang ở trạng thái "${statusText}". Lưu nháp sẽ chuyển trạng thái về "Nháp". Bạn có muốn tiếp tục?`,
+        )
+        if (!confirmed) return
+      }
+      setSaveError(null)
       setSavedNotice(null)
       setSavingStatus(status)
       try {
@@ -244,6 +314,7 @@ export function ExerciseDocModal({
           status,
         })
         setDoc(saved)
+        setInitialSerialized(serializedContent)
         setSavedNotice(
           status === 'submitted'
             ? `Đã gửi GV xem lúc ${formatSavedTime(saved.updatedAt)}`
@@ -251,7 +322,7 @@ export function ExerciseDocModal({
         )
         onSaved(saved)
       } catch (err) {
-        setError(
+        setSaveError(
           err instanceof Error && err.message.trim()
             ? err.message
             : 'Không thể lưu tài liệu lời giải.',
@@ -260,33 +331,36 @@ export function ExerciseDocModal({
         setSavingStatus(null)
       }
     },
-    [exercise, loading, isSaving, fields, onSaved],
+    [exercise, loading, isSaving, loadError, docStatus, fields, onSaved],
   )
 
   useEffect(() => {
     if (!open) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (event.defaultPrevented || isMonacoPopupOpen()) return
         handleClose()
         return
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
         event.preventDefault()
-        void handleSave('draft')
+        if (!loadError) {
+          void handleSave('draft')
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, handleClose, handleSave])
+  }, [open, loadError, handleClose, handleSave])
 
   const handlePasteCode = async () => {
     try {
       const clip = await navigator.clipboard.readText()
       if (!clip) return
-      setFields((prev) => ({ ...prev, code: clip }))
+      setFields((prev) => ({ ...prev, code: clip.replace(/\r\n/g, '\n') }))
       if (savedNotice) setSavedNotice(null)
     } catch {
-      setError('Không thể đọc clipboard. Hãy dán trực tiếp bằng Ctrl+V vào ô code.')
+      setSaveError('Không thể đọc clipboard. Hãy dán trực tiếp bằng Ctrl+V vào ô code.')
     }
   }
 
@@ -294,9 +368,15 @@ export function ExerciseDocModal({
     try {
       await navigator.clipboard.writeText(fields.code)
       setCopiedCode(true)
-      window.setTimeout(() => setCopiedCode(false), 1600)
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current)
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        setCopiedCode(false)
+        copiedTimerRef.current = null
+      }, 1600)
     } catch {
-      setError('Không thể sao chép code vào clipboard.')
+      setSaveError('Không thể sao chép code vào clipboard.')
     }
   }
 
@@ -398,6 +478,23 @@ export function ExerciseDocModal({
                 <Loader2 size={20} className="exdoc-spinner" aria-hidden="true" />
                 <span>Đang tải lời giải…</span>
               </div>
+            ) : loadError ? (
+              <div className="exdoc-loading">
+                <p className="exdoc-error" role="alert">
+                  {loadError}
+                </p>
+                <p className="exdoc-hint">
+                  Trình soạn thảo đã tạm khóa để tránh ghi đè dữ liệu cũ khi chưa tải được bài làm.
+                </p>
+                <button
+                  type="button"
+                  className="button button--secondary"
+                  onClick={handleRetryLoad}
+                >
+                  <RotateCcw size={15} aria-hidden="true" />
+                  <span>Thử lại</span>
+                </button>
+              </div>
             ) : (
               <div className="exdoc-form-scroll">
                 {hasFeedback && doc && (
@@ -429,6 +526,7 @@ export function ExerciseDocModal({
                               role="button"
                               tabIndex={0}
                               onKeyDown={(e) => {
+                                if (e.target !== e.currentTarget) return
                                 if ((e.key === 'Enter' || e.key === ' ') && !cmt.resolved) {
                                   e.preventDefault()
                                   handleJumpToComment(cmt)
@@ -442,13 +540,14 @@ export function ExerciseDocModal({
                                 <button
                                   type="button"
                                   className="exdoc-cmt-resolve-btn"
+                                  title="Chỉ ẩn tạm trên màn hình này (không lưu lên máy chủ)"
                                   onClick={(e) => {
                                     e.stopPropagation()
                                     handleToggleResolve(cmt.id)
                                   }}
                                 >
                                   <Check size={12} aria-hidden="true" />
-                                  <span>{cmt.resolved ? 'Mở lại' : 'Đã hiểu'}</span>
+                                  <span>{cmt.resolved ? 'Mở lại' : 'Đã hiểu (tạm)'}</span>
                                 </button>
                               </div>
                               <div className="exdoc-cmt-quote">“{truncateQuote(cmt.quote)}”</div>
@@ -669,9 +768,13 @@ export function ExerciseDocModal({
 
             <footer className="exdoc-footer">
               <div className="exdoc-footer-status">
-                {error ? (
+                {saveError ? (
                   <p className="exdoc-error" role="alert">
-                    {error}
+                    {saveError}
+                  </p>
+                ) : loadError ? (
+                  <p className="exdoc-hint">
+                    Vui lòng nhấn &ldquo;Thử lại&rdquo; để tải bài làm trước khi chỉnh sửa hoặc lưu.
                   </p>
                 ) : savedNotice ? (
                   <p className="exdoc-saved" role="status">
@@ -693,7 +796,7 @@ export function ExerciseDocModal({
                 <button
                   type="button"
                   className="button button--secondary exdoc-btn-draft"
-                  disabled={loading || isSaving}
+                  disabled={loading || isSaving || Boolean(loadError)}
                   onClick={() => void handleSave('draft')}
                 >
                   {savingStatus === 'draft' ? (
@@ -706,7 +809,7 @@ export function ExerciseDocModal({
                 <button
                   type="button"
                   className="button button--primary exdoc-btn-submit"
-                  disabled={loading || isSaving}
+                  disabled={loading || isSaving || Boolean(loadError)}
                   onClick={() => void handleSave('submitted')}
                 >
                   {savingStatus === 'submitted' ? (

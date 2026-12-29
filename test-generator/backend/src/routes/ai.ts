@@ -8,6 +8,8 @@ import type {
   SolverLanguage,
 } from '../../../shared/src/solver.js'
 import { AIServiceError, type AIService, type DebuggerResult } from '../services/ai-service.js'
+import { requireAuth } from './auth.js'
+import type { PublicUser } from '../models/user-repository.js'
 import {
   parseCookieHeader,
   SESSION_COOKIE_NAME,
@@ -18,12 +20,36 @@ import { extractSolverAttachment } from '../services/solver-attachment.js'
 
 const chatHtmlTtlMs = 60 * 60 * 1000
 const chatHtmlMaxPerSession = 20
-const chatHtmlMaxTotal = 5000
+const chatHtmlMaxTotal = 500
 const chatHtmlSessionCookie = 'gentest_chat_session'
 const chatHtmlCsp =
-  "default-src 'none'; connect-src 'none'; navigate-to 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
-type StoredChatHtml = { html: string; sessionId: string; expiresAt: number }
+  "sandbox allow-scripts; default-src 'none'; connect-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+type StoredChatHtml = { html: string; sessionId: string; userId?: string; expiresAt: number }
 const storedChatHtml = new Map<string, StoredChatHtml>()
+
+const aiRateLimitWindowMs = 60 * 1000
+
+function getAIRateLimitMax(): number {
+  const raw = process.env.AI_RATE_LIMIT_MAX
+  if (raw === undefined || raw.trim() === '') return 20
+  const parsed = Number(raw)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 20
+}
+
+type VercelRequestContext = {
+  get?: () => { waitUntil?: (promise: Promise<unknown>) => void } | undefined
+}
+
+function scheduleBackgroundTask(promise: Promise<unknown>): boolean {
+  const symbol = Symbol.for('@vercel/request-context')
+  const ctx = (globalThis as Record<symbol, VercelRequestContext | undefined>)[symbol]
+  const waitUntil = ctx?.get?.()?.waitUntil
+  if (typeof waitUntil === 'function') {
+    waitUntil(promise)
+    return true
+  }
+  return false
+}
 
 function pruneStoredChatHtml(now: number) {
   for (const [id, entry] of storedChatHtml) {
@@ -41,7 +67,9 @@ function readChatSessionId(request: FastifyRequest) {
 }
 
 function setChatSessionCookie(reply: FastifyReply, sessionId: string) {
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : ''
+  const isSecure =
+    process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL)
+  const secure = isSecure ? '; Secure' : ''
   reply.header(
     'Set-Cookie',
     `${chatHtmlSessionCookie}=${sessionId}; HttpOnly; SameSite=Lax; Path=/api/v1/ai; Max-Age=${Math.floor(chatHtmlTtlMs / 1000)}${secure}`,
@@ -52,7 +80,7 @@ function createChatSessionId() {
   return randomBytes(32).toString('hex')
 }
 
-function storeChatHtml(html: string, sessionId: string) {
+function storeChatHtml(html: string, sessionId: string, userId?: string) {
   if (html.length > 60000) {
     throw new AIServiceError(
       'AI trả về HTML vượt quá giới hạn 60.000 ký tự.',
@@ -75,7 +103,12 @@ function storeChatHtml(html: string, sessionId: string) {
     storedChatHtml.delete(oldestId)
   }
   const id = randomBytes(16).toString('hex')
-  storedChatHtml.set(id, { html, sessionId, expiresAt: now + chatHtmlTtlMs })
+  storedChatHtml.set(id, {
+    html,
+    sessionId,
+    ...(userId ? { userId } : {}),
+    expiresAt: now + chatHtmlTtlMs,
+  })
   return id
 }
 
@@ -97,7 +130,7 @@ const chatSchema = {
         properties: {
           role: { type: 'string', enum: ['user', 'assistant'] },
           content: { type: 'string', minLength: 1, maxLength: 4000 },
-          html: { type: 'string' },
+          html: { type: 'string', maxLength: 60000 },
         },
       },
     },
@@ -455,7 +488,48 @@ export async function registerAIRoutes(
     learningProfileService?: LearningProfileService
   },
 ) {
-  const triggerLearningProfileUpdate = (
+  const authenticatedUsers = new WeakMap<FastifyRequest, PublicUser>()
+  const rateLimitBuckets = new Map<string, number[]>()
+
+  const checkRateLimit = (key: string) => {
+    const now = Date.now()
+    const cutoff = now - aiRateLimitWindowMs
+    const maxRequests = getAIRateLimitMax()
+    const existing = rateLimitBuckets.get(key)
+    const recent = existing ? existing.filter((ts) => ts > cutoff) : []
+    if (recent.length >= maxRequests) {
+      rateLimitBuckets.set(key, recent)
+      throw new AIServiceError(
+        'Bạn đã gửi quá nhiều yêu cầu AI. Vui lòng thử lại sau ít phút.',
+        'AI_RATE_LIMITED',
+        429,
+      )
+    }
+    recent.push(now)
+    rateLimitBuckets.set(key, recent)
+    if (rateLimitBuckets.size > 1000) {
+      for (const [bucketKey, timestamps] of rateLimitBuckets) {
+        const filtered = timestamps.filter((ts) => ts > cutoff)
+        if (filtered.length === 0) rateLimitBuckets.delete(bucketKey)
+        else rateLimitBuckets.set(bucketKey, filtered)
+      }
+    }
+  }
+
+  const requireAIAuth = async (request: FastifyRequest) => {
+    if (!options?.authService) return
+    const user = await requireAuth(request, options.authService)
+    authenticatedUsers.set(request, user)
+  }
+
+  const requireAIAuthAndRateLimit = async (request: FastifyRequest) => {
+    await requireAIAuth(request)
+    const user = authenticatedUsers.get(request)
+    const key = user ? `user:${user.id}` : `ip:${request.ip}`
+    checkRateLimit(key)
+  }
+
+  const triggerLearningProfileUpdate = async (
     request: FastifyRequest,
     language: string,
     result: DebuggerResult,
@@ -468,7 +542,7 @@ export async function registerAIRoutes(
     const token = cookies[SESSION_COOKIE_NAME]
     if (!token) return
 
-    void authService
+    const updatePromise = authService
       .getSessionFromToken(token)
       .then((session) => {
         if (!session) return
@@ -494,11 +568,18 @@ export async function registerAIRoutes(
           'Background learning profile update failed',
         )
       })
+
+    if (!scheduleBackgroundTask(updatePromise)) {
+      await updatePromise
+    }
   }
 
   app.post<{ Body: SolverExplainerInput }>(
     '/api/v1/ai/solver/explainer',
-    { schema: { body: solverExplainerSchema } },
+    {
+      preHandler: requireAIAuthAndRateLimit,
+      schema: { body: solverExplainerSchema },
+    },
     async (request, reply) => {
       const result = await withClientAbort(request, reply, (signal) =>
         service.generateExplainerHtml(request.body, signal),
@@ -506,14 +587,18 @@ export async function registerAIRoutes(
       if (!result.connected) return reply
       const sessionId = readChatSessionId(request) ?? createChatSessionId()
       setChatSessionCookie(reply, sessionId)
-      const previewId = storeChatHtml(result.value.html, sessionId)
+      const userId = authenticatedUsers.get(request)?.id
+      const previewId = storeChatHtml(result.value.html, sessionId, userId)
       return { data: { previewId } }
     },
   )
 
   app.post<{ Body: SolverInput }>(
     '/api/v1/ai/solver/solve',
-    { schema: { body: solverSchema } },
+    {
+      preHandler: requireAIAuthAndRateLimit,
+      schema: { body: solverSchema },
+    },
     async (request, reply) => {
       const result = await withClientAbort(request, reply, (signal) =>
         service.solveProblem(request.body, signal),
@@ -524,6 +609,7 @@ export async function registerAIRoutes(
 
   app.post(
     '/api/v1/ai/solver/solve-with-attachment',
+    { preHandler: requireAIAuthAndRateLimit },
     async (request, reply) => {
       const result = await withClientAbort(request, reply, async (signal) =>
         service.solveProblem(await parseSolverUpload(app, request), signal),
@@ -534,22 +620,31 @@ export async function registerAIRoutes(
 
   app.post<{ Body: Parameters<AIService['chat']>[0] }>(
     '/api/v1/ai/chat',
-    { schema: { body: chatSchema } },
+    {
+      preHandler: requireAIAuthAndRateLimit,
+      schema: { body: chatSchema },
+    },
     async (request, reply) => {
-      const result = await service.chat(request.body)
+      const result = await withClientAbort(request, reply, (signal) =>
+        service.chat(request.body, signal),
+      )
+      if (!result.connected) return reply
       const sessionId = readChatSessionId(request) ?? createChatSessionId()
       setChatSessionCookie(reply, sessionId)
-      const previewId = storeChatHtml(result.html, sessionId)
-      return { data: { ...result, previewId } }
+      const userId = authenticatedUsers.get(request)?.id
+      const previewId = storeChatHtml(result.value.html, sessionId, userId)
+      return { data: { ...result.value, previewId } }
     },
   )
 
   app.get<{ Params: { id: string } }>(
     '/api/v1/ai/chat-html/:id',
+    { preHandler: requireAIAuth },
     async (request, reply) => {
       const now = Date.now()
       pruneStoredChatHtml(now)
       const sessionId = readChatSessionId(request)
+      const userId = authenticatedUsers.get(request)?.id
       const entry = storedChatHtml.get(request.params.id)
       if (!entry || entry.expiresAt <= now) {
         storedChatHtml.delete(request.params.id)
@@ -560,7 +655,11 @@ export async function registerAIRoutes(
           },
         })
       }
-      if (!sessionId || entry.sessionId !== sessionId) {
+      if (
+        !sessionId ||
+        entry.sessionId !== sessionId ||
+        (entry.userId && entry.userId !== userId)
+      ) {
         return reply.code(404).send({
           error: {
             code: 'CHAT_HTML_NOT_FOUND',
@@ -580,19 +679,23 @@ export async function registerAIRoutes(
 
   app.post<{ Body: Parameters<AIService['analyzeDebugger']>[0] }>(
     '/api/v1/ai/debugger/analyze',
-    { schema: { body: debuggerSchema } },
+    {
+      preHandler: requireAIAuthAndRateLimit,
+      schema: { body: debuggerSchema },
+    },
     async (request, reply) => {
       const result = await withClientAbort(request, reply, (signal) =>
         service.analyzeDebugger(request.body, signal),
       )
       if (!result.connected) return reply
-      triggerLearningProfileUpdate(request, request.body.language, result.value)
+      await triggerLearningProfileUpdate(request, request.body.language, result.value)
       return { data: result.value }
     },
   )
 
   app.post(
     '/api/v1/ai/debugger/analyze-with-attachment',
+    { preHandler: requireAIAuthAndRateLimit },
     async (request, reply) => {
       let language = 'cpp'
       const result = await withClientAbort(request, reply, async (signal) => {
@@ -601,7 +704,7 @@ export async function registerAIRoutes(
         return service.analyzeDebugger(parsed, signal)
       })
       if (!result.connected) return reply
-      triggerLearningProfileUpdate(request, language, result.value)
+      await triggerLearningProfileUpdate(request, language, result.value)
       return { data: result.value }
     },
   )

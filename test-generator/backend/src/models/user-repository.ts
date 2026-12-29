@@ -12,6 +12,7 @@ export interface PublicUser {
 
 export interface StoredUser extends PublicUser {
   passwordHash: string
+  tokenVersion?: number
 }
 
 export interface CreateUserInput {

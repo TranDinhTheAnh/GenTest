@@ -40,28 +40,32 @@ function normalizeInput<T extends CreateProjectInput | UpdateProjectInput>(
 
 export function createProjectService(repository: ProjectRepository) {
   return {
-    list(): Promise<Project[]> {
-      return repository.list()
+    list(ownerId?: string): Promise<Project[]> {
+      return repository.list(ownerId)
     },
 
-    async get(id: string): Promise<Project> {
-      const project = await repository.findById(id)
+    async get(id: string, ownerId?: string): Promise<Project> {
+      const project = await repository.findById(id, ownerId)
       if (!project) throw new ProjectNotFoundError()
       return project
     },
 
-    create(input: CreateProjectInput): Promise<Project> {
-      return repository.create(normalizeInput(input))
+    create(input: CreateProjectInput, ownerId?: string): Promise<Project> {
+      return repository.create(normalizeInput(input), ownerId)
     },
 
-    async update(id: string, input: UpdateProjectInput): Promise<Project> {
-      const project = await repository.update(id, normalizeInput(input))
+    async update(
+      id: string,
+      input: UpdateProjectInput,
+      ownerId?: string,
+    ): Promise<Project> {
+      const project = await repository.update(id, normalizeInput(input), ownerId)
       if (!project) throw new ProjectNotFoundError()
       return project
     },
 
-    async delete(id: string): Promise<void> {
-      const deleted = await repository.delete(id)
+    async delete(id: string, ownerId?: string): Promise<void> {
+      const deleted = await repository.delete(id, ownerId)
       if (!deleted) throw new ProjectNotFoundError()
     },
   }
