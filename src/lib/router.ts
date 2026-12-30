@@ -4,6 +4,7 @@ export type Page =
   | 'solver'
   | 'review'
   | 'visualizer'
+  | 'graph-editor'
   | 'account'
 
 export type ExercisesTab = 'list' | 'docs' | 'logs'
@@ -20,6 +21,7 @@ export const PAGE_PATHS: Record<Page, string> = {
   solver: '/solver',
   review: '/debugger',
   visualizer: '/visualizer',
+  'graph-editor': '/graph-editor',
   account: '/account',
 }
 

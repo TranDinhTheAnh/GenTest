@@ -11,6 +11,7 @@ import {
   LogOut,
   Menu,
   Monitor,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
   UserRound,
@@ -60,6 +61,7 @@ const ExercisesPage = lazy(() => import('./pages/ExercisesPage'))
 const SolverPage = lazy(() => import('./SolverPage'))
 const DebuggerPage = lazy(() => import('./DebuggerPage'))
 const VisualizerPage = lazy(() => import('./pages/VisualizerPage'))
+const GraphEditorPage = lazy(() => import('./pages/GraphEditorPage'))
 const AccountPage = lazy(() => import('./pages/AccountPage'))
 
 const navGroups: {
@@ -115,6 +117,13 @@ const navGroups: {
         Icon: Box,
         enabled: true,
         page: 'visualizer',
+      },
+      {
+        id: 'graph-editor',
+        label: 'Mô tả đồ thị',
+        Icon: Network,
+        enabled: true,
+        page: 'graph-editor',
       },
     ],
   },
@@ -863,6 +872,27 @@ function App() {
                     theme={theme}
                     isActive={activePage === 'visualizer'}
                     initialAlgo={visualizerAlgo}
+                  />
+                </Suspense>
+              </ErrorBoundary>
+            </div>
+          )}
+
+          {visitedPages.has('graph-editor') && (
+            <div
+              className="page-transition"
+              hidden={activePage !== 'graph-editor'}
+              aria-hidden={activePage !== 'graph-editor'}
+            >
+              <ErrorBoundary
+                sectionName="Mô tả đồ thị"
+                resetKey={activePage}
+                onResetHome={handleResetHome}
+              >
+                <Suspense fallback={<div className="generator-loading-page">Đang mở mô tả đồ thị…</div>}>
+                  <GraphEditorPage
+                    theme={theme}
+                    isActive={activePage === 'graph-editor'}
                   />
                 </Suspense>
               </ErrorBoundary>
