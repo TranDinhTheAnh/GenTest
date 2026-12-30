@@ -383,6 +383,28 @@ function App() {
   const [impersonationError, setImpersonationError] = useState<string | null>(null)
   const [authModalOpen, setAuthModalOpen] = useState(false)
   const [openPanel, setOpenPanel] = useState<'notifications' | 'account' | null>(null)
+  const mainScrollRef = useRef<HTMLElement>(null)
+  const scrollPositionsRef = useRef<Partial<Record<Page, number>>>({})
+  const prevActivePageRef = useRef<Page>(initialRoute.page)
+  const exercisesRouteRef = useRef<{
+    tab: ExercisesTab
+    topic: string
+    q?: string
+    status?: ExercisesStatusFilter
+  } | null>(
+    initialRoute.page === 'exercises' &&
+      (initialRoute.exercisesTopic ||
+        initialRoute.exercisesTab ||
+        initialRoute.exercisesQuery ||
+        initialRoute.exercisesStatus)
+      ? {
+          tab: initialRoute.exercisesTab ?? 'list',
+          topic: initialRoute.exercisesTopic ?? 'all',
+          q: initialRoute.exercisesQuery,
+          status: initialRoute.exercisesStatus ?? 'all',
+        }
+      : null,
+  )
 
   const markPageVisited = useCallback((page: Page) => {
     setVisitedPages((prev) => {
@@ -405,21 +427,49 @@ function App() {
         algo?: string | null
       },
     ) => {
-      navigateTo(page, options)
+      if (mainScrollRef.current) {
+        scrollPositionsRef.current[prevActivePageRef.current] = mainScrollRef.current.scrollTop
+      }
+      const hasExplicitExerciseOptions =
+        options?.tab !== undefined ||
+        options?.topic !== undefined ||
+        options?.q !== undefined ||
+        options?.status !== undefined
+      const effectiveOptions =
+        page === 'exercises' && !hasExplicitExerciseOptions && exercisesRouteRef.current
+          ? {
+              ...options,
+              tab: exercisesRouteRef.current.tab,
+              topic: exercisesRouteRef.current.topic,
+              q: exercisesRouteRef.current.q ?? null,
+              status: exercisesRouteRef.current.status ?? null,
+            }
+          : options
+      navigateTo(page, effectiveOptions)
       markPageVisited(page)
       setActivePage(page)
       setOpenPanel(null)
       if (page === 'exercises') {
-        setExercisePreset(
-          options?.tab || options?.topic || options?.q || options?.status
-            ? {
-                tab: options.tab ?? undefined,
-                topic: options.topic ?? undefined,
-                q: options.q ?? undefined,
-                status: options.status ?? undefined,
-              }
-            : null,
-        )
+        if (hasExplicitExerciseOptions) {
+          exercisesRouteRef.current = {
+            tab: options?.tab ?? 'list',
+            topic: options?.topic ?? 'all',
+            q: options?.q ?? undefined,
+            status: options?.status ?? 'all',
+          }
+          setExercisePreset(
+            options?.tab || options?.topic || options?.q || options?.status
+              ? {
+                  tab: options.tab ?? undefined,
+                  topic: options.topic ?? undefined,
+                  q: options.q ?? undefined,
+                  status: options.status ?? undefined,
+                }
+              : null,
+          )
+        } else {
+          setExercisePreset(null)
+        }
       } else {
         setExercisePreset(null)
       }
@@ -427,6 +477,19 @@ function App() {
     },
     [markPageVisited],
   )
+
+  useEffect(() => {
+    const previousPage = prevActivePageRef.current
+    if (previousPage === activePage) return
+    prevActivePageRef.current = activePage
+    const targetScroll = scrollPositionsRef.current[activePage] ?? 0
+    const raf = window.requestAnimationFrame(() => {
+      if (mainScrollRef.current) {
+        mainScrollRef.current.scrollTop = targetScroll
+      }
+    })
+    return () => window.cancelAnimationFrame(raf)
+  }, [activePage])
 
   const handleResetHome = useCallback(() => {
     handleNavigate('overview')
@@ -747,7 +810,7 @@ function App() {
           </div>
         ) : null}
 
-        <main id="main-content" className="main-scroll" tabIndex={-1}>
+        <main id="main-content" ref={mainScrollRef} className="main-scroll" tabIndex={-1}>
           {visitedPages.has('overview') && (
             <div
               className="page-transition"
@@ -804,6 +867,12 @@ function App() {
                     initialStatus={exercisePreset?.status}
                     onInitialPresetConsumed={() => setExercisePreset(null)}
                     onRouteParamsChange={({ tab, topic, q, status }) => {
+                      exercisesRouteRef.current = {
+                        tab,
+                        topic,
+                        q: q ?? undefined,
+                        status: status ?? 'all',
+                      }
                       if (activePage === 'exercises') {
                         navigateTo('exercises', {
                           replace: true,

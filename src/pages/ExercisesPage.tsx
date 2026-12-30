@@ -131,6 +131,98 @@ const compareExercisesAsc = (a: ExerciseItem, b: ExerciseItem) =>
 
 const sortTopicsAsc = (list: string[]) => [...list].sort(compareNaturalAsc)
 
+const EXERCISES_UI_STATE_KEY = 'testgen:exercises:ui-state'
+
+interface StoredExercisesUiState {
+  activeTab: PageTab
+  viewMode: ViewMode
+  searchQuery: string
+  selectedTopic: string
+  selectedSource: string
+  selectedDifficulty: DifficultyFilter
+  selectedStatus: StatusFilter
+  expandedTopics: Record<string, boolean>
+  expandedSolutions: Record<string, boolean>
+}
+
+const VALID_PAGE_TABS = new Set<PageTab>(['list', 'docs', 'logs'])
+const VALID_VIEW_MODES = new Set<ViewMode>(['topic', 'table'])
+const VALID_DIFFICULTIES = new Set<DifficultyFilter>(['all', 'Dễ', 'Trung bình', 'Khó'])
+const VALID_STATUSES = new Set<StatusFilter>([
+  'all',
+  'todo',
+  'done',
+  'doc_approved',
+  'doc_pending',
+])
+
+function toBooleanMap(value: unknown): Record<string, boolean> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const result: Record<string, boolean> = {}
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof entry === 'boolean') {
+      result[key] = entry
+    }
+  }
+  return result
+}
+
+function readStoredExercisesUiState(): Partial<StoredExercisesUiState> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {}
+    const raw = window.localStorage.getItem(EXERCISES_UI_STATE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const state: Partial<StoredExercisesUiState> = {}
+    if (typeof parsed.activeTab === 'string' && VALID_PAGE_TABS.has(parsed.activeTab as PageTab)) {
+      state.activeTab = parsed.activeTab as PageTab
+    }
+    if (typeof parsed.viewMode === 'string' && VALID_VIEW_MODES.has(parsed.viewMode as ViewMode)) {
+      state.viewMode = parsed.viewMode as ViewMode
+    }
+    if (typeof parsed.searchQuery === 'string') {
+      state.searchQuery = parsed.searchQuery
+    }
+    if (typeof parsed.selectedTopic === 'string' && parsed.selectedTopic.trim()) {
+      state.selectedTopic = parsed.selectedTopic
+    }
+    if (typeof parsed.selectedSource === 'string' && parsed.selectedSource.trim()) {
+      state.selectedSource = parsed.selectedSource
+    }
+    if (
+      typeof parsed.selectedDifficulty === 'string' &&
+      VALID_DIFFICULTIES.has(parsed.selectedDifficulty as DifficultyFilter)
+    ) {
+      state.selectedDifficulty = parsed.selectedDifficulty as DifficultyFilter
+    }
+    if (
+      typeof parsed.selectedStatus === 'string' &&
+      VALID_STATUSES.has(parsed.selectedStatus as StatusFilter)
+    ) {
+      state.selectedStatus = parsed.selectedStatus as StatusFilter
+    }
+    if (parsed.expandedTopics !== undefined) {
+      state.expandedTopics = toBooleanMap(parsed.expandedTopics)
+    }
+    if (parsed.expandedSolutions !== undefined) {
+      state.expandedSolutions = toBooleanMap(parsed.expandedSolutions)
+    }
+    return state
+  } catch {
+    return {}
+  }
+}
+
+function writeStoredExercisesUiState(state: StoredExercisesUiState): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return
+    window.localStorage.setItem(EXERCISES_UI_STATE_KEY, JSON.stringify(state))
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+}
+
 export default function ExercisesPage({
   user,
   theme,
@@ -161,6 +253,9 @@ export default function ExercisesPage({
 }) {
   const teacher = isTeacher(user)
   const isReducedMotion = useReducedMotion()
+  const [storedUiState] = useState<Partial<StoredExercisesUiState>>(() =>
+    readStoredExercisesUiState(),
+  )
 
   const [exercises, setExercises] = useState<ExerciseItem[]>([])
   const [topics, setTopics] = useState<string[]>([])
@@ -170,25 +265,38 @@ export default function ExercisesPage({
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const [activeTab, setActiveTab] = useState<PageTab>(() =>
-    initialTab ?? 'list',
+  const [activeTab, setActiveTab] = useState<PageTab>(
+    () => initialTab ?? storedUiState.activeTab ?? 'list',
   )
-  const [viewMode, setViewMode] = useState<ViewMode>('topic')
-  const [searchQuery, setSearchQuery] = useState(() => initialQuery ?? '')
-  const [selectedTopic, setSelectedTopic] = useState(() => initialTopic || 'all')
-  const [selectedSource, setSelectedSource] = useState('all')
-  const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyFilter>('all')
+  const [viewMode, setViewMode] = useState<ViewMode>(
+    () => storedUiState.viewMode ?? 'topic',
+  )
+  const [searchQuery, setSearchQuery] = useState(
+    () => initialQuery ?? storedUiState.searchQuery ?? '',
+  )
+  const [selectedTopic, setSelectedTopic] = useState(
+    () => initialTopic || storedUiState.selectedTopic || 'all',
+  )
+  const [selectedSource, setSelectedSource] = useState(
+    () => storedUiState.selectedSource || 'all',
+  )
+  const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyFilter>(
+    () => storedUiState.selectedDifficulty ?? 'all',
+  )
   const [selectedStatus, setSelectedStatus] = useState<StatusFilter>(
-    () => initialStatus ?? 'all',
+    () => initialStatus ?? storedUiState.selectedStatus ?? 'all',
   )
 
   const [guestDoneCodes, setGuestDoneCodes] = useState<string[]>(() =>
     getGuestDoneCodes(),
   )
-  const [expandedTopics, setExpandedTopics] = useState<Record<string, boolean>>(() =>
-    initialTopic ? { [initialTopic]: true } : {},
+  const [expandedTopics, setExpandedTopics] = useState<Record<string, boolean>>(() => {
+    const saved = storedUiState.expandedTopics ?? {}
+    return initialTopic ? { ...saved, [initialTopic]: true } : saved
+  })
+  const [expandedSolutions, setExpandedSolutions] = useState<Record<string, boolean>>(
+    () => storedUiState.expandedSolutions ?? {},
   )
-  const [expandedSolutions, setExpandedSolutions] = useState<Record<string, boolean>>({})
   const [busyDoneCodes, setBusyDoneCodes] = useState<Record<string, boolean>>({})
   const [unlockingCodes, setUnlockingCodes] = useState<Record<string, boolean>>({})
   const [deletingCodes, setDeletingCodes] = useState<Record<string, boolean>>({})
@@ -284,10 +392,37 @@ export default function ExercisesPage({
   )
 
   useEffect(() => {
+    writeStoredExercisesUiState({
+      activeTab,
+      viewMode,
+      searchQuery,
+      selectedTopic,
+      selectedSource,
+      selectedDifficulty,
+      selectedStatus,
+      expandedTopics,
+      expandedSolutions,
+    })
+  }, [
+    activeTab,
+    viewMode,
+    searchQuery,
+    selectedTopic,
+    selectedSource,
+    selectedDifficulty,
+    selectedStatus,
+    expandedTopics,
+    expandedSolutions,
+  ])
+
+  useEffect(() => {
     const seq = ++loadSeqRef.current
     if (prevUserIdRef.current !== user?.id) {
+      const hadPreviousUser = prevUserIdRef.current !== undefined
       prevUserIdRef.current = user?.id
-      setExpandedSolutions({})
+      if (hadPreviousUser) {
+        setExpandedSolutions({})
+      }
       setConfirmDeleteCode(null)
       setDocModalExercise(null)
       setPendingDocsCount(0)
