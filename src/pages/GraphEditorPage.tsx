@@ -229,15 +229,17 @@ export default function GraphEditorPage({
   )
 
   const handleAddEdge = useCallback(
-    (source: string, target: string) => {
+    (source: string, target: string): string => {
+      const id = `e-${Date.now()}-${state.edges.length + 1}`
       const edge: GraphEdge = {
-        id: `e-${Date.now()}-${state.edges.length + 1}`,
+        id,
         source,
         target,
         weight: state.config.weighted ? 1 : undefined,
       }
       commitGraph(state.nodes, [...state.edges, edge])
-      setSelected({ kind: 'edge', id: edge.id })
+      setSelected({ kind: 'edge', id })
+      return id
     },
     [state.nodes, state.edges, state.config.weighted, commitGraph],
   )
@@ -386,7 +388,7 @@ export default function GraphEditorPage({
             aria-label="Danh sách cạnh đồ thị"
           />
 
-          {errors.length > 0 ? (
+          {errors.length > 0 && (
             <div className="ge-error-list" role="alert">
               {errors.slice(0, 4).map((err, i) => (
                 <div key={`${err.line}-${i}`} className="ge-error-item">
@@ -397,12 +399,10 @@ export default function GraphEditorPage({
                 </div>
               ))}
             </div>
-          ) : (
-            <div className="ge-sync-ok">Đồng bộ 2 chiều giữa danh sách cạnh và khung vẽ</div>
           )}
 
           <div className="ge-shortcuts">
-            <h3>Thao tác (giống CS Academy)</h3>
+            <h3>Thao tác</h3>
             <ul>
               <li><strong>Vẽ:</strong> nhấp vùng trống tạo đỉnh; nhấp 2 đỉnh (hoặc kéo) để nối cạnh.</li>
               <li><strong>Nhấp đúp:</strong> vùng trống tạo đỉnh · đỉnh/cạnh sửa nhãn hoặc trọng số ngay trên hình.</li>

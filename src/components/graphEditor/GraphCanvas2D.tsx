@@ -26,7 +26,7 @@ interface GraphCanvas2DProps {
   onMoveNode: (id: string, x: number, y: number) => void
   onApplyPositions: (positions: Record<string, { x: number; y: number }>) => void
   onAddNode: (x: number, y: number) => void
-  onAddEdge: (source: string, target: string) => void
+  onAddEdge: (source: string, target: string) => string | void
   onDeleteNode: (id: string) => void
   onDeleteEdge: (id: string) => void
   onRenameNode: (id: string, label: string) => void
@@ -210,10 +210,12 @@ export default function GraphCanvas2D({
 
   // Focus inline edit input when opened
   useEffect(() => {
-    if (inlineEdit) {
+    if (!inlineEdit) return
+    const raf = window.requestAnimationFrame(() => {
       inlineInputRef.current?.focus()
       inlineInputRef.current?.select()
-    }
+    })
+    return () => window.cancelAnimationFrame(raf)
   }, [inlineEdit])
 
   // Escape cancels pending edge, context menu, inline edit
@@ -432,6 +434,26 @@ export default function GraphCanvas2D({
     [pan.x, pan.y, zoom],
   )
 
+  const openEdgeWeightEditor = useCallback(
+    (edgeId: string, sourceId: string, targetId: string) => {
+      if (!state.config.weighted) return
+      const src = nodeMap.get(sourceId)
+      const dst = nodeMap.get(targetId)
+      if (!src || !dst) return
+      const wx = sourceId === targetId ? src.x : (src.x + dst.x) / 2
+      const wy = sourceId === targetId ? src.y - NODE_RADIUS - 38 : (src.y + dst.y) / 2
+      const pos = worldToContainerPx(wx, wy)
+      setInlineEdit({
+        kind: 'edge',
+        id: edgeId,
+        value: '1',
+        x: pos.x,
+        y: pos.y,
+      })
+    },
+    [state.config.weighted, nodeMap, worldToContainerPx, setInlineEdit],
+  )
+
   const handleWheel = (e: React.WheelEvent<SVGSVGElement>) => {
     e.preventDefault()
     const delta = e.deltaY < 0 ? 1.1 : 0.91
@@ -491,8 +513,13 @@ export default function GraphCanvas2D({
     // Draw / add-edge mode: click-to-connect A -> B (or drag A -> B)
     if (tool === 'add-edge') {
       if (pendingSourceId) {
-        onAddEdge(pendingSourceId, node.id)
+        e.preventDefault()
+        const newEdgeId = onAddEdge(pendingSourceId, node.id)
+        const srcId = pendingSourceId
         setPendingSourceId(null)
+        if (newEdgeId && state.config.weighted) {
+          openEdgeWeightEditor(newEdgeId, srcId, node.id)
+        }
       } else {
         setPendingSourceId(node.id)
         setCursorWorld(clientToWorld(e.clientX, e.clientY))
@@ -635,8 +662,11 @@ export default function GraphCanvas2D({
           setPendingSourceId(dragState.sourceId)
           setCursorWorld(pt)
         } else {
-          onAddEdge(dragState.sourceId, targetNode.id)
+          const newEdgeId = onAddEdge(dragState.sourceId, targetNode.id)
           setPendingSourceId(null)
+          if (newEdgeId && state.config.weighted) {
+            openEdgeWeightEditor(newEdgeId, dragState.sourceId, targetNode.id)
+          }
         }
       } else if (tool !== 'add-edge') {
         setPendingSourceId(null)
