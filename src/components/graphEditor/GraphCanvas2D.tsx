@@ -3304,8 +3304,17 @@ export default function GraphCanvas2D({
           if (nextHl) highlights[dsCellEdit.idx] = nextHl
           else delete highlights[dsCellEdit.idx]
           const pointers = { ...(ds.pointers ?? {}) }
-          if (nextPtr.trim()) pointers[dsCellEdit.idx] = nextPtr.trim()
-          else delete pointers[dsCellEdit.idx]
+          const trimmedPtr = nextPtr.trim()
+          if (trimmedPtr) {
+            for (const [k, v] of Object.entries(pointers)) {
+              if (Number(k) !== dsCellEdit.idx && v.trim() === trimmedPtr) {
+                delete pointers[Number(k)]
+              }
+            }
+            pointers[dsCellEdit.idx] = trimmedPtr
+          } else {
+            delete pointers[dsCellEdit.idx]
+          }
           onUpdateElement({
             ...ds,
             highlights: Object.keys(highlights).length ? highlights : undefined,
