@@ -100,6 +100,7 @@ export interface DsBoardElement {
   showIndex: boolean
   highlights?: Record<number, string>
   pointers?: Record<number, string>
+  customPointers?: string[]
   scale?: number
   scaleX?: number
   scaleY?: number

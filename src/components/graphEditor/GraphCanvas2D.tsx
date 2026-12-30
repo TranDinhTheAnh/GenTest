@@ -1442,7 +1442,7 @@ export default function GraphCanvas2D({
             const tl = worldToContainerPx(bounds.minX, bounds.minY)
             const br = worldToContainerPx(bounds.maxX, bounds.maxY)
             const popW = 220
-            const popH = 88
+            const popH = 122
             let popX = Math.max(12, Math.min(startClientX - rect.left - 80, rect.width - popW - 12))
             let popY: number
             if (el.dsKind === 'stack') {
@@ -3299,12 +3299,20 @@ export default function GraphCanvas2D({
         if (!ds) return null
         const currHl = ds.highlights?.[dsCellEdit.idx] ?? ''
         const currPtr = ds.pointers?.[dsCellEdit.idx] ?? ''
+        const savedCustom = ds.customPointers ?? []
+        const activePtrs = ds.pointers
+          ? Object.values(ds.pointers)
+              .map((v) => v.trim())
+              .filter(Boolean)
+          : []
+        const ptrChips = Array.from(new Set(['i', 'j', ...savedCustom, ...activePtrs]))
         const updateCell = (nextHl: string, nextPtr: string) => {
           const highlights = { ...(ds.highlights ?? {}) }
           if (nextHl) highlights[dsCellEdit.idx] = nextHl
           else delete highlights[dsCellEdit.idx]
           const pointers = { ...(ds.pointers ?? {}) }
           const trimmedPtr = nextPtr.trim()
+          let nextCustom = savedCustom
           if (trimmedPtr) {
             for (const [k, v] of Object.entries(pointers)) {
               if (Number(k) !== dsCellEdit.idx && v.trim() === trimmedPtr) {
@@ -3312,6 +3320,9 @@ export default function GraphCanvas2D({
               }
             }
             pointers[dsCellEdit.idx] = trimmedPtr
+            if (trimmedPtr !== 'i' && trimmedPtr !== 'j' && !savedCustom.includes(trimmedPtr)) {
+              nextCustom = [...savedCustom, trimmedPtr]
+            }
           } else {
             delete pointers[dsCellEdit.idx]
           }
@@ -3319,6 +3330,7 @@ export default function GraphCanvas2D({
             ...ds,
             highlights: Object.keys(highlights).length ? highlights : undefined,
             pointers: Object.keys(pointers).length ? pointers : undefined,
+            customPointers: nextCustom.length ? nextCustom : undefined,
           })
         }
         return (
@@ -3348,8 +3360,8 @@ export default function GraphCanvas2D({
                 </button>
               ))}
             </div>
-            <div className="ge-cell-popover-row">
-              {['i', 'j'].map((lbl) => (
+            <div className="ge-cell-popover-row" style={{ flexWrap: 'wrap' }}>
+              {ptrChips.map((lbl) => (
                 <button
                   key={lbl}
                   type="button"
@@ -3363,12 +3375,14 @@ export default function GraphCanvas2D({
                   {lbl}
                 </button>
               ))}
+            </div>
+            <div className="ge-cell-popover-row">
               <input
                 type="text"
                 className="ge-insert-input ge-mono"
                 style={{ flex: 1, minWidth: 56, padding: '2px 6px', fontSize: '0.72rem' }}
                 value={dsCellEdit.ptrInput}
-                placeholder="Biến..."
+                placeholder="Thêm biến..."
                 aria-label="Tên biến con trỏ"
                 onChange={(e) => setDsCellEdit({ ...dsCellEdit, ptrInput: e.target.value })}
                 onKeyDown={(e) => {

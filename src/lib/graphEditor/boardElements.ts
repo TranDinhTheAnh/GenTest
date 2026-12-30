@@ -221,6 +221,7 @@ export function cloneBoardElement(
       items: [...el.items],
       highlights: el.highlights ? { ...el.highlights } : undefined,
       pointers: el.pointers ? { ...el.pointers } : undefined,
+      customPointers: el.customPointers ? [...el.customPointers] : undefined,
     } as DsBoardElement
   }
   if (el.kind === 'dp-grid') {
