@@ -26,18 +26,24 @@ export const GRAPH_PRESETS: GraphPreset[] = [
 5 6 3`,
   },
   {
-    id: 'tree-parent',
-    name: 'Cây (Parent Array)',
-    description: 'Biểu diễn cây 8 đỉnh bằng mảng cha (1-index, 0 là gốc).',
+    id: 'tree-sample',
+    name: 'Cây phân cấp (8 đỉnh)',
+    description: 'Cây vô hướng 8 đỉnh dạng danh sách cạnh.',
     config: {
       directed: false,
       weighted: false,
       indexMode: '1-based',
-      inputFormat: 'parent-array',
+      inputFormat: 'edge-list',
       allowNegativeWeights: true,
     },
     layout: 'tree',
-    text: '0 1 1 2 2 3 3 5',
+    text: `1 2
+1 3
+2 4
+2 5
+3 6
+3 7
+5 8`,
   },
   {
     id: 'dag-topo',
@@ -80,22 +86,24 @@ C A 1
 D`,
   },
   {
-    id: 'adj-matrix',
-    name: 'Ma trận kề (5×5)',
-    description: 'Nhập trực tiếp bằng ma trận kề đối xứng có trọng số.',
+    id: 'weighted-complete-like',
+    name: 'Đồ thị trọng số (5 đỉnh)',
+    description: 'Đồ thị vô hướng 5 đỉnh có trọng số, dùng thử Kruskal / Dijkstra.',
     config: {
       directed: false,
       weighted: true,
       indexMode: '1-based',
-      inputFormat: 'adjacency-matrix',
+      inputFormat: 'edge-list',
       allowNegativeWeights: true,
     },
     layout: 'circle',
-    text: `0 2 0 6 0
-2 0 3 8 5
-0 3 0 0 7
-6 8 0 0 9
-0 5 7 9 0`,
+    text: `1 2 2
+1 4 6
+2 3 3
+2 4 8
+2 5 5
+3 5 7
+4 5 9`,
   },
 ]
 

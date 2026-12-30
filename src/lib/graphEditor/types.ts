@@ -13,6 +13,7 @@ export interface GraphNode {
   z: number
   color?: string
   note?: string
+  pinned?: boolean
 }
 
 export interface GraphEdge {
