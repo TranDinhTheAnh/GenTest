@@ -1385,14 +1385,6 @@ export default function ExercisesPage({
                         </span>
                         <span className="exercises-group-title">{topic}</span>
                         <span className="exercises-group-meta">
-                          {hasCustomOrder && (
-                            <span
-                              className="exercises-group-custom-badge"
-                              title="Thứ tự đã được giáo viên tùy chỉnh"
-                            >
-                              Đã sắp xếp
-                            </span>
-                          )}
                           <span className="exercises-group-count">
                             {doneInTopic}/{items.length} bài · {groupPct}%
                           </span>
