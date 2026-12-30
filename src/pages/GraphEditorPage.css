@@ -448,6 +448,29 @@
   color: var(--app-nav-active-text);
 }
 
+.ge-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  margin-left: 1px;
+  border-radius: 5px;
+  border: 1px solid var(--app-border);
+  background: var(--app-surface-raised);
+  color: var(--app-text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.ge-canvas-dock button.is-active .ge-kbd {
+  border-color: var(--app-accent-border);
+  color: var(--app-nav-active-text);
+}
+
 .ge-dock-sep {
   width: 1px;
   height: 20px;

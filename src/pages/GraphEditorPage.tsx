@@ -3,12 +3,10 @@ import {
   AlertCircle,
   Box,
   Crosshair,
-  GitBranch,
   Magnet,
   Maximize2,
   MousePointer2,
   PencilLine,
-  Sparkles,
   Trash2,
 } from 'lucide-react'
 import GraphCanvas2D, { type SelectedItem } from '../components/graphEditor/GraphCanvas2D'
@@ -27,8 +25,6 @@ import type {
   GraphEdge,
   GraphNode,
   GraphState,
-  IndexMode,
-  LayoutMode,
   ParseError,
   ViewMode,
 } from '../lib/graphEditor/types'
@@ -42,7 +38,11 @@ function createInitialState(): { state: GraphState; text: string; errors: ParseE
   const draft = loadGraphDraft()
   if (draft) {
     const prevConfig = draft.state.config
-    const normalizedConfig: GraphConfig = { ...prevConfig, inputFormat: 'edge-list' }
+    const normalizedConfig: GraphConfig = {
+      ...prevConfig,
+      inputFormat: 'edge-list',
+      indexMode: '1-based',
+    }
     if (prevConfig.inputFormat !== 'edge-list') {
       const convertedText = serializeGraph(
         draft.state.nodes,
@@ -77,19 +77,9 @@ function createInitialState(): { state: GraphState; text: string; errors: ParseE
   }
 }
 
-function nextNodeId(nodes: GraphNode[], indexMode: IndexMode): string {
+function nextNodeId(nodes: GraphNode[]): string {
   const existing = new Set(nodes.map((n) => n.id))
-  if (indexMode === 'custom') {
-    for (let code = 65; code <= 90; code++) {
-      const ch = String.fromCharCode(code)
-      if (!existing.has(ch)) return ch
-    }
-    let idx = 1
-    while (existing.has(`N${idx}`)) idx++
-    return `N${idx}`
-  }
-  const start = indexMode === '0-based' ? 0 : 1
-  let cur = start
+  let cur = 1
   while (existing.has(String(cur))) cur++
   return String(cur)
 }
@@ -109,7 +99,6 @@ export default function GraphEditorPage({
   const [viewMode, setViewMode] = useState<ViewMode>('2d')
   const [tool, setTool] = useState<CanvasTool>('select')
   const [physics, setPhysics] = useState<boolean>(true)
-  const [layoutMode, setLayoutMode] = useState<LayoutMode>('force')
   const [cameraPreset, setCameraPreset] = useState<GraphCameraPreset>('iso')
   const [fitTick, setFitTick] = useState(0)
   const [selected, setSelected] = useState<SelectedItem | null>(null)
@@ -149,7 +138,12 @@ export default function GraphEditorPage({
   }
 
   const handleConfigChange = (patch: Partial<GraphConfig>) => {
-    const nextConfig: GraphConfig = { ...state.config, ...patch, inputFormat: 'edge-list' }
+    const nextConfig: GraphConfig = {
+      ...state.config,
+      ...patch,
+      inputFormat: 'edge-list',
+      indexMode: '1-based',
+    }
     if (patch.weighted !== undefined) {
       const nextEdges = state.edges.map((e) => ({
         ...e,
@@ -161,32 +155,6 @@ export default function GraphEditorPage({
       setText(nextText)
       setState((prev) => ({ ...prev, config: nextConfig }))
     }
-  }
-
-  const handleApplyLayout = (mode: LayoutMode) => {
-    setLayoutMode(mode)
-    setState((prev) => ({
-      ...prev,
-      nodes: applyLayout(prev.nodes, prev.edges, mode, prev.config.directed),
-    }))
-    setFitTick((t) => t + 1)
-  }
-
-  const handleLoadPreset = (presetId: string) => {
-    const preset = GRAPH_PRESETS.find((p) => p.id === presetId)
-    if (!preset) return
-    const parsed = parseGraphText(preset.text, preset.config)
-    const laidOut = applyLayout(parsed.nodes, parsed.edges, preset.layout, preset.config.directed)
-    setState({
-      nodes: laidOut,
-      edges: parsed.edges,
-      config: preset.config,
-    })
-    setText(preset.text)
-    setErrors(parsed.errors)
-    setLayoutMode(preset.layout)
-    setSelected(null)
-    setFitTick((t) => t + 1)
   }
 
   const handleClear = () => {
@@ -252,12 +220,12 @@ export default function GraphEditorPage({
 
   const handleAddNode = useCallback(
     (x: number, y: number) => {
-      const id = nextNodeId(state.nodes, state.config.indexMode)
+      const id = nextNodeId(state.nodes)
       const newNode: GraphNode = { id, label: id, x, y, z: Math.round((Math.random() - 0.5) * 60) }
       commitGraph([...state.nodes, newNode], state.edges)
       setSelected({ kind: 'node', id })
     },
-    [state.nodes, state.edges, state.config.indexMode, commitGraph],
+    [state.nodes, state.edges, commitGraph],
   )
 
   const handleAddEdge = useCallback(
@@ -299,21 +267,43 @@ export default function GraphEditorPage({
     else handleDeleteEdge(selected.id)
   }, [selected, handleDeleteNode, handleDeleteEdge])
 
-  // Delete selected with Delete / Backspace
+  // Keyboard shortcuts for dock tools & actions
   useEffect(() => {
     if (!isActive) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Delete' && e.key !== 'Backspace') return
       const tag = (e.target as HTMLElement | null)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
-      if (selected) {
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selected) {
+          e.preventDefault()
+          handleDeleteSelected()
+        }
+        return
+      }
+
+      const key = e.key.toLowerCase()
+      if (key === 'v' && viewMode === '2d') {
         e.preventDefault()
-        handleDeleteSelected()
+        setTool('select')
+      } else if (key === 'd' && viewMode === '2d') {
+        e.preventDefault()
+        setTool('add-edge')
+      } else if (key === 'x' && viewMode === '2d') {
+        e.preventDefault()
+        setTool('delete')
+      } else if (key === 'f' && viewMode === '2d') {
+        e.preventDefault()
+        setPhysics((p) => !p)
+      } else if (key === 'r') {
+        e.preventDefault()
+        setFitTick((t) => t + 1)
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [isActive, selected, handleDeleteSelected])
+  }, [isActive, selected, viewMode, handleDeleteSelected])
 
   return (
     <div className="ge-page">
@@ -362,64 +352,9 @@ export default function GraphEditorPage({
             />
             <span>Trọng số</span>
           </label>
-
-          <select
-            className="ge-select"
-            value={state.config.indexMode}
-            onChange={(e) => handleConfigChange({ indexMode: e.target.value as IndexMode })}
-            aria-label="Kiểu đánh số đỉnh"
-          >
-            <option value="1-based">1-index</option>
-            <option value="0-based">0-index</option>
-            <option value="custom">Nhãn tùy chỉnh</option>
-          </select>
         </div>
 
         <div className="ge-topbar-group">
-          <div className="ge-inline-label">
-            <GitBranch size={14} aria-hidden="true" />
-            <select
-              className="ge-select"
-              value={layoutMode}
-              onChange={(e) => handleApplyLayout(e.target.value as LayoutMode)}
-              aria-label="Bố cục đồ thị"
-            >
-              <option value="force">Force (Tự động)</option>
-              <option value="tree">Tree / DAG</option>
-              <option value="circle">Circle (Vòng tròn)</option>
-              <option value="grid">Grid (Lưới)</option>
-            </select>
-          </div>
-
-          <button
-            type="button"
-            className="ge-btn ge-btn--ghost"
-            onClick={() => handleApplyLayout(layoutMode)}
-            title="Sắp xếp lại bố cục"
-          >
-            <Sparkles size={14} aria-hidden="true" />
-            <span>Sắp xếp lại</span>
-          </button>
-
-          <select
-            className="ge-select"
-            defaultValue=""
-            onChange={(e) => {
-              if (e.target.value) {
-                handleLoadPreset(e.target.value)
-                e.target.value = ''
-              }
-            }}
-            aria-label="Nạp đồ thị mẫu"
-          >
-            <option value="">Mẫu đồ thị…</option>
-            {GRAPH_PRESETS.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-
           <button
             type="button"
             className="ge-btn ge-btn--ghost"
@@ -522,41 +457,46 @@ export default function GraphEditorPage({
                   type="button"
                   className={tool === 'select' ? 'is-active' : ''}
                   onClick={() => setTool('select')}
-                  title="Chọn / Kéo thả (Shift + kéo để nối cạnh)"
-                  aria-label="Chọn và kéo thả"
+                  title="Chọn / Kéo thả (V) · Shift + kéo để nối cạnh"
+                  aria-label="Chọn và kéo thả (phím V)"
                 >
                   <MousePointer2 size={15} />
                   <span>Chọn</span>
+                  <kbd className="ge-kbd">V</kbd>
                 </button>
                 <button
                   type="button"
                   className={tool === 'add-edge' ? 'is-active' : ''}
                   onClick={() => setTool('add-edge')}
-                  title="Chế độ Vẽ: nhấp vùng trống tạo đỉnh, nhấp 2 đỉnh nối cạnh"
-                  aria-label="Vẽ đỉnh và nối cạnh"
+                  title="Chế độ Vẽ (D): nhấp vùng trống tạo đỉnh, nhấp 2 đỉnh nối cạnh"
+                  aria-label="Vẽ đỉnh và nối cạnh (phím D)"
                 >
                   <PencilLine size={15} />
                   <span>Vẽ</span>
+                  <kbd className="ge-kbd">D</kbd>
                 </button>
                 <button
                   type="button"
                   className={tool === 'delete' ? 'is-active' : ''}
                   onClick={() => setTool('delete')}
-                  title="Xóa đỉnh / cạnh"
-                  aria-label="Xóa đỉnh hoặc cạnh"
+                  title="Xóa đỉnh / cạnh (X)"
+                  aria-label="Xóa đỉnh hoặc cạnh (phím X)"
                 >
                   <Trash2 size={15} />
+                  <kbd className="ge-kbd">X</kbd>
                 </button>
                 <span className="ge-dock-sep" />
                 <button
                   type="button"
                   className={physics ? 'is-active' : ''}
                   onClick={() => setPhysics((p) => !p)}
-                  title="Bật/tắt lực vật lý tự giãn (Force)"
+                  title="Bật/tắt lực vật lý tự giãn (F)"
+                  aria-label="Bật hoặc tắt lực vật lý (phím F)"
                   aria-pressed={physics}
                 >
                   <Magnet size={14} aria-hidden="true" />
                   <span>Vật lý</span>
+                  <kbd className="ge-kbd">F</kbd>
                 </button>
               </>
             ) : (
@@ -581,10 +521,11 @@ export default function GraphEditorPage({
             <button
               type="button"
               onClick={() => setFitTick((t) => t + 1)}
-              title="Căn giữa khung nhìn"
-              aria-label="Căn giữa khung nhìn"
+              title="Căn giữa khung nhìn (R)"
+              aria-label="Căn giữa khung nhìn (phím R)"
             >
               <Maximize2 size={14} />
+              <kbd className="ge-kbd">R</kbd>
             </button>
           </div>
         </section>
