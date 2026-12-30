@@ -2,7 +2,90 @@ export type InputFormat = 'edge-list' | 'parent-array' | 'adjacency-matrix'
 export type IndexMode = '0-based' | '1-based' | 'custom'
 export type LayoutMode = 'force' | 'tree' | 'circle' | 'grid'
 export type ViewMode = '2d' | '3d'
-export type CanvasTool = 'select' | 'add-edge' | 'delete'
+export type BoardBackground = 'blank' | 'grid' | 'dots'
+export type CanvasTool =
+  | 'select'
+  | 'add-edge'
+  | 'delete'
+  | 'pen'
+  | 'eraser'
+  | 'ink-select'
+  | 'hand'
+export type InkKind = 'pen'
+
+export type InkShape =
+  | { type: 'line'; x1: number; y1: number; x2: number; y2: number }
+  | { type: 'ellipse'; cx: number; cy: number; rx: number; ry: number }
+  | { type: 'polygon'; points: { x: number; y: number }[]; closed: true }
+
+export interface InkPoint {
+  x: number
+  y: number
+  p: number
+}
+
+export interface InkStroke {
+  id: string
+  kind: InkKind
+  color: string
+  size: number
+  points: InkPoint[]
+  shape?: InkShape
+}
+
+export const INK_COLORS = [
+  { id: 'ink', label: 'Mực đen / trắng', value: 'adaptive' },
+  { id: 'red', label: 'Đỏ', value: '#ef4444' },
+  { id: 'blue', label: 'Xanh dương', value: '#2563eb' },
+  { id: 'green', label: 'Xanh lá', value: '#10b981' },
+  { id: 'amber', label: 'Vàng cam', value: '#f59e0b' },
+] as const
+
+export const INK_SIZES = [1.4, 2.2, 3.8] as const
+
+export type CodeLang = 'cpp' | 'python' | 'js'
+export type DsKind = 'array' | 'stack' | 'queue'
+
+export interface CodeBoardElement {
+  id: string
+  kind: 'code'
+  x: number
+  y: number
+  lang: CodeLang
+  content: string
+  fontSize?: number
+  scaleX?: number
+  scaleY?: number
+}
+
+export interface ImageBoardElement {
+  id: string
+  kind: 'image'
+  x: number
+  y: number
+  width: number
+  height: number
+  dataUrl: string
+  alt?: string
+}
+
+export interface DsBoardElement {
+  id: string
+  kind: 'ds'
+  dsKind: DsKind
+  x: number
+  y: number
+  title?: string
+  items: string[]
+  indexBase: 0 | 1
+  showIndex: boolean
+  scale?: number
+  scaleX?: number
+  scaleY?: number
+}
+
+export type BoardElement = CodeBoardElement | ImageBoardElement | DsBoardElement
+
 export type GraphAlgoId = 'bfs' | 'dfs' | 'dijkstra' | 'kruskal' | 'topo'
 
 export interface GraphNode {

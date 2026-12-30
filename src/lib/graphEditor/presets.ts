@@ -1,4 +1,4 @@
-import type { GraphPreset, GraphState } from './types'
+import type { BoardBackground, BoardElement, GraphPreset, GraphState, InkStroke } from './types'
 
 export const GRAPH_DRAFT_STORAGE_KEY = 'codebase:graph-editor:draft:v1'
 
@@ -110,6 +110,9 @@ D`,
 export interface StoredGraphDraft {
   state: GraphState
   text: string
+  inkStrokes?: InkStroke[]
+  elements?: BoardElement[]
+  background?: BoardBackground
 }
 
 export function loadGraphDraft(): StoredGraphDraft | null {
@@ -120,7 +123,9 @@ export function loadGraphDraft(): StoredGraphDraft | null {
     if (!parsed || !parsed.state || !Array.isArray(parsed.state.nodes) || !Array.isArray(parsed.state.edges)) {
       return null
     }
-    return parsed
+    const safeInk = Array.isArray(parsed.inkStrokes) ? parsed.inkStrokes : []
+    const safeElements = Array.isArray(parsed.elements) ? parsed.elements : []
+    return { ...parsed, inkStrokes: safeInk, elements: safeElements }
   } catch {
     return null
   }

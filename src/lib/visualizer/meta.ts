@@ -426,6 +426,17 @@ export const visualizerMeta: VisualizerMetaItem[] = [
 
   // Đồ thị & Lưới 2D
   {
+    id: 'dfs-graph',
+    title: 'DFS trên đồ thị (Tìm kiếm theo chiều sâu)',
+    topic: 'Duyệt đồ thị (DFS / BFS)',
+    group: 'Đồ thị & Lưới 2D',
+    tags: ['dfs', 'depth first search', 'do thi', 'duyet sau', 'stack', 'ngan xep', 'quay lui', 'tin', 'tout', 'lien thong'],
+    summary:
+      'Đi sâu theo từng nhánh cho tới khi gặp ngõ cụt rồi quay lui (backtrack) trên đồ thị 1..7. Hiển thị trực tiếp ngăn xếp đệ quy (Call Stack LIFO), thứ tự thăm, thời điểm vào/ra (tin/tout) và phân loại cạnh cây / cạnh ngược.',
+    level: 'Cơ bản',
+    timeComplexity: 'O(V + E)',
+  },
+  {
     id: 'bfs-grid',
     title: 'BFS trên lưới 2D (Đường đi ngắn nhất)',
     topic: 'Duyệt lưới 2D (BFS / DFS)',

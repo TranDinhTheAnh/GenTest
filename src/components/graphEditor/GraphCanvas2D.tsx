@@ -1,10 +1,45 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  boundsIntersect,
+  buildInkStrokePath,
+  getCombinedInkBounds,
+  getInkStrokeBounds,
+  hitTestInkStroke,
+  resolveInkColor,
+} from '../../lib/graphEditor/ink'
+import {
+  CODE_HEADER_HEIGHT,
+  CODE_PAD_X,
+  CODE_PAD_Y,
+  computeResizedDims,
+  getBoardElementBounds,
+  getCodeBoxSize,
+  getCombinedElementsBounds,
+  getDsBoxSize,
+  getElementScale,
+  parseDsValues,
+  resizeBoardElement,
+  type ResizeMode,
+} from '../../lib/graphEditor/boardElements'
+import {
+  getCodeLangBadge,
+  getCodeTokenColors,
+  tokenizeCodeLine,
+} from '../../lib/graphEditor/codeHighlight'
+import { recognizeInkShape } from '../../lib/graphEditor/shapeRecognizer'
 import type {
   AlgoStep,
+  BoardBackground,
+  BoardElement,
   CanvasTool,
+  CodeBoardElement,
+  CodeLang,
+  DsBoardElement,
   GraphEdge,
   GraphNode,
   GraphState,
+  InkPoint,
+  InkStroke,
 } from '../../lib/graphEditor/types'
 
 const NODE_RADIUS = 22
@@ -14,16 +49,37 @@ export interface SelectedItem {
   id: string
 }
 
+function safeSetPointerCapture(el: Element | null | undefined, pointerId: number) {
+  if (!el || typeof el.setPointerCapture !== 'function') return
+  try {
+    el.setPointerCapture(pointerId)
+  } catch {
+    // Ignore driver-specific stylus errors (e.g. InvalidStateError / NotFoundError)
+  }
+}
+
 interface GraphCanvas2DProps {
   state: GraphState
   theme: 'dark' | 'light'
   tool: CanvasTool
   physics: boolean
+  background: BoardBackground
   selected: SelectedItem | null
   algoStep?: AlgoStep | null
   fitTick: number
+  inkStrokes: InkStroke[]
+  inkVisible: boolean
+  inkColor: string
+  inkSize: number
+  selectedInkIds: string[]
+  elements: BoardElement[]
+  selectedElementIds: string[]
+  selectedNodeIds: string[]
+  svgExportRef?: React.MutableRefObject<SVGSVGElement | null>
+  viewportCenterRef?: React.MutableRefObject<(() => { x: number; y: number }) | null>
   onSelect: (item: SelectedItem | null) => void
   onMoveNode: (id: string, x: number, y: number) => void
+  onMoveNodes: (ids: string[], dx: number, dy: number) => void
   onApplyPositions: (positions: Record<string, { x: number; y: number }>) => void
   onAddNode: (x: number, y: number) => void
   onAddEdge: (source: string, target: string) => string | void
@@ -33,6 +89,15 @@ interface GraphCanvas2DProps {
   onUpdateEdgeWeight: (id: string, weight: number | undefined) => void
   onTogglePinNode: (id: string) => void
   onReverseEdge: (id: string) => void
+  onAddInkStroke: (stroke: InkStroke) => void
+  onEraseInkStrokes: (ids: string[]) => void
+  onSelectInkIds: (ids: string[]) => void
+  onMoveInkStrokes: (ids: string[], dx: number, dy: number) => void
+  onSelectElementIds: (ids: string[]) => void
+  onSelectNodeIds: (ids: string[]) => void
+  onMoveElements: (ids: string[], dx: number, dy: number) => void
+  onResizeElement: (id: string, width: number, height: number) => void
+  onUpdateElement: (el: BoardElement) => void
 }
 
 interface EdgeCurveMeta {
@@ -136,11 +201,23 @@ export default function GraphCanvas2D({
   theme,
   tool,
   physics,
+  background,
   selected,
   algoStep,
   fitTick,
+  inkStrokes,
+  inkVisible,
+  inkColor,
+  inkSize,
+  selectedInkIds,
+  elements,
+  selectedElementIds,
+  selectedNodeIds,
+  svgExportRef,
+  viewportCenterRef,
   onSelect,
   onMoveNode,
+  onMoveNodes,
   onApplyPositions,
   onAddNode,
   onAddEdge,
@@ -150,10 +227,30 @@ export default function GraphCanvas2D({
   onUpdateEdgeWeight,
   onTogglePinNode,
   onReverseEdge,
+  onAddInkStroke,
+  onEraseInkStrokes,
+  onSelectInkIds,
+  onMoveInkStrokes,
+  onSelectElementIds,
+  onSelectNodeIds,
+  onMoveElements,
+  onResizeElement,
+  onUpdateElement,
 }: GraphCanvas2DProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const svgRef = useRef<SVGSVGElement | null>(null)
   const pal = getPalette(theme)
+
+  useEffect(() => {
+    if (svgExportRef) {
+      svgExportRef.current = svgRef.current
+    }
+    return () => {
+      if (svgExportRef) {
+        svgExportRef.current = null
+      }
+    }
+  }, [svgExportRef])
 
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const [zoom, setZoom] = useState(1)
@@ -173,6 +270,197 @@ export default function GraphCanvas2D({
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const [inlineEdit, setInlineEdit] = useState<InlineEditState | null>(null)
   const inlineInputRef = useRef<HTMLInputElement | null>(null)
+
+  // Freehand ink drawing state (for tablet / stylus teaching annotations)
+  const isInkTool =
+    tool === 'pen' || tool === 'eraser' || tool === 'ink-select' || tool === 'hand'
+  const [spaceHeld, setSpaceHeld] = useState(false)
+  const [activeStroke, setActiveStroke] = useState<InkStroke | null>(null)
+  const activeStrokeRef = useRef<InkStroke | null>(null)
+  const isErasingRef = useRef(false)
+  const erasedIdsRef = useRef<Set<string>>(new Set())
+  const [eraserCursor, setEraserCursor] = useState<{ x: number; y: number } | null>(null)
+  const inkStrokesRef = useRef(inkStrokes)
+
+  // Hold-to-snap timer (~450ms pause at end of pen stroke)
+  const snapTimerRef = useRef<number | null>(null)
+  const lastSnapClientRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 })
+
+  const clearSnapTimer = useCallback(() => {
+    if (snapTimerRef.current !== null) {
+      window.clearTimeout(snapTimerRef.current)
+      snapTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleHoldToSnap = useCallback(
+    (clientX: number, clientY: number) => {
+      clearSnapTimer()
+      lastSnapClientRef.current = { x: clientX, y: clientY }
+      snapTimerRef.current = window.setTimeout(() => {
+        const curr = activeStrokeRef.current
+        if (!curr || curr.kind !== 'pen' || curr.shape) return
+        const snapped = recognizeInkShape(curr.points)
+        if (snapped) {
+          const updated: InkStroke = { ...curr, shape: snapped }
+          activeStrokeRef.current = updated
+          setActiveStroke(updated)
+        }
+      }, 450)
+    },
+    [clearSnapTimer],
+  )
+
+  useEffect(() => () => clearSnapTimer(), [clearSnapTimer])
+
+  // Rectangular selection (marquee) & group drag state
+  const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(
+    null,
+  )
+  const marqueeRef = useRef<{ x1: number; y1: number; x2: number; y2: number } | null>(null)
+  const [inkMoveOffset, setInkMoveOffset] = useState<{ dx: number; dy: number } | null>(null)
+  const inkDragRef = useRef<{ startX: number; startY: number; dx: number; dy: number } | null>(null)
+  const elementsRef = useRef(elements)
+
+  useEffect(() => {
+    elementsRef.current = elements
+  }, [elements])
+
+  // Board element resize drag state (horizontal / vertical / uniform corner)
+  const resizeDragRef = useRef<{
+    id: string
+    mode: ResizeMode
+    origX: number
+    origY: number
+    origW: number
+    origH: number
+    currW: number
+    currH: number
+  } | null>(null)
+  const [resizePreview, setResizePreview] = useState<{
+    id: string
+    width: number
+    height: number
+  } | null>(null)
+
+  // Floating inline editor for Code & DS elements (double-click in ink-select)
+  const [elementEdit, setElementEdit] = useState<
+    | {
+        kind: 'code'
+        id: string
+        lang: CodeLang
+        content: string
+        x: number
+        y: number
+      }
+    | {
+        kind: 'ds'
+        id: string
+        title: string
+        rawItems: string
+        indexBase: 0 | 1
+        showIndex: boolean
+        x: number
+        y: number
+      }
+    | null
+  >(null)
+
+  const selectedInkSet = useMemo(() => new Set(selectedInkIds), [selectedInkIds])
+  const selectedElementSet = useMemo(() => new Set(selectedElementIds), [selectedElementIds])
+  const selectedNodeSet = useMemo(() => new Set(selectedNodeIds), [selectedNodeIds])
+
+  const selectedCombinedBounds = useMemo(() => {
+    const strokeBounds =
+      selectedInkIds.length > 0 && inkVisible
+        ? getCombinedInkBounds(inkStrokes.filter((s) => selectedInkSet.has(s.id)))
+        : null
+    const elemBounds =
+      selectedElementIds.length > 0
+        ? getCombinedElementsBounds(
+            elements
+              .filter((el) => selectedElementSet.has(el.id))
+              .map((el) => {
+                if (resizePreview && resizePreview.id === el.id) {
+                  return resizeBoardElement(el, resizePreview.width, resizePreview.height)
+                }
+                return el
+              }),
+          )
+        : null
+    let nodeBounds: { minX: number; minY: number; maxX: number; maxY: number } | null = null
+    if (selectedNodeIds.length > 0) {
+      let minX = Infinity
+      let minY = Infinity
+      let maxX = -Infinity
+      let maxY = -Infinity
+      for (const n of state.nodes) {
+        if (!selectedNodeSet.has(n.id)) continue
+        if (n.x - NODE_RADIUS < minX) minX = n.x - NODE_RADIUS
+        if (n.y - NODE_RADIUS < minY) minY = n.y - NODE_RADIUS
+        if (n.x + NODE_RADIUS > maxX) maxX = n.x + NODE_RADIUS
+        if (n.y + NODE_RADIUS > maxY) maxY = n.y + NODE_RADIUS
+      }
+      if (Number.isFinite(minX)) {
+        nodeBounds = { minX, minY, maxX, maxY }
+      }
+    }
+
+    const list = [strokeBounds, elemBounds, nodeBounds].filter(
+      (b): b is { minX: number; minY: number; maxX: number; maxY: number } => b !== null,
+    )
+    if (list.length === 0) return null
+    return {
+      minX: Math.min(...list.map((b) => b.minX)),
+      minY: Math.min(...list.map((b) => b.minY)),
+      maxX: Math.max(...list.map((b) => b.maxX)),
+      maxY: Math.max(...list.map((b) => b.maxY)),
+    }
+  }, [
+    inkStrokes,
+    selectedInkIds.length,
+    selectedInkSet,
+    inkVisible,
+    elements,
+    selectedElementIds.length,
+    selectedElementSet,
+    state.nodes,
+    selectedNodeIds.length,
+    selectedNodeSet,
+    resizePreview,
+  ])
+
+  const singleSelectedElement = useMemo(() => {
+    if (selectedInkIds.length > 0 || selectedNodeIds.length > 0 || selectedElementIds.length !== 1) {
+      return null
+    }
+    return elements.find((el) => el.id === selectedElementIds[0]) ?? null
+  }, [selectedInkIds.length, selectedNodeIds.length, selectedElementIds, elements])
+
+  useEffect(() => {
+    if (!viewportCenterRef) return
+    viewportCenterRef.current = () => ({
+      x: Math.round((-pan.x / zoom) * 10) / 10,
+      y: Math.round((-pan.y / zoom) * 10) / 10,
+    })
+    return () => {
+      viewportCenterRef.current = null
+    }
+  }, [viewportCenterRef, pan.x, pan.y, zoom])
+
+  useEffect(() => {
+    inkStrokesRef.current = inkStrokes
+  }, [inkStrokes])
+
+  const getPointPressure = (e: { pointerType?: string; pressure?: number }): number => {
+    if (e.pointerType === 'pen' && Number.isFinite(e.pressure) && (e.pressure ?? 0) > 0) {
+      return Math.max(0.1, Math.min(1, e.pressure!))
+    }
+    return 0.5
+  }
+
+  const isStylusEraser = (e: React.PointerEvent): boolean =>
+    e.pointerType === 'pen' && (e.button === 5 || (e.buttons & 32) === 32)
 
   const [dragState, setDragState] = useState<
     | {
@@ -218,19 +506,51 @@ export default function GraphCanvas2D({
     return () => window.cancelAnimationFrame(raf)
   }, [inlineEdit])
 
-  // Escape cancels pending edge, context menu, inline edit
+  // Escape cancels pending edge, context menu, inline edit; Space enables temporary pan
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName
+      const isEditingText = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+      if (e.code === 'Space' && !isEditingText) {
+        setSpaceHeld(true)
+      }
       if (e.key === 'Escape') {
         setPendingSourceId(null)
         setContextMenu(null)
         setInlineEdit(null)
+        setElementEdit(null)
         setDragState(null)
+        clearSnapTimer()
+        activeStrokeRef.current = null
+        setActiveStroke(null)
+        isErasingRef.current = false
+        erasedIdsRef.current.clear()
+        marqueeRef.current = null
+        setMarquee(null)
+        inkDragRef.current = null
+        setInkMoveOffset(null)
+        resizeDragRef.current = null
+        setResizePreview(null)
+        onSelectInkIds([])
+        onSelectElementIds([])
+        onSelectNodeIds([])
       }
     }
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setSpaceHeld(false)
+      }
+    }
+    const onBlur = () => setSpaceHeld(false)
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [clearSnapTimer, onSelectInkIds, onSelectElementIds, onSelectNodeIds])
 
   // Close context menu on outside pointer down
   useEffect(() => {
@@ -393,9 +713,17 @@ export default function GraphCanvas2D({
 
   const nodeMap = useMemo(() => {
     const map = new Map<string, GraphNode>()
-    for (const n of state.nodes) map.set(n.id, n)
+    const dx = inkMoveOffset?.dx ?? 0
+    const dy = inkMoveOffset?.dy ?? 0
+    for (const n of state.nodes) {
+      if ((dx || dy) && selectedNodeSet.has(n.id)) {
+        map.set(n.id, { ...n, x: n.x + dx, y: n.y + dy })
+      } else {
+        map.set(n.id, n)
+      }
+    }
     return map
-  }, [state.nodes])
+  }, [state.nodes, inkMoveOffset, selectedNodeSet])
 
   const curves = useMemo(
     () => buildCurveGroups(state.edges, state.config.directed),
@@ -460,10 +788,109 @@ export default function GraphCanvas2D({
     setZoom((z) => Math.max(0.35, Math.min(2.8, Number((z * delta).toFixed(3)))))
   }
 
+  const eraseAtWorldPoint = useCallback(
+    (wx: number, wy: number) => {
+      if (!inkVisible) return
+      const radius = 14 / zoom
+      const hits: string[] = []
+      for (const stroke of inkStrokesRef.current) {
+        if (erasedIdsRef.current.has(stroke.id)) continue
+        if (hitTestInkStroke(stroke, wx, wy, radius)) {
+          erasedIdsRef.current.add(stroke.id)
+          hits.push(stroke.id)
+        }
+      }
+      if (hits.length > 0) {
+        onEraseInkStrokes(hits)
+      }
+    },
+    [inkVisible, zoom, onEraseInkStrokes],
+  )
+
   const handleBackgroundPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (e.button !== 0) return
+    if (e.button === 2) return
     setContextMenu(null)
     if (inlineEdit) return
+
+    // Release focus from external inputs (e.g. edge-list textarea) even when preventDefault() is called
+    const activeEl = document.activeElement as HTMLElement | null
+    if (activeEl && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT')) {
+      activeEl.blur()
+    }
+
+    // Space + drag (or Hand tool) pans smoothly anywhere on the board
+    if (spaceHeld || tool === 'hand') {
+      safeSetPointerCapture(e.currentTarget, e.pointerId)
+      setDragState({
+        kind: 'pan',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origPanX: pan.x,
+        origPanY: pan.y,
+        moved: false,
+      })
+      return
+    }
+
+    // Stylus eraser end (or Eraser tool) erases strokes on sweep
+    if (tool === 'eraser' || isStylusEraser(e)) {
+      e.preventDefault()
+      safeSetPointerCapture(e.currentTarget, e.pointerId)
+      isErasingRef.current = true
+      erasedIdsRef.current.clear()
+      const pt = clientToWorld(e.clientX, e.clientY)
+      setEraserCursor(pt)
+      eraseAtWorldPoint(pt.x, pt.y)
+      return
+    }
+
+    // Rectangular selection tool (drag inside bounds to move, otherwise marquee-select)
+    if (tool === 'ink-select') {
+      if (e.button !== 0 && e.pointerType !== 'pen') return
+      if (elementEdit) return
+      e.preventDefault()
+      safeSetPointerCapture(e.currentTarget, e.pointerId)
+      const pt = clientToWorld(e.clientX, e.clientY)
+      if (
+        selectedCombinedBounds &&
+        pt.x >= selectedCombinedBounds.minX - 6 &&
+        pt.x <= selectedCombinedBounds.maxX + 6 &&
+        pt.y >= selectedCombinedBounds.minY - 6 &&
+        pt.y <= selectedCombinedBounds.maxY + 6
+      ) {
+        inkDragRef.current = { startX: pt.x, startY: pt.y, dx: 0, dy: 0 }
+        setInkMoveOffset({ dx: 0, dy: 0 })
+      } else {
+        onSelectInkIds([])
+        onSelectElementIds([])
+        onSelectNodeIds([])
+        const box = { x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y }
+        marqueeRef.current = box
+        setMarquee(box)
+      }
+      return
+    }
+
+    // Freehand pen stroke in world coordinates
+    if (tool === 'pen') {
+      if (e.button !== 0 && e.pointerType !== 'pen') return
+      e.preventDefault()
+      safeSetPointerCapture(e.currentTarget, e.pointerId)
+      const pt = clientToWorld(e.clientX, e.clientY)
+      const stroke: InkStroke = {
+        id: `ink-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        kind: 'pen',
+        color: inkColor,
+        size: inkSize,
+        points: [{ x: Math.round(pt.x * 10) / 10, y: Math.round(pt.y * 10) / 10, p: getPointPressure(e) }],
+      }
+      activeStrokeRef.current = stroke
+      setActiveStroke(stroke)
+      scheduleHoldToSnap(e.clientX, e.clientY)
+      return
+    }
+
+    if (e.button !== 0) return
     onSelect(null)
 
     if (tool === 'add-edge') {
@@ -478,7 +905,7 @@ export default function GraphCanvas2D({
     }
 
     if (tool === 'select') {
-      e.currentTarget.setPointerCapture(e.pointerId)
+      safeSetPointerCapture(e.currentTarget, e.pointerId)
       setDragState({
         kind: 'pan',
         startClientX: e.clientX,
@@ -491,6 +918,7 @@ export default function GraphCanvas2D({
   }
 
   const handleBackgroundDoubleClick = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (isInkTool || spaceHeld) return
     const target = e.target as SVGElement
     if (target.dataset.role !== 'bg') return
     const pt = clientToWorld(e.clientX, e.clientY)
@@ -523,7 +951,7 @@ export default function GraphCanvas2D({
       } else {
         setPendingSourceId(node.id)
         setCursorWorld(clientToWorld(e.clientX, e.clientY))
-        svgRef.current?.setPointerCapture(e.pointerId)
+        safeSetPointerCapture(svgRef.current, e.pointerId)
         setDragState({
           kind: 'edge',
           sourceId: node.id,
@@ -535,7 +963,7 @@ export default function GraphCanvas2D({
     }
 
     if (e.shiftKey) {
-      svgRef.current?.setPointerCapture(e.pointerId)
+      safeSetPointerCapture(svgRef.current, e.pointerId)
       setDragState({
         kind: 'edge',
         sourceId: node.id,
@@ -545,7 +973,7 @@ export default function GraphCanvas2D({
       return
     }
 
-    svgRef.current?.setPointerCapture(e.pointerId)
+    safeSetPointerCapture(svgRef.current, e.pointerId)
     setDragState({
       kind: 'node',
       id: node.id,
@@ -613,6 +1041,96 @@ export default function GraphCanvas2D({
   }
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    // Eraser hover cursor and sweep erase
+    if (tool === 'eraser' || isErasingRef.current) {
+      const pt = clientToWorld(e.clientX, e.clientY)
+      setEraserCursor(pt)
+      if (isErasingRef.current) {
+        eraseAtWorldPoint(pt.x, pt.y)
+        return
+      }
+    } else if (eraserCursor) {
+      setEraserCursor(null)
+    }
+
+    // Resizing selected board element (horizontal / vertical / uniform corner)
+    if (resizeDragRef.current) {
+      const d = resizeDragRef.current
+      const pt = clientToWorld(e.clientX, e.clientY)
+      const { width, height } = computeResizedDims(
+        d.origW,
+        d.origH,
+        d.mode,
+        pt.x - d.origX,
+        pt.y - d.origY,
+      )
+      resizeDragRef.current = { ...d, currW: width, currH: height }
+      setResizePreview({ id: d.id, width, height })
+      return
+    }
+
+    // Moving selected ink strokes & board elements
+    if (inkDragRef.current) {
+      const pt = clientToWorld(e.clientX, e.clientY)
+      const dx = pt.x - inkDragRef.current.startX
+      const dy = pt.y - inkDragRef.current.startY
+      inkDragRef.current = { ...inkDragRef.current, dx, dy }
+      setInkMoveOffset({ dx, dy })
+      return
+    }
+
+    // Dragging marquee selection rectangle
+    if (marqueeRef.current) {
+      const pt = clientToWorld(e.clientX, e.clientY)
+      const next = { ...marqueeRef.current, x2: pt.x, y2: pt.y }
+      marqueeRef.current = next
+      setMarquee(next)
+      return
+    }
+
+    // Active freehand pen drawing with high-frequency coalesced events
+    if (activeStrokeRef.current) {
+      const curr = activeStrokeRef.current
+      if (curr.shape) {
+        // Already snapped; ignore micro-jitter while user holds or lifts pen
+        return
+      }
+      const native = e.nativeEvent
+      const rawSamples =
+        typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : [native]
+      const samples = rawSamples.length > 0 ? rawSamples : [native]
+      const minDist = Math.max(0.6, 1.0 / zoom)
+      const added: InkPoint[] = []
+      let last = curr.points[curr.points.length - 1]
+
+      for (const sample of samples) {
+        const pt = clientToWorld(sample.clientX, sample.clientY)
+        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minDist) {
+          const nextPt: InkPoint = {
+            x: Math.round(pt.x * 10) / 10,
+            y: Math.round(pt.y * 10) / 10,
+            p: getPointPressure(sample),
+          }
+          added.push(nextPt)
+          last = nextPt
+        }
+      }
+
+      if (added.length > 0) {
+        const updated: InkStroke = { ...curr, points: [...curr.points, ...added] }
+        activeStrokeRef.current = updated
+        setActiveStroke(updated)
+      }
+
+      if (
+        curr.kind === 'pen' &&
+        Math.hypot(e.clientX - lastSnapClientRef.current.x, e.clientY - lastSnapClientRef.current.y) > 5
+      ) {
+        scheduleHoldToSnap(e.clientX, e.clientY)
+      }
+      return
+    }
+
     if (pendingSourceId && tool === 'add-edge') {
       setCursorWorld(clientToWorld(e.clientX, e.clientY))
     }
@@ -643,6 +1161,110 @@ export default function GraphCanvas2D({
   }
 
   const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (resizeDragRef.current) {
+      const { id, currW, currH, origW, origH } = resizeDragRef.current
+      resizeDragRef.current = null
+      setResizePreview(null)
+      if (Math.abs(currW - origW) >= 2 || Math.abs(currH - origH) >= 2) {
+        onResizeElement(id, currW, currH)
+      }
+      return
+    }
+    if (inkDragRef.current) {
+      const { dx, dy } = inkDragRef.current
+      inkDragRef.current = null
+      setInkMoveOffset(null)
+      if (Math.hypot(dx, dy) > 1) {
+        if (selectedInkIds.length > 0) {
+          onMoveInkStrokes(selectedInkIds, dx, dy)
+        }
+        if (selectedElementIds.length > 0) {
+          onMoveElements(selectedElementIds, dx, dy)
+        }
+        if (selectedNodeIds.length > 0) {
+          onMoveNodes(selectedNodeIds, dx, dy)
+        }
+      }
+      return
+    }
+    if (marqueeRef.current) {
+      const box = marqueeRef.current
+      marqueeRef.current = null
+      setMarquee(null)
+      const rectBounds = {
+        minX: Math.min(box.x1, box.x2),
+        minY: Math.min(box.y1, box.y2),
+        maxX: Math.max(box.x1, box.x2),
+        maxY: Math.max(box.y1, box.y2),
+      }
+      if (rectBounds.maxX - rectBounds.minX < 3 && rectBounds.maxY - rectBounds.minY < 3) {
+        // Click select single topmost board element or graph node
+        const px = rectBounds.minX
+        const py = rectBounds.minY
+        let clickedElId: string | null = null
+        for (let i = elementsRef.current.length - 1; i >= 0; i--) {
+          const b = getBoardElementBounds(elementsRef.current[i])
+          if (px >= b.minX && px <= b.maxX && py >= b.minY && py <= b.maxY) {
+            clickedElId = elementsRef.current[i].id
+            break
+          }
+        }
+        let clickedNodeId: string | null = null
+        if (!clickedElId) {
+          for (let i = stateRef.current.nodes.length - 1; i >= 0; i--) {
+            const n = stateRef.current.nodes[i]
+            if (Math.hypot(px - n.x, py - n.y) <= NODE_RADIUS + 4) {
+              clickedNodeId = n.id
+              break
+            }
+          }
+        }
+        onSelectInkIds([])
+        onSelectElementIds(clickedElId ? [clickedElId] : [])
+        onSelectNodeIds(clickedNodeId ? [clickedNodeId] : [])
+      } else {
+        const inkHits = inkVisible
+          ? inkStrokesRef.current
+              .filter((s) => boundsIntersect(getInkStrokeBounds(s), rectBounds))
+              .map((s) => s.id)
+          : []
+        const elemHits = elementsRef.current
+          .filter((el) => boundsIntersect(getBoardElementBounds(el), rectBounds))
+          .map((el) => el.id)
+        const nodeHits = stateRef.current.nodes
+          .filter((n) =>
+            boundsIntersect(
+              {
+                minX: n.x - NODE_RADIUS,
+                minY: n.y - NODE_RADIUS,
+                maxX: n.x + NODE_RADIUS,
+                maxY: n.y + NODE_RADIUS,
+              },
+              rectBounds,
+            ),
+          )
+          .map((n) => n.id)
+        onSelectInkIds(inkHits)
+        onSelectElementIds(elemHits)
+        onSelectNodeIds(nodeHits)
+      }
+      return
+    }
+    if (isErasingRef.current) {
+      isErasingRef.current = false
+      erasedIdsRef.current.clear()
+      return
+    }
+    if (activeStrokeRef.current) {
+      clearSnapTimer()
+      const finished = activeStrokeRef.current
+      activeStrokeRef.current = null
+      setActiveStroke(null)
+      if (finished.points.length > 0) {
+        onAddInkStroke(finished)
+      }
+      return
+    }
     if (!dragState) return
     if (dragState.kind === 'edge') {
       const pt = clientToWorld(e.clientX, e.clientY)
@@ -758,12 +1380,16 @@ export default function GraphCanvas2D({
     <div ref={wrapRef} className="ge-canvas-wrap">
       <svg
         ref={svgRef}
-        className={`ge-canvas-svg ge-canvas-svg--${tool}`}
+        className={`ge-canvas-svg ge-canvas-svg--${spaceHeld ? 'panning' : tool}`}
         style={{ background: pal.bg }}
         onWheel={handleWheel}
         onPointerDown={handleBackgroundPointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onPointerLeave={() => {
+          if (!isErasingRef.current) setEraserCursor(null)
+        }}
         onDoubleClick={handleBackgroundDoubleClick}
         onContextMenu={(e) => e.preventDefault()}
         aria-label="Khung vẽ đồ thị 2D tương tác"
@@ -776,6 +1402,14 @@ export default function GraphCanvas2D({
             patternUnits="userSpaceOnUse"
           >
             <path d="M 32 0 L 0 0 0 32" fill="none" stroke={pal.grid} strokeWidth="1" />
+          </pattern>
+          <pattern
+            id={`ge-dots-${theme}`}
+            width="28"
+            height="28"
+            patternUnits="userSpaceOnUse"
+          >
+            <circle cx="14" cy="14" r="1.4" fill={theme === 'dark' ? 'rgba(148,163,184,0.22)' : 'rgba(15,23,42,0.16)'} />
           </pattern>
           {markerColorList.map((m) => (
             <marker
@@ -799,7 +1433,13 @@ export default function GraphCanvas2D({
           y="0"
           width="100%"
           height="100%"
-          fill={`url(#ge-grid-${theme})`}
+          fill={
+            background === 'grid'
+              ? `url(#ge-grid-${theme})`
+              : background === 'dots'
+                ? `url(#ge-dots-${theme})`
+                : pal.bg
+          }
         />
 
         <g
@@ -808,6 +1448,7 @@ export default function GraphCanvas2D({
         >
           <svg x="50%" y="50%" overflow="visible">
             {/* Edges */}
+            <g style={{ pointerEvents: isInkTool || spaceHeld ? 'none' : 'auto' }}>
             {curves.map(({ edge, indexInGroup, groupSize, isSelfLoop }) => {
               const src = nodeMap.get(edge.source)
               const dst = nodeMap.get(edge.target)
@@ -962,6 +1603,7 @@ export default function GraphCanvas2D({
                 </g>
               )
             })}
+            </g>
 
             {/* Rubber-band preview line when dragging or click-connecting */}
             {dragState?.kind === 'edge' && nodeMap.has(dragState.sourceId) && (
@@ -990,8 +1632,12 @@ export default function GraphCanvas2D({
             )}
 
             {/* Nodes */}
+            <g style={{ pointerEvents: isInkTool || spaceHeld ? 'none' : 'auto' }}>
             {state.nodes.map((node) => {
-              const isSelected = selected?.kind === 'node' && selected.id === node.id
+              const effNode = nodeMap.get(node.id) ?? node
+              const isSelected =
+                (selected?.kind === 'node' && selected.id === node.id) ||
+                (tool === 'ink-select' && selectedNodeSet.has(node.id))
               const isPending = pendingSourceId === node.id
               const st = nodeStyle(node, isSelected, isPending)
               const distVal = algoStep?.distances?.[node.id]
@@ -1001,7 +1647,7 @@ export default function GraphCanvas2D({
               return (
                 <g
                   key={node.id}
-                  transform={`translate(${node.x}, ${node.y})`}
+                  transform={`translate(${effNode.x}, ${effNode.y})`}
                   className="ge-node-group"
                   onPointerEnter={() => setHoveredNodeId(node.id)}
                   onPointerLeave={() => setHoveredNodeId((id) => (id === node.id ? null : id))}
@@ -1082,10 +1728,587 @@ export default function GraphCanvas2D({
                 </g>
               )
             })}
+            </g>
+
+            {/* Board Elements Layer: Code blocks, Pasted Images, Array/Stack/Queue */}
+            <g
+              className="ge-elements-layer"
+              style={{
+                pointerEvents: tool === 'ink-select' && !spaceHeld ? 'auto' : 'none',
+              }}
+            >
+              {elements.map((el) => {
+                const isSel = selectedElementSet.has(el.id)
+                const tx = isSel && inkMoveOffset ? inkMoveOffset.dx : 0
+                const ty = isSel && inkMoveOffset ? inkMoveOffset.dy : 0
+                const transform = tx || ty ? `translate(${tx}, ${ty})` : undefined
+
+                const handleElPointerDown = (e: React.PointerEvent) => {
+                  if (tool !== 'ink-select' || spaceHeld) return
+                  if (e.button !== 0 && e.pointerType !== 'pen') return
+                  e.stopPropagation()
+                  e.preventDefault()
+                  const activeEl = document.activeElement as HTMLElement | null
+                  if (activeEl && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT')) {
+                    activeEl.blur()
+                  }
+                  if (!selectedElementSet.has(el.id)) {
+                    onSelectInkIds([])
+                    onSelectElementIds([el.id])
+                  }
+                  safeSetPointerCapture(svgRef.current, e.pointerId)
+                  const pt = clientToWorld(e.clientX, e.clientY)
+                  inkDragRef.current = { startX: pt.x, startY: pt.y, dx: 0, dy: 0 }
+                  setInkMoveOffset({ dx: 0, dy: 0 })
+                }
+
+                const handleElDoubleClick = (e: React.MouseEvent) => {
+                  if (tool !== 'ink-select' || spaceHeld) return
+                  e.stopPropagation()
+                  if (el.kind === 'code') {
+                    const pos = worldToContainerPx(el.x, el.y)
+                    setElementEdit({
+                      kind: 'code',
+                      id: el.id,
+                      lang: el.lang,
+                      content: el.content,
+                      x: Math.max(12, Math.min(pos.x, (wrapRef.current?.clientWidth ?? 800) - 300)),
+                      y: Math.max(12, Math.min(pos.y, (wrapRef.current?.clientHeight ?? 600) - 210)),
+                    })
+                  } else if (el.kind === 'ds') {
+                    const pos = worldToContainerPx(el.x, el.y)
+                    setElementEdit({
+                      kind: 'ds',
+                      id: el.id,
+                      title: el.title ?? '',
+                      rawItems: el.items.join(' '),
+                      indexBase: el.indexBase,
+                      showIndex: el.showIndex,
+                      x: Math.max(12, Math.min(pos.x, (wrapRef.current?.clientWidth ?? 800) - 280)),
+                      y: Math.max(12, Math.min(pos.y, (wrapRef.current?.clientHeight ?? 600) - 180)),
+                    })
+                  }
+                }
+
+                const effectiveEl =
+                  resizePreview && resizePreview.id === el.id
+                    ? resizeBoardElement(el, resizePreview.width, resizePreview.height)
+                    : el
+
+                if (effectiveEl.kind === 'image') {
+                  return (
+                    <g
+                      key={effectiveEl.id}
+                      transform={transform}
+                      onPointerDown={handleElPointerDown}
+                      style={{ cursor: tool === 'ink-select' ? 'move' : 'default' }}
+                    >
+                      <image
+                        x={effectiveEl.x}
+                        y={effectiveEl.y}
+                        width={effectiveEl.width}
+                        height={effectiveEl.height}
+                        href={effectiveEl.dataUrl}
+                        preserveAspectRatio="none"
+                      />
+                      <rect
+                        x={effectiveEl.x}
+                        y={effectiveEl.y}
+                        width={effectiveEl.width}
+                        height={effectiveEl.height}
+                        fill="transparent"
+                        stroke={theme === 'dark' ? 'rgba(148,163,184,0.22)' : 'rgba(15,23,42,0.14)'}
+                        strokeWidth={1}
+                      />
+                    </g>
+                  )
+                }
+
+                if (effectiveEl.kind === 'code') {
+                  const { width, height, lineHeight, fontSize, lines } = getCodeBoxSize(effectiveEl)
+                  const { sx, sy } = getElementScale(effectiveEl)
+                  const codeTransform =
+                    sx !== 1 || sy !== 1
+                      ? `${transform ? `${transform} ` : ''}translate(${effectiveEl.x}, ${effectiveEl.y}) scale(${sx}, ${sy}) translate(${-effectiveEl.x}, ${-effectiveEl.y})`
+                      : transform
+                  const colors = getCodeTokenColors(theme)
+                  const cardBg = theme === 'dark' ? '#131922' : '#ffffff'
+                  const headerBg = theme === 'dark' ? '#1e293b' : '#f1f5f9'
+                  const borderColor = theme === 'dark' ? '#334155' : '#cbd5e1'
+                  const badgeText = getCodeLangBadge(effectiveEl.lang)
+                  return (
+                    <g
+                      key={effectiveEl.id}
+                      transform={codeTransform}
+                      onPointerDown={handleElPointerDown}
+                      onDoubleClick={handleElDoubleClick}
+                      style={{ cursor: tool === 'ink-select' ? 'move' : 'default' }}
+                    >
+                      <rect
+                        x={el.x}
+                        y={el.y}
+                        width={width}
+                        height={height}
+                        rx={8}
+                        fill={cardBg}
+                        stroke={borderColor}
+                        strokeWidth={1.2}
+                      />
+                      <path
+                        d={`M ${el.x + 8} ${el.y} H ${el.x + width - 8} Q ${el.x + width} ${el.y} ${el.x + width} ${el.y + 8} V ${el.y + CODE_HEADER_HEIGHT} H ${el.x} V ${el.y + 8} Q ${el.x} ${el.y} ${el.x + 8} ${el.y} Z`}
+                        fill={headerBg}
+                      />
+                      <line
+                        x1={el.x}
+                        y1={el.y + CODE_HEADER_HEIGHT}
+                        x2={el.x + width}
+                        y2={el.y + CODE_HEADER_HEIGHT}
+                        stroke={borderColor}
+                        strokeWidth={1}
+                      />
+                      <text
+                        x={el.x + 12}
+                        y={el.y + CODE_HEADER_HEIGHT / 2 + 1}
+                        dominantBaseline="central"
+                        fontSize={10.5}
+                        fontWeight="600"
+                        fontFamily='"IBM Plex Mono", Consolas, monospace'
+                        fill={theme === 'dark' ? '#93c5fd' : '#1d4ed8'}
+                      >
+                        {badgeText}
+                      </text>
+                      {lines.map((line, li) => {
+                        const tokens = tokenizeCodeLine(line, effectiveEl.lang)
+                        return (
+                          <text
+                            key={li}
+                            x={el.x + CODE_PAD_X}
+                            y={el.y + CODE_HEADER_HEIGHT + CODE_PAD_Y + li * lineHeight + fontSize * 0.85}
+                            fontSize={fontSize}
+                            fontFamily='"IBM Plex Mono", Consolas, monospace'
+                            xmlSpace="preserve"
+                          >
+                            {tokens.map((tok, ti) => (
+                              <tspan key={ti} fill={colors[tok.role]}>
+                                {tok.text}
+                              </tspan>
+                            ))}
+                          </text>
+                        )
+                      })}
+                    </g>
+                  )
+                }
+
+                // Data structure element: Array / Stack / Queue
+                const ds = effectiveEl as DsBoardElement
+                const { cellW, cellH, topOffset } = getDsBoxSize(ds)
+                const { sx, sy } = getElementScale(ds)
+                const dsTransform =
+                  sx !== 1 || sy !== 1
+                    ? `${transform ? `${transform} ` : ''}translate(${ds.x}, ${ds.y}) scale(${sx}, ${sy}) translate(${-ds.x}, ${-ds.y})`
+                    : transform
+                const boxFill = theme === 'dark' ? '#1c2533' : '#ffffff'
+                const boxStroke = theme === 'dark' ? '#64748b' : '#475569'
+                const textColor = theme === 'dark' ? '#f1f5f9' : '#0f172a'
+                const mutedColor = theme === 'dark' ? '#94a3b8' : '#64748b'
+                const accentColor = theme === 'dark' ? '#60a5fa' : '#1d4ed8'
+                const items = ds.items.length > 0 ? ds.items : ['']
+
+                return (
+                  <g
+                    key={ds.id}
+                    transform={dsTransform}
+                    onPointerDown={handleElPointerDown}
+                    onDoubleClick={handleElDoubleClick}
+                    style={{ cursor: tool === 'ink-select' ? 'move' : 'default' }}
+                  >
+                    {ds.title && (
+                      <text
+                        x={ds.x + 4}
+                        y={ds.y + 13}
+                        fontSize={12}
+                        fontWeight="600"
+                        fontFamily='"IBM Plex Mono", Consolas, monospace'
+                        fill={accentColor}
+                      >
+                        {ds.title}
+                      </text>
+                    )}
+
+                    {ds.dsKind === 'stack' ? (
+                      <>
+                        <text
+                          x={ds.x + 6 + cellW / 2}
+                          y={ds.y + topOffset - 5}
+                          textAnchor="middle"
+                          fontSize={10}
+                          fontWeight="600"
+                          fontFamily='"IBM Plex Mono", Consolas, monospace'
+                          fill={accentColor}
+                        >
+                          ↓ Top
+                        </text>
+                        {items.map((item, idx) => {
+                          // Stack renders last element at the top
+                          const revIdx = items.length - 1 - idx
+                          const ry = ds.y + topOffset + revIdx * cellH
+                          const rx = ds.x + 6
+                          const displayIdx = idx + ds.indexBase
+                          return (
+                            <g key={idx}>
+                              <rect
+                                x={rx}
+                                y={ry}
+                                width={cellW}
+                                height={cellH}
+                                fill={boxFill}
+                                stroke={boxStroke}
+                                strokeWidth={1.4}
+                              />
+                              <text
+                                x={rx + cellW / 2}
+                                y={ry + cellH / 2}
+                                textAnchor="middle"
+                                dominantBaseline="central"
+                                fontSize={14}
+                                fontWeight="600"
+                                fontFamily='"IBM Plex Mono", Consolas, monospace'
+                                fill={textColor}
+                              >
+                                {item}
+                              </text>
+                              {ds.showIndex && (
+                                <text
+                                  x={rx + cellW + 8}
+                                  y={ry + cellH / 2}
+                                  dominantBaseline="central"
+                                  fontSize={11}
+                                  fontFamily='"IBM Plex Mono", Consolas, monospace'
+                                  fill={mutedColor}
+                                >
+                                  {displayIdx}
+                                </text>
+                              )}
+                            </g>
+                          )
+                        })}
+                        {/* Open-top stack walls highlight */}
+                        <line
+                          x1={ds.x + 6}
+                          y1={ds.y + topOffset}
+                          x2={ds.x + 6 + cellW}
+                          y2={ds.y + topOffset}
+                          stroke={boxFill}
+                          strokeWidth={2.2}
+                        />
+                      </>
+                    ) : (
+                      <>
+                        {ds.dsKind === 'queue' && (
+                          <>
+                            <text
+                              x={ds.x + 4 + cellW / 2}
+                              y={ds.y + topOffset - 6}
+                              textAnchor="middle"
+                              fontSize={10}
+                              fontWeight="600"
+                              fontFamily='"IBM Plex Mono", Consolas, monospace'
+                              fill={accentColor}
+                            >
+                              Front
+                            </text>
+                            <text
+                              x={ds.x + 4 + (items.length - 0.5) * cellW}
+                              y={ds.y + topOffset - 6}
+                              textAnchor="middle"
+                              fontSize={10}
+                              fontWeight="600"
+                              fontFamily='"IBM Plex Mono", Consolas, monospace'
+                              fill={mutedColor}
+                            >
+                              Rear
+                            </text>
+                          </>
+                        )}
+                        {items.map((item, idx) => {
+                          const rx = ds.x + 4 + idx * cellW
+                          const ry = ds.y + topOffset
+                          const displayIdx = idx + ds.indexBase
+                          return (
+                            <g key={idx}>
+                              <rect
+                                x={rx}
+                                y={ry}
+                                width={cellW}
+                                height={cellH}
+                                fill={boxFill}
+                                stroke={boxStroke}
+                                strokeWidth={1.4}
+                              />
+                              <text
+                                x={rx + cellW / 2}
+                                y={ry + cellH / 2}
+                                textAnchor="middle"
+                                dominantBaseline="central"
+                                fontSize={14}
+                                fontWeight="600"
+                                fontFamily='"IBM Plex Mono", Consolas, monospace'
+                                fill={textColor}
+                              >
+                                {item}
+                              </text>
+                              {ds.showIndex && (
+                                <text
+                                  x={rx + cellW / 2}
+                                  y={ry + cellH + 13}
+                                  textAnchor="middle"
+                                  fontSize={11}
+                                  fontFamily='"IBM Plex Mono", Consolas, monospace'
+                                  fill={mutedColor}
+                                >
+                                  {displayIdx}
+                                </text>
+                              )}
+                            </g>
+                          )
+                        })}
+                      </>
+                    )}
+                  </g>
+                )
+              })}
+            </g>
+
+            {/* World-space Ink Annotation Layer */}
+            {inkVisible && (
+              <g className="ge-ink-layer" style={{ pointerEvents: 'none' }}>
+                {(() => {
+                  const renderStroke = (stroke: InkStroke, isLive = false) => {
+                    const color = resolveInkColor(stroke.color, theme)
+                    const isSel = selectedInkSet.has(stroke.id)
+                    const tx = isSel && inkMoveOffset ? inkMoveOffset.dx : 0
+                    const ty = isSel && inkMoveOffset ? inkMoveOffset.dy : 0
+                    const transform = tx || ty ? `translate(${tx}, ${ty})` : undefined
+
+                    if (stroke.shape) {
+                      const sh = stroke.shape
+                      if (sh.type === 'line') {
+                        return (
+                          <line
+                            key={stroke.id}
+                            x1={sh.x1}
+                            y1={sh.y1}
+                            x2={sh.x2}
+                            y2={sh.y2}
+                            transform={transform}
+                            stroke={color}
+                            strokeWidth={stroke.size}
+                            strokeLinecap="round"
+                          />
+                        )
+                      }
+                      if (sh.type === 'ellipse') {
+                        return (
+                          <ellipse
+                            key={stroke.id}
+                            cx={sh.cx}
+                            cy={sh.cy}
+                            rx={sh.rx}
+                            ry={sh.ry}
+                            transform={transform}
+                            fill="none"
+                            stroke={color}
+                            strokeWidth={stroke.size}
+                          />
+                        )
+                      }
+                      return (
+                        <polygon
+                          key={stroke.id}
+                          points={sh.points.map((p) => `${p.x},${p.y}`).join(' ')}
+                          transform={transform}
+                          fill="none"
+                          stroke={color}
+                          strokeWidth={stroke.size}
+                          strokeLinejoin="round"
+                        />
+                      )
+                    }
+
+                    return (
+                      <path
+                        key={stroke.id}
+                        d={buildInkStrokePath(stroke, { last: !isLive })}
+                        transform={transform}
+                        fill={color}
+                        stroke="none"
+                      />
+                    )
+                  }
+
+                  return (
+                    <>
+                      {inkStrokes.map((s) => renderStroke(s, false))}
+                      {activeStroke && renderStroke(activeStroke, true)}
+                    </>
+                  )
+                })()}
+              </g>
+            )}
+
+            {/* Selected ink & elements bounding box */}
+            {selectedCombinedBounds && tool === 'ink-select' && (
+              <rect
+                x={selectedCombinedBounds.minX - 6 + (inkMoveOffset?.dx ?? 0)}
+                y={selectedCombinedBounds.minY - 6 + (inkMoveOffset?.dy ?? 0)}
+                width={selectedCombinedBounds.maxX - selectedCombinedBounds.minX + 12}
+                height={selectedCombinedBounds.maxY - selectedCombinedBounds.minY + 12}
+                rx={6 / zoom}
+                fill={theme === 'dark' ? 'rgba(96,165,250,0.08)' : 'rgba(29,78,216,0.06)'}
+                stroke={pal.selected}
+                strokeWidth={1.5 / zoom}
+                strokeDasharray={`${5 / zoom} ${4 / zoom}`}
+                style={{ pointerEvents: 'none' }}
+              />
+            )}
+
+            {/* Element resize handles: right edge (horizontal), bottom edge (vertical), corner (uniform) */}
+            {singleSelectedElement && tool === 'ink-select' && !spaceHeld && (() => {
+              const eff =
+                resizePreview && resizePreview.id === singleSelectedElement.id
+                  ? resizeBoardElement(singleSelectedElement, resizePreview.width, resizePreview.height)
+                  : singleSelectedElement
+              const bounds = getBoardElementBounds(eff)
+              const dx = inkMoveOffset?.dx ?? 0
+              const dy = inkMoveOffset?.dy ?? 0
+              const bx = bounds.minX + dx
+              const by = bounds.minY + dy
+              const bw = bounds.maxX - bounds.minX
+              const bh = bounds.maxY - bounds.minY
+              const pad = 6
+              const rx = bx + bw + pad
+              const ry = by + bh / 2
+              const btmX = bx + bw / 2
+              const btmY = by + bh + pad
+              const cx = bx + bw + pad
+              const cy = by + bh + pad
+              const sq = 11 / zoom
+              const barLong = 18 / zoom
+              const barShort = 6 / zoom
+              const hit = 24 / zoom
+
+              const startResize = (mode: ResizeMode) => (e: React.PointerEvent) => {
+                e.stopPropagation()
+                e.preventDefault()
+                safeSetPointerCapture(svgRef.current, e.pointerId)
+                const curBounds = getBoardElementBounds(singleSelectedElement)
+                const origW = Math.max(1, curBounds.maxX - curBounds.minX)
+                const origH = Math.max(1, curBounds.maxY - curBounds.minY)
+                resizeDragRef.current = {
+                  id: singleSelectedElement.id,
+                  mode,
+                  origX: singleSelectedElement.x,
+                  origY: singleSelectedElement.y,
+                  origW,
+                  origH,
+                  currW: origW,
+                  currH: origH,
+                }
+                setResizePreview({ id: singleSelectedElement.id, width: origW, height: origH })
+              }
+
+              return (
+                <>
+                  {/* Right edge: horizontal resize */}
+                  <g
+                    style={{ cursor: 'ew-resize', pointerEvents: 'auto' }}
+                    onPointerDown={startResize('x')}
+                  >
+                    <circle cx={rx} cy={ry} r={hit / 2} fill="transparent" />
+                    <rect
+                      x={rx - barShort / 2}
+                      y={ry - barLong / 2}
+                      width={barShort}
+                      height={barLong}
+                      rx={barShort / 2}
+                      fill={pal.selected}
+                      stroke={pal.bg}
+                      strokeWidth={1.5 / zoom}
+                    />
+                  </g>
+
+                  {/* Bottom edge: vertical resize */}
+                  <g
+                    style={{ cursor: 'ns-resize', pointerEvents: 'auto' }}
+                    onPointerDown={startResize('y')}
+                  >
+                    <circle cx={btmX} cy={btmY} r={hit / 2} fill="transparent" />
+                    <rect
+                      x={btmX - barLong / 2}
+                      y={btmY - barShort / 2}
+                      width={barLong}
+                      height={barShort}
+                      rx={barShort / 2}
+                      fill={pal.selected}
+                      stroke={pal.bg}
+                      strokeWidth={1.5 / zoom}
+                    />
+                  </g>
+
+                  {/* Bottom-right corner: uniform proportional scale */}
+                  <g
+                    style={{ cursor: 'nwse-resize', pointerEvents: 'auto' }}
+                    onPointerDown={startResize('corner')}
+                  >
+                    <circle cx={cx} cy={cy} r={hit / 2} fill="transparent" />
+                    <rect
+                      x={cx - sq / 2}
+                      y={cy - sq / 2}
+                      width={sq}
+                      height={sq}
+                      rx={3 / zoom}
+                      fill={pal.selected}
+                      stroke={pal.bg}
+                      strokeWidth={1.8 / zoom}
+                    />
+                  </g>
+                </>
+              )
+            })()}
+
+            {/* Rectangular marquee selection box */}
+            {marquee && (
+              <rect
+                x={Math.min(marquee.x1, marquee.x2)}
+                y={Math.min(marquee.y1, marquee.y2)}
+                width={Math.abs(marquee.x2 - marquee.x1)}
+                height={Math.abs(marquee.y2 - marquee.y1)}
+                fill={theme === 'dark' ? 'rgba(96,165,250,0.12)' : 'rgba(29,78,216,0.09)'}
+                stroke={pal.selected}
+                strokeWidth={1.5 / zoom}
+                strokeDasharray={`${4 / zoom} ${3 / zoom}`}
+                style={{ pointerEvents: 'none' }}
+              />
+            )}
+
+            {/* Eraser ring cursor */}
+            {tool === 'eraser' && eraserCursor && !spaceHeld && (
+              <circle
+                cx={eraserCursor.x}
+                cy={eraserCursor.y}
+                r={14 / zoom}
+                fill="none"
+                stroke={pal.edgeHover}
+                strokeWidth={1.5 / zoom}
+                strokeDasharray={`${3 / zoom} ${3 / zoom}`}
+                style={{ pointerEvents: 'none' }}
+              />
+            )}
           </svg>
         </g>
 
-        {state.nodes.length === 0 && (
+        {state.nodes.length === 0 && !isInkTool && inkStrokes.length === 0 && (
           <text
             x="50%"
             y="50%"
@@ -1095,7 +2318,7 @@ export default function GraphCanvas2D({
             fill={pal.edge}
             style={{ pointerEvents: 'none' }}
           >
-            Nhấp đúp vào vùng trống (hoặc chọn chế độ Vẽ) để tạo đỉnh
+            Nhấp đúp để tạo đỉnh, hoặc mở nút &quot;Đồ thị&quot; để nhập danh sách cạnh
           </text>
         )}
       </svg>
@@ -1119,6 +2342,132 @@ export default function GraphCanvas2D({
           }}
           aria-label={inlineEdit.kind === 'node' ? 'Sửa nhãn đỉnh' : 'Sửa trọng số cạnh'}
         />
+      )}
+
+      {/* Floating editor for Code / Data Structure elements (double-click in Chọn vùng) */}
+      {elementEdit && (
+        <div
+          className="ge-element-editor"
+          style={{ left: elementEdit.x, top: elementEdit.y }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {elementEdit.kind === 'code' ? (
+            <>
+              <textarea
+                className="ge-insert-textarea ge-mono"
+                rows={6}
+                autoFocus
+                value={elementEdit.content}
+                onChange={(e) => setElementEdit({ ...elementEdit, content: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setElementEdit(null)
+                }}
+              />
+              <div className="ge-insert-footer">
+                <button type="button" className="ge-btn ge-btn--ghost" onClick={() => setElementEdit(null)}>
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  className="ge-btn ge-btn--primary"
+                  onClick={() => {
+                    const target = elements.find((x) => x.id === elementEdit.id) as
+                      | CodeBoardElement
+                      | undefined
+                    if (target && elementEdit.content.trim()) {
+                      onUpdateElement({
+                        ...target,
+                        lang: 'cpp',
+                        content: elementEdit.content.replace(/\s+$/, ''),
+                      })
+                    }
+                    setElementEdit(null)
+                  }}
+                >
+                  Lưu
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <input
+                type="text"
+                className="ge-insert-input ge-mono"
+                value={elementEdit.title}
+                onChange={(e) => setElementEdit({ ...elementEdit, title: e.target.value })}
+                placeholder="Tên (vd: a)"
+              />
+              <input
+                type="text"
+                className="ge-insert-input ge-mono"
+                autoFocus
+                value={elementEdit.rawItems}
+                onChange={(e) => setElementEdit({ ...elementEdit, rawItems: e.target.value })}
+                placeholder="VD: 3 7 1 9 4"
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setElementEdit(null)
+                }}
+              />
+              <div className="ge-insert-row">
+                <label className="ge-toggle ge-toggle--sm">
+                  <input
+                    type="checkbox"
+                    checked={elementEdit.showIndex}
+                    onChange={(e) =>
+                      setElementEdit({ ...elementEdit, showIndex: e.target.checked })
+                    }
+                  />
+                  <span>Chỉ số</span>
+                </label>
+                {elementEdit.showIndex && (
+                  <div className="ge-segmented">
+                    <button
+                      type="button"
+                      className={elementEdit.indexBase === 0 ? 'is-active' : ''}
+                      onClick={() => setElementEdit({ ...elementEdit, indexBase: 0 })}
+                    >
+                      0-based
+                    </button>
+                    <button
+                      type="button"
+                      className={elementEdit.indexBase === 1 ? 'is-active' : ''}
+                      onClick={() => setElementEdit({ ...elementEdit, indexBase: 1 })}
+                    >
+                      1-based
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="ge-insert-footer">
+                <button type="button" className="ge-btn ge-btn--ghost" onClick={() => setElementEdit(null)}>
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  className="ge-btn ge-btn--primary"
+                  onClick={() => {
+                    const target = elements.find((x) => x.id === elementEdit.id) as
+                      | DsBoardElement
+                      | undefined
+                    const nextItems = parseDsValues(elementEdit.rawItems)
+                    if (target && nextItems.length > 0) {
+                      onUpdateElement({
+                        ...target,
+                        title: elementEdit.title.trim(),
+                        items: nextItems,
+                        indexBase: elementEdit.indexBase,
+                        showIndex: elementEdit.showIndex,
+                      })
+                    }
+                    setElementEdit(null)
+                  }}
+                >
+                  Lưu
+                </button>
+              </div>
+            </>
+          )}
+        </div>
       )}
 
       {/* Right-click context menu */}
@@ -1224,7 +2573,7 @@ export default function GraphCanvas2D({
         </div>
       )}
 
-      {/* Draw-mode status pill */}
+      {/* Mode status pill */}
       {tool === 'add-edge' && (
         <div className="ge-mode-hint">
           {pendingNode

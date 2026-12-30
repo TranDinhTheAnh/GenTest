@@ -21,7 +21,7 @@ export const PAGE_PATHS: Record<Page, string> = {
   solver: '/solver',
   review: '/debugger',
   visualizer: '/visualizer',
-  'graph-editor': '/graph-editor',
+  'graph-editor': '/whiteboard',
   account: '/account',
 }
 
@@ -80,7 +80,7 @@ function parseExercisesStatus(value: string | null): ExercisesStatusFilter | und
 
 export function parseRoute(pathname: string, search = ''): ParsedRoute {
   const relative = normalizeRelativePath(pathname)
-  const page = PATH_TO_PAGE.get(relative)
+  const page = relative === '/graph-editor' ? 'graph-editor' : PATH_TO_PAGE.get(relative)
   if (!page) {
     return { page: 'overview', matched: false }
   }

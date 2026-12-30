@@ -1,38 +1,79 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
-  Box,
+  BoxSelect,
+  Check,
+  ChevronDown,
+  Copy,
+  Eraser,
+  Eye,
+  EyeOff,
+  Grid2x2,
+  Hand,
   Magnet,
+  Maximize,
   Maximize2,
+  Minimize,
   MousePointer2,
+  Network,
+  PenTool,
   PencilLine,
+  Plus,
+  Redo2,
+  Square,
   Trash2,
+  Undo2,
+  X,
 } from 'lucide-react'
 import GraphCanvas2D, { type SelectedItem } from '../components/graphEditor/GraphCanvas2D'
-import { ErrorBoundary } from '../components/ErrorBoundary'
-import { applyLayout } from '../lib/graphEditor/layouts'
-import { parseGraphText, serializeGraph } from '../lib/graphEditor/parser'
+import InsertPopover from '../components/graphEditor/InsertPopover'
 import {
-  GRAPH_PRESETS,
+  compressImageToDataUrl,
+  resizeBoardElement,
+  translateBoardElement,
+} from '../lib/graphEditor/boardElements'
+import { copyBoardSvgToClipboard } from '../lib/graphEditor/exportPng'
+import { resolveInkColor, translateInkStroke } from '../lib/graphEditor/ink'
+import {
   loadGraphDraft,
   saveGraphDraft,
 } from '../lib/graphEditor/presets'
-import type {
-  CanvasTool,
-  GraphConfig,
-  GraphEdge,
-  GraphNode,
-  GraphState,
-  ParseError,
-  ViewMode,
+import {
+  INK_COLORS,
+  INK_SIZES,
+  type BoardBackground,
+  type BoardElement,
+  type CanvasTool,
+  type CodeLang,
+  type DsKind,
+  type GraphConfig,
+  type GraphEdge,
+  type GraphNode,
+  type GraphState,
+  type InkStroke,
+  type ParseError,
 } from '../lib/graphEditor/types'
+import { parseGraphText, serializeGraph } from '../lib/graphEditor/parser'
 import './GraphEditorPage.css'
-
-const GraphCanvas3D = lazy(() => import('../components/graphEditor/GraphCanvas3D'))
 
 const EDGE_LIST_PLACEHOLDER = 'Mỗi dòng:\nu v\nu v w (có trọng số)\nhoặc u (đỉnh cô lập)'
 
-function createInitialState(): { state: GraphState; text: string; errors: ParseError[] } {
+const DEFAULT_CONFIG: GraphConfig = {
+  directed: false,
+  weighted: true,
+  indexMode: '1-based',
+  inputFormat: 'edge-list',
+  allowNegativeWeights: true,
+}
+
+function createInitialState(): {
+  state: GraphState
+  text: string
+  errors: ParseError[]
+  inkStrokes: InkStroke[]
+  elements: BoardElement[]
+  background: BoardBackground
+} {
   const draft = loadGraphDraft()
   if (draft) {
     const prevConfig = draft.state.config
@@ -41,6 +82,15 @@ function createInitialState(): { state: GraphState; text: string; errors: ParseE
       inputFormat: 'edge-list',
       indexMode: '1-based',
     }
+    const inkStrokes = Array.isArray(draft.inkStrokes)
+      ? draft.inkStrokes.filter((s) => s.kind === 'pen')
+      : []
+    const elements = Array.isArray(draft.elements)
+      ? draft.elements.filter((el) => el.kind === 'code' || el.kind === 'image' || el.kind === 'ds')
+      : []
+    const background: BoardBackground =
+      draft.background === 'grid' || draft.background === 'dots' ? draft.background : 'blank'
+
     if (prevConfig.inputFormat !== 'edge-list') {
       const convertedText = serializeGraph(
         draft.state.nodes,
@@ -52,6 +102,9 @@ function createInitialState(): { state: GraphState; text: string; errors: ParseE
         state: { ...draft.state, config: normalizedConfig },
         text: convertedText,
         errors: [],
+        inkStrokes,
+        elements,
+        background,
       }
     }
     const parsed = parseGraphText(draft.text, normalizedConfig, draft.state.nodes, draft.state.edges)
@@ -59,19 +112,24 @@ function createInitialState(): { state: GraphState; text: string; errors: ParseE
       state: { ...draft.state, config: normalizedConfig },
       text: draft.text,
       errors: parsed.errors,
+      inkStrokes,
+      elements,
+      background,
     }
   }
-  const preset = GRAPH_PRESETS[0]
-  const parsed = parseGraphText(preset.text, preset.config)
-  const laidOut = applyLayout(parsed.nodes, parsed.edges, preset.layout, preset.config.directed)
+
+  // First visit: clean blank whiteboard ready for drawing with stylus
   return {
     state: {
-      nodes: laidOut,
-      edges: parsed.edges,
-      config: preset.config,
+      nodes: [],
+      edges: [],
+      config: DEFAULT_CONFIG,
     },
-    text: preset.text,
-    errors: parsed.errors,
+    text: '',
+    errors: [],
+    inkStrokes: [],
+    elements: [],
+    background: 'blank',
   }
 }
 
@@ -94,34 +152,135 @@ export default function GraphEditorPage({
   const [text, setText] = useState<string>(initial.text)
   const [errors, setErrors] = useState<ParseError[]>(initial.errors)
 
-  const [viewMode, setViewMode] = useState<ViewMode>('2d')
-  const [tool, setTool] = useState<CanvasTool>('select')
+  // Whiteboard-first defaults: blank board, pen selected, Graph drawer collapsed
+  const [graphPanelOpen, setGraphPanelOpen] = useState<boolean>(false)
+  const [background, setBackground] = useState<BoardBackground>(initial.background)
+  const [bgMenuOpen, setBgMenuOpen] = useState<boolean>(false)
+  const [tool, setTool] = useState<CanvasTool>('pen')
   const [physics, setPhysics] = useState<boolean>(true)
   const [fitTick, setFitTick] = useState(0)
   const [selected, setSelected] = useState<SelectedItem | null>(null)
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copying' | 'copied' | 'error'>('idle')
+  const copyTimerRef = useRef<number | null>(null)
+  const pageRef = useRef<HTMLDivElement | null>(null)
+  const canvasPanelRef = useRef<HTMLElement | null>(null)
+  const boardActiveRef = useRef<boolean>(false)
+  const [isFullscreen, setIsFullscreen] = useState(false)
+
+  // Track whether user last interacted inside the whiteboard panel (no DOM focus needed -> zero caret)
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      const panel = canvasPanelRef.current
+      if (!panel) return
+      if (panel.contains(e.target as Node)) {
+        boardActiveRef.current = true
+      } else {
+        boardActiveRef.current = false
+      }
+    }
+    window.addEventListener('pointerdown', onPointerDown, true)
+    return () => window.removeEventListener('pointerdown', onPointerDown, true)
+  }, [])
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(document.fullscreenElement === pageRef.current)
+    }
+    document.addEventListener('fullscreenchange', onFsChange)
+    return () => document.removeEventListener('fullscreenchange', onFsChange)
+  }, [])
+
+  const handleToggleFullscreen = useCallback(async () => {
+    const el = pageRef.current
+    if (!el) return
+    try {
+      if (document.fullscreenElement === el) {
+        await document.exitFullscreen()
+      } else if (typeof el.requestFullscreen === 'function') {
+        await el.requestFullscreen()
+      }
+    } catch {
+      // Fallback CSS fullscreen state if browser blocks Fullscreen API
+      setIsFullscreen((prev) => !prev)
+    }
+  }, [])
+
+  // Freehand ink annotation state
+  const [inkStrokes, setInkStrokes] = useState<InkStroke[]>(initial.inkStrokes)
+  const [inkVisible, setInkVisible] = useState<boolean>(true)
+  const [inkColor, setInkColor] = useState<string>('#ef4444')
+  const [inkSize, setInkSize] = useState<number>(1.4)
+  const [selectedInkIds, setSelectedInkIds] = useState<string[]>([])
+
+  // Board elements (Code blocks, Pasted images, Array/Stack/Queue)
+  const [elements, setElements] = useState<BoardElement[]>(initial.elements)
+  const [selectedElementIds, setSelectedElementIds] = useState<string[]>([])
+  const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([])
+  const [insertOpen, setInsertOpen] = useState<boolean>(false)
+
+  const svgExportRef = useRef<SVGSVGElement | null>(null)
+  const viewportCenterRef = useRef<(() => { x: number; y: number }) | null>(null)
+  const hasGraph = state.nodes.length > 0 || state.edges.length > 0
 
   // Undo / Redo history (snapshots exclude live physics frames)
   const MAX_HISTORY = 80
-  const historyRef = useRef<{ state: GraphState; text: string }[]>([])
-  const futureRef = useRef<{ state: GraphState; text: string }[]>([])
-  const latestRef = useRef<{ state: GraphState; text: string }>({ state, text })
+  const historyRef = useRef<
+    { state: GraphState; text: string; inkStrokes: InkStroke[]; elements: BoardElement[] }[]
+  >([])
+  const futureRef = useRef<
+    { state: GraphState; text: string; inkStrokes: InkStroke[]; elements: BoardElement[] }[]
+  >([])
+  const latestRef = useRef<{
+    state: GraphState
+    text: string
+    inkStrokes: InkStroke[]
+    elements: BoardElement[]
+  }>({
+    state,
+    text,
+    inkStrokes,
+    elements,
+  })
+  const [historyMeta, setHistoryMeta] = useState({ canUndo: false, canRedo: false })
   const lastDragPushRef = useRef<number>(0)
   const lastTextPushRef = useRef<number>(0)
+  const lastErasePushRef = useRef<number>(0)
+
+  const syncHistoryMeta = useCallback(() => {
+    setHistoryMeta({
+      canUndo: historyRef.current.length > 0,
+      canRedo: futureRef.current.length > 0,
+    })
+  }, [])
 
   useEffect(() => {
-    latestRef.current = { state, text }
-  }, [state, text])
+    latestRef.current = { state, text, inkStrokes, elements }
+  }, [state, text, inkStrokes, elements])
 
   const pushHistory = useCallback(() => {
     const snap = latestRef.current
     const prev = historyRef.current[historyRef.current.length - 1]
-    if (prev && prev.text === snap.text && prev.state === snap.state) return
-    historyRef.current.push({ state: snap.state, text: snap.text })
+    if (
+      prev &&
+      prev.text === snap.text &&
+      prev.state === snap.state &&
+      prev.inkStrokes === snap.inkStrokes &&
+      prev.elements === snap.elements
+    ) {
+      return
+    }
+    historyRef.current.push({
+      state: snap.state,
+      text: snap.text,
+      inkStrokes: snap.inkStrokes,
+      elements: snap.elements,
+    })
     if (historyRef.current.length > MAX_HISTORY) {
       historyRef.current.shift()
     }
     futureRef.current = []
-  }, [])
+    syncHistoryMeta()
+  }, [syncHistoryMeta])
 
   const handleUndo = useCallback(() => {
     const prev = historyRef.current.pop()
@@ -129,11 +288,16 @@ export default function GraphEditorPage({
     futureRef.current.push({
       state: latestRef.current.state,
       text: latestRef.current.text,
+      inkStrokes: latestRef.current.inkStrokes,
+      elements: latestRef.current.elements,
     })
     setState(prev.state)
     setText(prev.text)
+    setInkStrokes(prev.inkStrokes)
+    setElements(prev.elements)
     setErrors([])
-  }, [])
+    syncHistoryMeta()
+  }, [syncHistoryMeta])
 
   const handleRedo = useCallback(() => {
     const next = futureRef.current.pop()
@@ -141,19 +305,24 @@ export default function GraphEditorPage({
     historyRef.current.push({
       state: latestRef.current.state,
       text: latestRef.current.text,
+      inkStrokes: latestRef.current.inkStrokes,
+      elements: latestRef.current.elements,
     })
     setState(next.state)
     setText(next.text)
+    setInkStrokes(next.inkStrokes)
+    setElements(next.elements)
     setErrors([])
-  }, [])
+    syncHistoryMeta()
+  }, [syncHistoryMeta])
 
-  // Persist draft in localStorage (debounced so live physics stays 60fps)
+  // Persist draft in localStorage (debounced so live physics & drawing stay 60fps)
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      saveGraphDraft({ state, text })
+      saveGraphDraft({ state, text, inkStrokes, elements, background })
     }, 300)
     return () => window.clearTimeout(timer)
-  }, [state, text])
+  }, [state, text, inkStrokes, elements, background])
 
   const commitGraph = useCallback(
     (nextNodes: GraphNode[], nextEdges: GraphEdge[], nextConfig: GraphConfig = state.config) => {
@@ -209,11 +378,265 @@ export default function GraphEditorPage({
     }
   }
 
-  const handleClear = () => {
+  // Separate clear actions: graph vs ink strokes
+  const handleClearGraph = () => {
     if (state.nodes.length === 0 && state.edges.length === 0 && text === '') return
     commitGraph([], [])
     setSelected(null)
+    setSelectedNodeIds([])
   }
+
+  const handleClearInk = useCallback(() => {
+    if (inkStrokes.length === 0) return
+    pushHistory()
+    setInkStrokes([])
+  }, [inkStrokes.length, pushHistory])
+
+  const handleClearBoard = () => {
+    if (inkStrokes.length === 0 && elements.length === 0 && !hasGraph && text === '') return
+    pushHistory()
+    setState((prev) => ({ ...prev, nodes: [], edges: [] }))
+    setText('')
+    setErrors([])
+    setSelected(null)
+    setInkStrokes([])
+    setSelectedInkIds([])
+    setElements([])
+    setSelectedElementIds([])
+    setSelectedNodeIds([])
+  }
+
+  // Board element handlers (Code blocks, Pasted images, Array/Stack/Queue)
+  const handleInsertCode = useCallback(
+    (lang: CodeLang, content: string) => {
+      const center = viewportCenterRef.current?.() ?? { x: 0, y: 0 }
+      const offset = (elements.length % 6) * 28
+      pushHistory()
+      const el: BoardElement = {
+        id: `el-code-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        kind: 'code',
+        x: Math.round(center.x - 140 + offset),
+        y: Math.round(center.y - 70 + offset),
+        lang,
+        content,
+      }
+      setElements((prev) => [...prev, el])
+      setTool('ink-select')
+      setSelectedInkIds([])
+      setSelectedElementIds([el.id])
+    },
+    [pushHistory, elements.length],
+  )
+
+  const handleInsertDs = useCallback(
+    (opts: {
+      dsKind: DsKind
+      title: string
+      items: string[]
+      indexBase: 0 | 1
+      showIndex: boolean
+    }) => {
+      const center = viewportCenterRef.current?.() ?? { x: 0, y: 0 }
+      const offset = (elements.length % 6) * 28
+      pushHistory()
+      const estW = opts.dsKind === 'stack' ? 100 : opts.items.length * 54
+      const estH = opts.dsKind === 'stack' ? opts.items.length * 38 : 68
+      const el: BoardElement = {
+        id: `el-ds-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        kind: 'ds',
+        dsKind: opts.dsKind,
+        x: Math.round(center.x - estW / 2 + offset),
+        y: Math.round(center.y - estH / 2 + offset),
+        title: opts.title || undefined,
+        items: opts.items,
+        indexBase: opts.indexBase,
+        showIndex: opts.showIndex,
+      }
+      setElements((prev) => [...prev, el])
+      setTool('ink-select')
+      setSelectedInkIds([])
+      setSelectedElementIds([el.id])
+    },
+    [pushHistory, elements.length],
+  )
+
+  const handleMoveElements = useCallback(
+    (ids: string[], dx: number, dy: number) => {
+      if (ids.length === 0 || (dx === 0 && dy === 0)) return
+      const idSet = new Set(ids)
+      pushHistory()
+      setElements((prev) => prev.map((el) => (idSet.has(el.id) ? translateBoardElement(el, dx, dy) : el)))
+    },
+    [pushHistory],
+  )
+
+  const handleMoveNodes = useCallback(
+    (ids: string[], dx: number, dy: number) => {
+      if (ids.length === 0 || (dx === 0 && dy === 0)) return
+      const idSet = new Set(ids)
+      pushHistory()
+      setState((prev) => ({
+        ...prev,
+        nodes: prev.nodes.map((n) =>
+          idSet.has(n.id)
+            ? {
+                ...n,
+                x: Math.round((n.x + dx) * 10) / 10,
+                y: Math.round((n.y + dy) * 10) / 10,
+              }
+            : n,
+        ),
+      }))
+    },
+    [pushHistory],
+  )
+
+  const handleDeleteNodes = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return
+      const idSet = new Set(ids)
+      const nextNodes = state.nodes.filter((n) => !idSet.has(n.id))
+      const nextEdges = state.edges.filter((e) => !idSet.has(e.source) && !idSet.has(e.target))
+      commitGraph(nextNodes, nextEdges)
+      setSelected((sel) => (sel?.kind === 'node' && idSet.has(sel.id) ? null : sel))
+    },
+    [state.nodes, state.edges, commitGraph],
+  )
+
+  const handleResizeElement = useCallback(
+    (id: string, width: number, height: number) => {
+      pushHistory()
+      setElements((prev) =>
+        prev.map((el) => (el.id === id ? resizeBoardElement(el, width, height) : el)),
+      )
+    },
+    [pushHistory],
+  )
+
+  const handleUpdateElement = useCallback(
+    (updated: BoardElement) => {
+      pushHistory()
+      setElements((prev) => prev.map((el) => (el.id === updated.id ? updated : el)))
+    },
+    [pushHistory],
+  )
+
+  const handleDeleteElements = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return
+      const idSet = new Set(ids)
+      pushHistory()
+      setElements((prev) => prev.filter((el) => !idSet.has(el.id)))
+    },
+    [pushHistory],
+  )
+
+  // Ctrl+V paste image directly from clipboard onto the whiteboard
+  useEffect(() => {
+    if (!isActive) return
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items
+      if (!items) return
+      let imgFile: File | null = null
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i]
+        if (it.kind === 'file' && it.type.startsWith('image/')) {
+          imgFile = it.getAsFile()
+          if (imgFile) break
+        }
+      }
+      if (!imgFile) return
+      e.preventDefault()
+      void compressImageToDataUrl(imgFile)
+        .then(({ dataUrl, width, height }) => {
+          const center = viewportCenterRef.current?.() ?? { x: 0, y: 0 }
+          pushHistory()
+          const id = `el-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+          const el: BoardElement = {
+            id,
+            kind: 'image',
+            x: Math.round(center.x - width / 2),
+            y: Math.round(center.y - height / 2),
+            width,
+            height,
+            dataUrl,
+          }
+          setElements((prev) => [...prev, el])
+          setTool('ink-select')
+          setSelectedInkIds([])
+          setSelectedElementIds([id])
+        })
+        .catch(() => {
+          // Ignore unreadable clipboard image
+        })
+    }
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [isActive, pushHistory])
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+      }
+    }
+  }, [])
+
+  const handleCopyImage = async () => {
+    const svgEl = svgExportRef.current
+    if (!svgEl || copyStatus === 'copying') return
+    setCopyStatus('copying')
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current)
+    }
+    try {
+      const bg = theme === 'dark' ? '#0f141c' : '#f8fafc'
+      await copyBoardSvgToClipboard(svgEl, bg)
+      setCopyStatus('copied')
+    } catch {
+      setCopyStatus('error')
+    } finally {
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopyStatus('idle')
+      }, 1800)
+    }
+  }
+
+  const handleAddInkStroke = useCallback(
+    (stroke: InkStroke) => {
+      pushHistory()
+      setInkStrokes((prev) => [...prev, stroke])
+      setInkVisible(true)
+    },
+    [pushHistory],
+  )
+
+  const handleEraseInkStrokes = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return
+      const now = Date.now()
+      if (now - lastErasePushRef.current > 600) {
+        pushHistory()
+      }
+      lastErasePushRef.current = now
+      const idSet = new Set(ids)
+      setInkStrokes((prev) => prev.filter((s) => !idSet.has(s.id)))
+      setSelectedInkIds((prev) => prev.filter((id) => !idSet.has(id)))
+    },
+    [pushHistory],
+  )
+
+  const handleMoveInkStrokes = useCallback(
+    (ids: string[], dx: number, dy: number) => {
+      if (ids.length === 0) return
+      pushHistory()
+      const idSet = new Set(ids)
+      setInkStrokes((prev) =>
+        prev.map((s) => (idSet.has(s.id) ? translateInkStroke(s, dx, dy) : s)),
+      )
+    },
+    [pushHistory],
+  )
 
   const handleMoveNode = useCallback(
     (id: string, x: number, y: number, z?: number) => {
@@ -353,9 +776,24 @@ export default function GraphEditorPage({
       const tag = (e.target as HTMLElement | null)?.tagName
       const isEditingText = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
       const key = e.key.toLowerCase()
+      const inBoard = isFullscreen || boardActiveRef.current
 
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         if (isEditingText) return
+        if (key === 'a' && inBoard) {
+          e.preventDefault()
+          window.getSelection()?.removeAllRanges()
+          const nextInkIds = inkVisible ? inkStrokes.map((s) => s.id) : []
+          const nextElemIds = elements.map((el) => el.id)
+          const nextNodeIds = state.nodes.map((n) => n.id)
+          setSelectedInkIds(nextInkIds)
+          setSelectedElementIds(nextElemIds)
+          setSelectedNodeIds(nextNodeIds)
+          if (nextInkIds.length > 0 || nextElemIds.length > 0 || nextNodeIds.length > 0) {
+            setTool('ink-select')
+          }
+          return
+        }
         if (key === 'z' && !e.shiftKey) {
           e.preventDefault()
           handleUndo()
@@ -369,6 +807,25 @@ export default function GraphEditorPage({
       if (isEditingText || e.altKey) return
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (
+          tool === 'ink-select' &&
+          (selectedInkIds.length > 0 || selectedElementIds.length > 0 || selectedNodeIds.length > 0)
+        ) {
+          e.preventDefault()
+          if (selectedInkIds.length > 0) {
+            handleEraseInkStrokes(selectedInkIds)
+            setSelectedInkIds([])
+          }
+          if (selectedElementIds.length > 0) {
+            handleDeleteElements(selectedElementIds)
+            setSelectedElementIds([])
+          }
+          if (selectedNodeIds.length > 0) {
+            handleDeleteNodes(selectedNodeIds)
+            setSelectedNodeIds([])
+          }
+          return
+        }
         if (selected) {
           e.preventDefault()
           handleDeleteSelected()
@@ -376,237 +833,626 @@ export default function GraphEditorPage({
         return
       }
 
-      if (key === 'v') {
+      if (key >= '1' && key <= '8') {
+        const idx = Number(key) - 1
         e.preventDefault()
+        if (idx < INK_COLORS.length) {
+          setInkColor(INK_COLORS[idx].value)
+        } else {
+          const sizeIdx = idx - INK_COLORS.length
+          if (sizeIdx < INK_SIZES.length) {
+            setInkSize(INK_SIZES[sizeIdx])
+          }
+        }
+        setTool('pen')
+        return
+      }
+
+      const clearButtonFocus = () => {
+        const el = document.activeElement as HTMLElement | null
+        if (el && el.tagName === 'BUTTON' && pageRef.current?.contains(el)) {
+          el.blur()
+        }
+      }
+
+      if (key === 'q') {
+        e.preventDefault()
+        clearButtonFocus()
+        setTool('pen')
+      } else if (key === 'e') {
+        e.preventDefault()
+        clearButtonFocus()
+        setTool('eraser')
+      } else if (key === 's') {
+        e.preventDefault()
+        clearButtonFocus()
+        setTool('ink-select')
+      } else if (key === 'v') {
+        e.preventDefault()
+        clearButtonFocus()
+        setTool('hand')
+      } else if (key === 'a' && graphPanelOpen) {
+        e.preventDefault()
+        clearButtonFocus()
         setTool('select')
-      } else if (key === 'd') {
+      } else if (key === 'd' && graphPanelOpen) {
         e.preventDefault()
+        clearButtonFocus()
         setTool('add-edge')
-      } else if (key === 'x') {
+      } else if (key === 'x' && graphPanelOpen) {
         e.preventDefault()
+        clearButtonFocus()
         setTool('delete')
-      } else if (key === 'f') {
+      } else if (key === 'f' && graphPanelOpen) {
         e.preventDefault()
+        clearButtonFocus()
         setPhysics((p) => !p)
       } else if (key === 'r') {
         e.preventDefault()
+        clearButtonFocus()
         setFitTick((t) => t + 1)
+      } else if (key === 'g') {
+        e.preventDefault()
+        clearButtonFocus()
+        setGraphPanelOpen((o) => {
+          const next = !o
+          if (!next) {
+            setTool((t) =>
+              t === 'pen' || t === 'eraser' || t === 'ink-select' || t === 'hand' ? t : 'pen',
+            )
+          }
+          return next
+        })
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [isActive, selected, handleDeleteSelected, handleUndo, handleRedo])
+  }, [
+    isActive,
+    isFullscreen,
+    inkVisible,
+    inkStrokes,
+    elements,
+    state.nodes,
+    selected,
+    selectedInkIds,
+    selectedElementIds,
+    selectedNodeIds,
+    tool,
+    graphPanelOpen,
+    handleDeleteSelected,
+    handleEraseInkStrokes,
+    handleDeleteElements,
+    handleDeleteNodes,
+    handleUndo,
+    handleRedo,
+  ])
 
   return (
-    <div className="ge-page">
-      <header className="ge-topbar">
-        <div className="ge-topbar-group">
-          <div className="ge-segmented" role="group" aria-label="Chế độ hiển thị">
+    <div ref={pageRef} className={`ge-page${isFullscreen ? ' is-fullscreen' : ''}`}>
+      <header className={`ge-topbar${graphPanelOpen ? ' is-graph-open' : ''}`}>
+        {/* Left zone: History & Board Background dropdown */}
+        <div className="ge-topbar-group ge-topbar-left">
+          <div className="ge-history-group" role="group" aria-label="Hoàn tác và làm lại">
             <button
               type="button"
-              className={viewMode === '2d' ? 'is-active' : ''}
-              onClick={() => setViewMode('2d')}
+              className="ge-btn ge-btn--icon"
+              onClick={handleUndo}
+              disabled={!historyMeta.canUndo}
+              title="Hoàn tác (Ctrl+Z)"
+              aria-label="Hoàn tác"
             >
-              2D SVG
+              <Undo2 size={15} aria-hidden="true" />
             </button>
             <button
               type="button"
-              className={viewMode === '3d' ? 'is-active' : ''}
-              onClick={() => setViewMode('3d')}
+              className="ge-btn ge-btn--icon"
+              onClick={handleRedo}
+              disabled={!historyMeta.canRedo}
+              title="Làm lại (Ctrl+Y)"
+              aria-label="Làm lại"
             >
-              <Box size={14} aria-hidden="true" />
-              <span>3D</span>
-            </button>
-          </div>
-
-          <div className="ge-segmented" role="group" aria-label="Hướng đồ thị">
-            <button
-              type="button"
-              className={!state.config.directed ? 'is-active' : ''}
-              onClick={() => handleConfigChange({ directed: false })}
-            >
-              Vô hướng
-            </button>
-            <button
-              type="button"
-              className={state.config.directed ? 'is-active' : ''}
-              onClick={() => handleConfigChange({ directed: true })}
-            >
-              Có hướng
+              <Redo2 size={15} aria-hidden="true" />
             </button>
           </div>
 
-          <label className="ge-toggle">
-            <input
-              type="checkbox"
-              checked={state.config.weighted}
-              onChange={(e) => handleConfigChange({ weighted: e.target.checked })}
-            />
-            <span>Trọng số</span>
-          </label>
-        </div>
+          <span className="ge-dock-sep" />
 
-        <div className="ge-topbar-group">
           <button
             type="button"
-            className="ge-btn ge-btn--ghost"
-            onClick={handleClear}
-            title="Xóa toàn bộ đồ thị"
+            className={`ge-btn ge-btn--toggle${bgMenuOpen ? ' is-active' : ''}`}
+            onClick={() => {
+              setInsertOpen(false)
+              setBgMenuOpen((o) => !o)
+            }}
+            title="Đổi nền bảng vẽ (Trơn / Lưới / Chấm bi)"
+            aria-label="Chọn nền bảng vẽ"
+            aria-expanded={bgMenuOpen}
           >
-            <Trash2 size={14} aria-hidden="true" />
-            <span>Xóa trắng</span>
+            {background === 'grid' ? (
+              <Grid2x2 size={14} aria-hidden="true" />
+            ) : (
+              <Square size={14} aria-hidden="true" />
+            )}
+            <span className="ge-collapse-with-graph">
+              {background === 'blank' ? 'Trơn' : background === 'grid' ? 'Lưới' : 'Chấm bi'}
+            </span>
+            <ChevronDown size={13} aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* Center zone: Core Whiteboard & Insert tools (icon + short label) */}
+        <div className="ge-topbar-group ge-topbar-center" role="toolbar" aria-label="Công cụ chính">
+          <button
+            type="button"
+            className={`ge-tool-btn${tool === 'pen' ? ' is-active' : ''}`}
+            onClick={() => {
+              setInsertOpen(false)
+              setBgMenuOpen(false)
+              setTool('pen')
+            }}
+            title="Bút mực ghi chú (Q) — hỗ trợ lực nhấn bảng vẽ"
+            aria-label="Bút mực (phím Q)"
+          >
+            <PenTool size={14} />
+            <span>Bút</span>
+          </button>
+          <button
+            type="button"
+            className={`ge-tool-btn${tool === 'eraser' ? ' is-active' : ''}`}
+            onClick={() => {
+              setInsertOpen(false)
+              setBgMenuOpen(false)
+              setTool('eraser')
+            }}
+            title="Tẩy nét vẽ (E) — lướt qua nét để xóa"
+            aria-label="Tẩy nét vẽ (phím E)"
+          >
+            <Eraser size={14} />
+            <span>Tẩy</span>
+          </button>
+          <button
+            type="button"
+            className={`ge-tool-btn${tool === 'ink-select' ? ' is-active' : ''}`}
+            onClick={() => {
+              setInsertOpen(false)
+              setBgMenuOpen(false)
+              setTool('ink-select')
+            }}
+            title="Chọn vùng chữ nhật (S) — kéo di chuyển hoặc xóa nhiều nét & khối"
+            aria-label="Chọn vùng chữ nhật (phím S)"
+          >
+            <BoxSelect size={14} />
+            <span className="ge-collapse-with-graph">Chọn vùng</span>
+          </button>
+          <button
+            type="button"
+            className={`ge-tool-btn${tool === 'hand' ? ' is-active' : ''}`}
+            onClick={() => {
+              setInsertOpen(false)
+              setBgMenuOpen(false)
+              setTool('hand')
+            }}
+            title="Di chuyển (V) — kéo di chuyển khung bảng vẽ"
+            aria-label="Di chuyển khung bảng vẽ (phím V)"
+          >
+            <Hand size={14} />
+            <span className="ge-collapse-with-graph">Di chuyển</span>
+          </button>
+
+          <span className="ge-dock-sep" />
+
+          <button
+            type="button"
+            className={`ge-btn ge-btn--toggle${insertOpen ? ' is-active' : ''}`}
+            onClick={() => {
+              setBgMenuOpen(false)
+              setInsertOpen((o) => !o)
+            }}
+            title="Chèn hộp Code hoặc Mảng / Stack / Queue (Ctrl+V để dán ảnh đề bài)"
+            aria-label="Chèn khối lên bảng vẽ"
+            aria-expanded={insertOpen}
+          >
+            <Plus size={14} aria-hidden="true" />
+            <span>Chèn</span>
+          </button>
+
+          <button
+            type="button"
+            className={`ge-btn ge-btn--toggle${graphPanelOpen ? ' is-active' : ''}`}
+            onClick={() => {
+              setBgMenuOpen(false)
+              setGraphPanelOpen((open) => {
+                const next = !open
+                if (!next) {
+                  setTool((t) =>
+                    t === 'pen' || t === 'eraser' || t === 'ink-select' || t === 'hand'
+                      ? t
+                      : 'pen',
+                  )
+                }
+                return next
+              })
+            }}
+            title="Mở / đóng ngăn tạo đồ thị (phím G)"
+            aria-expanded={graphPanelOpen}
+          >
+            <Network size={14} aria-hidden="true" />
+            <span>Đồ thị</span>
+            {hasGraph && (
+              <span className="ge-mono ge-chip-count">
+                {state.nodes.length}V
+              </span>
+            )}
+          </button>
+
+          {graphPanelOpen && (
+            <>
+              <button
+                type="button"
+                className={`ge-btn ge-btn--icon${tool === 'select' ? ' is-active' : ''}`}
+                onClick={() => setTool('select')}
+                title="Chọn / Kéo đỉnh (A) · Shift + kéo để nối cạnh"
+                aria-label="Chọn và kéo thả đỉnh (phím A)"
+              >
+                <MousePointer2 size={15} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={`ge-btn ge-btn--icon${tool === 'add-edge' ? ' is-active' : ''}`}
+                onClick={() => setTool('add-edge')}
+                title="Tạo đỉnh & nối cạnh (D)"
+                aria-label="Tạo đỉnh và nối cạnh (phím D)"
+              >
+                <PencilLine size={15} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={`ge-btn ge-btn--icon ge-btn--hover-danger${tool === 'delete' ? ' is-active' : ''}`}
+                onClick={() => setTool('delete')}
+                title="Xóa đỉnh / cạnh (X)"
+                aria-label="Xóa đỉnh hoặc cạnh (phím X)"
+              >
+                <Trash2 size={15} aria-hidden="true" />
+              </button>
+              {hasGraph && (
+                <button
+                  type="button"
+                  className={`ge-btn ge-btn--icon${physics ? ' is-active' : ''}`}
+                  onClick={() => setPhysics((p) => !p)}
+                  title="Bật/tắt lực vật lý tự giãn (F)"
+                  aria-label="Bật hoặc tắt lực vật lý (phím F)"
+                  aria-pressed={physics}
+                >
+                  <Magnet size={15} aria-hidden="true" />
+                </button>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Right zone: Utilities & actions (icon + tooltip) */}
+        <div className="ge-topbar-group ge-topbar-right">
+          <button
+            type="button"
+            className={`ge-btn ge-btn--icon${!inkVisible ? ' is-active' : ''}`}
+            onClick={() => setInkVisible((v) => !v)}
+            title={inkVisible ? 'Ẩn toàn bộ nét vẽ' : 'Hiện lại nét vẽ'}
+            aria-label={inkVisible ? 'Ẩn nét vẽ' : 'Hiện nét vẽ'}
+            aria-pressed={!inkVisible}
+          >
+            {inkVisible ? <Eye size={15} /> : <EyeOff size={15} />}
+          </button>
+
+          <button
+            type="button"
+            className="ge-btn ge-btn--icon ge-btn--hover-danger"
+            onClick={handleClearInk}
+            disabled={inkStrokes.length === 0}
+            title="Xóa toàn bộ nét vẽ tay (giữ nguyên đồ thị và các khối)"
+            aria-label="Xóa nét vẽ"
+          >
+            <Trash2 size={15} />
+          </button>
+
+          <span className="ge-dock-sep" />
+
+          <button
+            type="button"
+            className={`ge-btn ge-btn--icon${copyStatus === 'copied' ? ' is-copied' : ''}`}
+            onClick={handleCopyImage}
+            disabled={copyStatus === 'copying'}
+            title={
+              copyStatus === 'copying'
+                ? 'Đang sao chép…'
+                : copyStatus === 'copied'
+                  ? 'Đã sao chép ảnh bảng vẽ'
+                  : copyStatus === 'error'
+                    ? 'Không sao chép được ảnh'
+                    : 'Sao chép ảnh bảng vẽ vào clipboard'
+            }
+            aria-label="Sao chép ảnh bảng vẽ"
+          >
+            {copyStatus === 'copied' ? (
+              <Check size={15} aria-hidden="true" />
+            ) : (
+              <Copy size={15} aria-hidden="true" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="ge-btn ge-btn--icon"
+            onClick={() => setFitTick((t) => t + 1)}
+            title="Căn giữa khung nhìn (R)"
+            aria-label="Căn giữa khung nhìn (phím R)"
+          >
+            <Maximize2 size={15} />
+          </button>
+
+          <button
+            type="button"
+            className="ge-btn ge-btn--icon ge-btn--danger-subtle"
+            onClick={handleClearBoard}
+            disabled={inkStrokes.length === 0 && elements.length === 0 && !hasGraph && text === ''}
+            title="Xóa bảng — xóa toàn bộ đồ thị, khối đã chèn và nét vẽ"
+            aria-label="Xóa bảng"
+          >
+            <Trash2 size={15} aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            className="ge-btn ge-btn--icon"
+            onClick={handleToggleFullscreen}
+            title={isFullscreen ? 'Thoát toàn màn hình (Esc)' : 'Dùng toàn màn hình'}
+            aria-label={isFullscreen ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
+            aria-pressed={isFullscreen}
+          >
+            {isFullscreen ? (
+              <Minimize size={15} aria-hidden="true" />
+            ) : (
+              <Maximize size={15} aria-hidden="true" />
+            )}
           </button>
         </div>
       </header>
 
-      <div className="ge-workspace">
-        {/* Left: Edge List Input */}
-        <section className="ge-input-panel" aria-label="Danh sách cạnh">
-          <div className="ge-panel-header">
-            <h2>Danh sách cạnh</h2>
-            <span className="ge-mono ge-panel-meta">
-              {state.nodes.length}V · {state.edges.length}E
-            </span>
+      <div className={`ge-workspace${graphPanelOpen ? ' is-drawer-open' : ''}`}>
+        {/* Background Picker Popover (anchored top-left under Nền ▾) */}
+        {bgMenuOpen && (
+          <div
+            className="ge-bg-popover"
+            role="menu"
+            aria-label="Chọn nền bảng vẽ"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            {(
+              [
+                { id: 'blank', label: 'Trơn' },
+                { id: 'grid', label: 'Lưới' },
+                { id: 'dots', label: 'Chấm bi' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={background === opt.id}
+                className={background === opt.id ? 'is-active' : ''}
+                onClick={() => {
+                  setBackground(opt.id)
+                  setBgMenuOpen(false)
+                }}
+              >
+                <span>{opt.label}</span>
+                {background === opt.id && <Check size={14} aria-hidden="true" />}
+              </button>
+            ))}
           </div>
+        )}
+        {/* Secondary collapsible Graph drawer */}
+        {graphPanelOpen && (
+          <aside className="ge-input-panel ge-graph-drawer" aria-label="Ngăn tạo đồ thị">
+            <div className="ge-panel-header">
+              <h2>Đồ thị</h2>
+              <div className="ge-panel-header-right">
+                <span className="ge-mono ge-panel-meta">
+                  {state.nodes.length}V · {state.edges.length}E
+                </span>
+                <button
+                  type="button"
+                  className="ge-icon-close"
+                  onClick={() => {
+                    setGraphPanelOpen(false)
+                    setTool((t) =>
+                      t === 'pen' || t === 'eraser' || t === 'ink-select' || t === 'hand'
+                        ? t
+                        : 'pen',
+                    )
+                  }}
+                  aria-label="Đóng ngăn đồ thị"
+                  title="Đóng (G)"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            </div>
 
-          <textarea
-            className={`ge-textarea${errors.length > 0 ? ' ge-textarea--error' : ''}`}
-            value={text}
-            onChange={(e) => handleTextChange(e.target.value)}
-            placeholder={EDGE_LIST_PLACEHOLDER}
-            spellCheck={false}
-            aria-label="Danh sách cạnh đồ thị"
+            <div className="ge-drawer-controls">
+              <div className="ge-segmented ge-segmented--full" role="group" aria-label="Hướng đồ thị">
+                <button
+                  type="button"
+                  className={!state.config.directed ? 'is-active' : ''}
+                  onClick={() => handleConfigChange({ directed: false })}
+                >
+                  Vô hướng
+                </button>
+                <button
+                  type="button"
+                  className={state.config.directed ? 'is-active' : ''}
+                  onClick={() => handleConfigChange({ directed: true })}
+                >
+                  Có hướng
+                </button>
+              </div>
+
+              <div className="ge-drawer-row">
+                <label className="ge-toggle">
+                  <input
+                    type="checkbox"
+                    checked={state.config.weighted}
+                    onChange={(e) => handleConfigChange({ weighted: e.target.checked })}
+                  />
+                  <span>Trọng số</span>
+                </label>
+                <button
+                  type="button"
+                  className="ge-link-danger"
+                  onClick={handleClearGraph}
+                  disabled={!hasGraph && text === ''}
+                >
+                  Xóa đồ thị
+                </button>
+              </div>
+            </div>
+
+            <textarea
+              className={`ge-textarea${errors.length > 0 ? ' ge-textarea--error' : ''}`}
+              value={text}
+              onChange={(e) => handleTextChange(e.target.value)}
+              placeholder={EDGE_LIST_PLACEHOLDER}
+              spellCheck={false}
+              aria-label="Danh sách cạnh đồ thị"
+            />
+
+            {errors.length > 0 && (
+              <div className="ge-error-list" role="alert">
+                {errors.slice(0, 4).map((err, i) => (
+                  <div key={`${err.line}-${i}`} className="ge-error-item">
+                    <AlertCircle size={13} aria-hidden="true" />
+                    <span>
+                      <strong>Dòng {err.line}:</strong> {err.message}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </aside>
+        )}
+
+        {/* Primary Full-Width Whiteboard Canvas */}
+        <section
+          ref={canvasPanelRef}
+          className="ge-canvas-panel"
+          aria-label="Khung bảng vẽ 2D"
+          onPointerDown={(e) => {
+            const target = e.target as HTMLElement | null
+            if (!target) return
+            if (target.closest('input, textarea, select, .ge-element-editor, .ge-inline-editor')) {
+              return
+            }
+            const activeEl = document.activeElement as HTMLElement | null
+            if (activeEl && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT')) {
+              activeEl.blur()
+            }
+          }}
+        >
+          <GraphCanvas2D
+            state={state}
+            theme={theme}
+            tool={tool}
+            physics={physics}
+            background={background}
+            selected={selected}
+            fitTick={fitTick}
+            inkStrokes={inkStrokes}
+            inkVisible={inkVisible}
+            inkColor={inkColor}
+            inkSize={inkSize}
+            selectedInkIds={selectedInkIds}
+            elements={elements}
+            selectedElementIds={selectedElementIds}
+            selectedNodeIds={selectedNodeIds}
+            svgExportRef={svgExportRef}
+            viewportCenterRef={viewportCenterRef}
+            onSelect={setSelected}
+            onMoveNode={handleMoveNode}
+            onMoveNodes={handleMoveNodes}
+            onApplyPositions={handleApplyPositions}
+            onAddNode={handleAddNode}
+            onAddEdge={handleAddEdge}
+            onDeleteNode={handleDeleteNode}
+            onDeleteEdge={handleDeleteEdge}
+            onRenameNode={handleRenameNode}
+            onUpdateEdgeWeight={handleUpdateEdgeWeight}
+            onTogglePinNode={handleTogglePinNode}
+            onReverseEdge={handleReverseEdge}
+            onAddInkStroke={handleAddInkStroke}
+            onEraseInkStrokes={handleEraseInkStrokes}
+            onSelectInkIds={setSelectedInkIds}
+            onMoveInkStrokes={handleMoveInkStrokes}
+            onSelectElementIds={setSelectedElementIds}
+            onSelectNodeIds={setSelectedNodeIds}
+            onMoveElements={handleMoveElements}
+            onResizeElement={handleResizeElement}
+            onUpdateElement={handleUpdateElement}
           />
 
-          {errors.length > 0 && (
-            <div className="ge-error-list" role="alert">
-              {errors.slice(0, 4).map((err, i) => (
-                <div key={`${err.line}-${i}`} className="ge-error-item">
-                  <AlertCircle size={13} aria-hidden="true" />
-                  <span>
-                    <strong>Dòng {err.line}:</strong> {err.message}
-                  </span>
-                </div>
-              ))}
+          {/* Ink color & size bar (only when pen tool is active) */}
+          {tool === 'pen' && (
+            <div className="ge-ink-bar" role="toolbar" aria-label="Tùy chọn bút vẽ tay">
+              <div className="ge-ink-group">
+                {INK_COLORS.map((c, idx) => {
+                  const display = resolveInkColor(c.value, theme)
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={`ge-color-swatch${inkColor === c.value ? ' is-active' : ''}`}
+                      onClick={() => setInkColor(c.value)}
+                      title={`Màu ${c.label} (${idx + 1})`}
+                      aria-label={`Chọn màu ${c.label} (phím ${idx + 1})`}
+                      aria-pressed={inkColor === c.value}
+                    >
+                      <span style={{ background: display }} />
+                    </button>
+                  )
+                })}
+              </div>
+              <span className="ge-dock-sep" />
+              <div className="ge-ink-group">
+                {INK_SIZES.map((s, idx) => (
+                  <button
+                    key={s}
+                    type="button"
+                    className={`ge-size-btn${inkSize === s ? ' is-active' : ''}`}
+                    onClick={() => setInkSize(s)}
+                    title={`Độ dày ${s <= 1.5 ? 'mảnh' : s <= 2.5 ? 'vừa' : 'dày'} (${INK_COLORS.length + idx + 1})`}
+                    aria-label={`Độ dày nét ${s} (phím ${INK_COLORS.length + idx + 1})`}
+                    aria-pressed={inkSize === s}
+                  >
+                    <span
+                      style={{
+                        width: Math.round(s * 2 + 4),
+                        height: Math.round(s * 2 + 4),
+                        background: resolveInkColor(inkColor, theme),
+                      }}
+                    />
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
-          <div className="ge-shortcuts">
-            <h3>Thao tác</h3>
-            <ul>
-              <li><strong>Vẽ:</strong> nhấp vùng trống tạo đỉnh; nhấp 2 đỉnh (hoặc kéo) để nối cạnh.</li>
-              <li><strong>Nhấp đúp:</strong> vùng trống tạo đỉnh · đỉnh/cạnh sửa nhãn hoặc trọng số ngay trên hình.</li>
-              <li><strong>Chuột phải:</strong> ghim đỉnh, thêm khuyên, đảo chiều hoặc xóa.</li>
-              <li><strong>Vật lý:</strong> kéo đỉnh để các đỉnh liên kết tự giãn đàn hồi.</li>
-            </ul>
-          </div>
-        </section>
-
-        {/* Main: 2D / 3D Canvas */}
-        <section className="ge-canvas-panel" aria-label="Khung trực quan hóa đồ thị">
-          {viewMode === '2d' ? (
-            <GraphCanvas2D
-              state={state}
-              theme={theme}
-              tool={tool}
-              physics={physics}
-              selected={selected}
-              fitTick={fitTick}
-              onSelect={setSelected}
-              onMoveNode={handleMoveNode}
-              onApplyPositions={handleApplyPositions}
-              onAddNode={handleAddNode}
-              onAddEdge={handleAddEdge}
-              onDeleteNode={handleDeleteNode}
-              onDeleteEdge={handleDeleteEdge}
-              onRenameNode={handleRenameNode}
-              onUpdateEdgeWeight={handleUpdateEdgeWeight}
-              onTogglePinNode={handleTogglePinNode}
-              onReverseEdge={handleReverseEdge}
+          {/* Insert Popover (Code / Array / Stack / Queue) */}
+          {insertOpen && (
+            <InsertPopover
+              onInsertCode={handleInsertCode}
+              onInsertDs={handleInsertDs}
+              onClose={() => setInsertOpen(false)}
             />
-          ) : (
-            <ErrorBoundary sectionName="Khung 3D đồ thị" resetKey={viewMode}>
-              <Suspense fallback={<div className="ge-loading">Đang mở không gian 3D…</div>}>
-                <GraphCanvas3D
-                  state={state}
-                  theme={theme}
-                  tool={tool}
-                  physics={physics}
-                  selected={selected}
-                  cameraPreset="front"
-                  fitTick={fitTick}
-                  onSelect={setSelected}
-                  onMoveNode={handleMoveNode}
-                  onApplyPositions={handleApplyPositions}
-                  onAddNode={handleAddNode}
-                  onAddEdge={handleAddEdge}
-                  onDeleteNode={handleDeleteNode}
-                  onDeleteEdge={handleDeleteEdge}
-                  onRenameNode={handleRenameNode}
-                  onUpdateEdgeWeight={handleUpdateEdgeWeight}
-                />
-              </Suspense>
-            </ErrorBoundary>
           )}
-
-          {/* Floating bottom canvas toolbar (shared between 2D & 3D) */}
-          <div className="ge-canvas-dock">
-            <button
-              type="button"
-              className={tool === 'select' ? 'is-active' : ''}
-              onClick={() => setTool('select')}
-              title="Chọn / Kéo thả (V) · Shift + kéo để nối cạnh"
-              aria-label="Chọn và kéo thả (phím V)"
-            >
-              <MousePointer2 size={15} />
-              <span>Chọn</span>
-              <kbd className="ge-kbd">V</kbd>
-            </button>
-            <button
-              type="button"
-              className={tool === 'add-edge' ? 'is-active' : ''}
-              onClick={() => setTool('add-edge')}
-              title="Chế độ Vẽ (D): nhấp vùng trống tạo đỉnh, nhấp 2 đỉnh nối cạnh"
-              aria-label="Vẽ đỉnh và nối cạnh (phím D)"
-            >
-              <PencilLine size={15} />
-              <span>Vẽ</span>
-              <kbd className="ge-kbd">D</kbd>
-            </button>
-            <button
-              type="button"
-              className={tool === 'delete' ? 'is-active' : ''}
-              onClick={() => setTool('delete')}
-              title="Xóa đỉnh / cạnh (X)"
-              aria-label="Xóa đỉnh hoặc cạnh (phím X)"
-            >
-              <Trash2 size={15} />
-              <kbd className="ge-kbd">X</kbd>
-            </button>
-            <span className="ge-dock-sep" />
-            <button
-              type="button"
-              className={physics ? 'is-active' : ''}
-              onClick={() => setPhysics((p) => !p)}
-              title="Bật/tắt lực vật lý tự giãn (F)"
-              aria-label="Bật hoặc tắt lực vật lý (phím F)"
-              aria-pressed={physics}
-            >
-              <Magnet size={14} aria-hidden="true" />
-              <span>Vật lý</span>
-              <kbd className="ge-kbd">F</kbd>
-            </button>
-            <span className="ge-dock-sep" />
-            <button
-              type="button"
-              onClick={() => setFitTick((t) => t + 1)}
-              title="Căn giữa khung nhìn (R)"
-              aria-label="Căn giữa khung nhìn (phím R)"
-            >
-              <Maximize2 size={14} />
-              <kbd className="ge-kbd">R</kbd>
-            </button>
-          </div>
         </section>
       </div>
     </div>

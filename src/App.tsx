@@ -11,7 +11,7 @@ import {
   LogOut,
   Menu,
   Monitor,
-  Network,
+  PenTool,
   PanelLeftClose,
   PanelLeftOpen,
   UserRound,
@@ -120,8 +120,8 @@ const navGroups: {
       },
       {
         id: 'graph-editor',
-        label: 'Mô tả đồ thị',
-        Icon: Network,
+        label: 'Bảng vẽ',
+        Icon: PenTool,
         enabled: true,
         page: 'graph-editor',
       },
@@ -435,6 +435,8 @@ function App() {
   useEffect(() => {
     if (!initialRoute.matched) {
       navigateTo('overview', { replace: true })
+    } else if (window.location.pathname.replace(/\/+$/, '') === '/graph-editor') {
+      navigateTo('graph-editor', { replace: true })
     }
   }, [initialRoute.matched])
 
@@ -885,11 +887,11 @@ function App() {
               aria-hidden={activePage !== 'graph-editor'}
             >
               <ErrorBoundary
-                sectionName="Mô tả đồ thị"
+                sectionName="Bảng vẽ"
                 resetKey={activePage}
                 onResetHome={handleResetHome}
               >
-                <Suspense fallback={<div className="generator-loading-page">Đang mở mô tả đồ thị…</div>}>
+                <Suspense fallback={<div className="generator-loading-page">Đang mở bảng vẽ…</div>}>
                   <GraphEditorPage
                     theme={theme}
                     isActive={activePage === 'graph-editor'}

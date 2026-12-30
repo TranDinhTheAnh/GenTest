@@ -1415,10 +1415,401 @@ const dsuUnionFindAlgo: Algorithm = {
   },
 }
 
+/* ---------- 6. DFS trên đồ thị (Tìm kiếm theo chiều sâu) ---------- */
+const dfsGraphAlgo: Algorithm = {
+  id: 'dfs-graph',
+  title: 'DFS trên đồ thị (Tìm kiếm theo chiều sâu)',
+  group: 'Đồ thị & Lưới 2D',
+  summary:
+    'Đi sâu theo từng nhánh cho tới khi gặp ngõ cụt rồi quay lui (backtrack) trên đồ thị 1..7. Hiển thị trực tiếp ngăn xếp đệ quy (Call Stack LIFO), thứ tự thăm, thời điểm vào/ra (tin/tout) và phân loại cạnh cây / cạnh ngược.',
+  problem:
+    'Cho đồ thị gồm 7 đỉnh (1..7) và đỉnh xuất phát s. Hãy chạy thuật toán DFS để tìm thứ tự duyệt các đỉnh, cây DFS và ghi nhận thời điểm vào tin[u] / thoát tout[u] của mỗi đỉnh.',
+  complexity: {
+    time: 'O(V + E)',
+    space: 'O(V)',
+    hint: 'Mỗi đỉnh thăm tối đa 1 lần; với đồ thị vô hướng mỗi cạnh xét 2 lần, đồ thị có hướng xét 1 lần',
+  },
+  code: [
+    'void dfs(int u) {',
+    '    visited[u] = true;',
+    '    tin[u] = ++timer;',
+    '    order.push_back(u);',
+    '    for (int v : adj[u]) {',
+    '        if (!visited[v]) {',
+    '            parent[v] = u;',
+    '            dfs(v);',
+    '        }',
+    '    }',
+    '    tout[u] = timer;',
+    '}',
+  ],
+  params: [
+    {
+      key: 'start',
+      label: 'Đỉnh xuất phát s',
+      kind: 'select',
+      value: '1',
+      options: ['1', '2', '3', '4', '5', '6', '7'].map((v) => ({
+        value: v,
+        label: `Đỉnh ${v}`,
+        shortLabel: v,
+      })),
+    },
+    {
+      key: 'directed',
+      label: 'Loại đồ thị',
+      kind: 'select',
+      value: 'undirected',
+      options: [
+        { value: 'undirected', label: 'Vô hướng', shortLabel: 'Vô hướng' },
+        { value: 'directed', label: 'Có hướng', shortLabel: 'Có hướng' },
+      ],
+    },
+    {
+      key: 'scenario',
+      label: 'Cấu trúc đồ thị',
+      kind: 'select',
+      value: 'connected',
+      options: [
+        { value: 'connected', label: 'Đồ thị 7 đỉnh cân đối', shortLabel: 'Cân đối' },
+        { value: 'cycle', label: 'Có chu trình & nhánh cụt', shortLabel: 'Chu trình' },
+      ],
+    },
+  ],
+  run: (p) => {
+    const startId = ['1', '2', '3', '4', '5', '6', '7'].includes(p.start) ? p.start : '1'
+    const isDirected = p.directed === 'directed'
+    const isCycle = p.scenario === 'cycle'
+
+    const nodeCoords: { id: string; x: number; y: number }[] = [
+      { id: '1', x: -3.8, y: 1.5 },
+      { id: '2', x: -1.1, y: 2.2 },
+      { id: '3', x: -1.3, y: -0.2 },
+      { id: '4', x: -3.7, y: -1.6 },
+      { id: '5', x: 1.6, y: 1.7 },
+      { id: '6', x: 1.7, y: -1.3 },
+      { id: '7', x: 4.1, y: 0.2 },
+    ]
+
+    const rawEdges: [string, string][] = isCycle
+      ? [
+          ['1', '2'],
+          ['2', '5'],
+          ['5', '7'],
+          ['7', '6'],
+          ['6', '3'],
+          ['3', '1'],
+          ['1', '4'],
+          ['3', '4'],
+        ]
+      : [
+          ['1', '2'],
+          ['1', '3'],
+          ['1', '4'],
+          ['2', '5'],
+          ['3', '5'],
+          ['3', '6'],
+          ['4', '6'],
+          ['5', '7'],
+          ['6', '7'],
+        ]
+
+    const adj = new Map<string, { to: string; key: string }[]>()
+    nodeCoords.forEach((nc) => adj.set(nc.id, []))
+
+    const edgeKey = (u: string, v: string) => (isDirected ? `${u}->${v}` : [u, v].sort().join('-'))
+
+    rawEdges.forEach(([u, v]) => {
+      const k = edgeKey(u, v)
+      adj.get(u)!.push({ to: v, key: k })
+      if (!isDirected) {
+        adj.get(v)!.push({ to: u, key: k })
+      }
+    })
+    adj.forEach((neighbors) => neighbors.sort((a, b) => Number(a.to) - Number(b.to)))
+
+    const visited = new Set<string>()
+    const settled = new Set<string>()
+    const parent: Record<string, string | null> = { [startId]: null }
+    const tin: Record<string, number> = {}
+    const tout: Record<string, number> = {}
+    const treeEdges = new Set<string>()
+    const rejectedEdges = new Set<string>()
+    const callStack: string[] = []
+    const order: string[] = []
+
+    let timer = 0
+    let comparisons = 0
+    let writes = 0
+    let calls = 0
+    let maxStackDepth = 0
+    let askedBacktrack = false
+    const steps: Step[] = []
+
+    const makeGraph = (opts?: {
+      activeNode?: string
+      inspectEdge?: string
+      edgeStatus?: 'inspect' | 'relaxed' | 'rejected'
+      flow?: GraphView['flow']
+    }): GraphView => {
+      const stackSet = new Set(callStack)
+      const nodes: GraphNode[] = nodeCoords.map((nc) => {
+        const id = nc.id
+        const inTime = tin[id]
+        const outTime = tout[id]
+        const badge =
+          outTime !== undefined
+            ? `${inTime}/${outTime}`
+            : inTime !== undefined
+              ? `in=${inTime}`
+              : undefined
+        return {
+          id,
+          label: id,
+          x: nc.x,
+          y: nc.y,
+          badge,
+          state:
+            opts?.activeNode === id
+              ? 'active'
+              : settled.has(id)
+                ? 'settled'
+                : stackSet.has(id)
+                  ? 'frontier'
+                  : 'idle',
+        }
+      })
+
+      const edges: GraphEdge[] = rawEdges.map(([u, v]) => {
+        const k = edgeKey(u, v)
+        const isInspect = opts?.inspectEdge === k
+        return {
+          from: u,
+          to: v,
+          directed: isDirected,
+          state: isInspect
+            ? (opts?.edgeStatus ?? 'inspect')
+            : treeEdges.has(k)
+              ? 'tree'
+              : rejectedEdges.has(k)
+                ? 'rejected'
+                : 'idle',
+        }
+      })
+
+      const stackTopFirst = [...callStack].reverse()
+      return {
+        directed: isDirected,
+        nodes,
+        edges,
+        flow: opts?.flow,
+        pqLabel: 'Call Stack (LIFO)',
+        pqItems:
+          stackTopFirst.length > 0
+            ? stackTopFirst.map((id, idx) =>
+                idx === 0 ? `▶ dfs(${id}) [in=${tin[id] ?? '?'}]` : `  dfs(${id}) [in=${tin[id] ?? '?'}]`,
+              )
+            : ['(rỗng)'],
+      }
+    }
+
+    steps.push({
+      line: 0,
+      action: 'init',
+      headline: `Khởi tạo DFS từ đỉnh nguồn s = ${startId}`,
+      note: `Tất cả 7 đỉnh đều chưa thăm (visited = false). Chuẩn bị gọi dfs(${startId}) trên đồ thị ${isDirected ? 'có hướng' : 'vô hướng'}.`,
+      reason: 'DFS sử dụng ngăn xếp đệ quy (LIFO): luôn đi sâu nhất có thể theo một nhánh trước khi quay lui.',
+      metrics: { comparisons, swaps: 0, writes, calls, maxStackDepth },
+      vars: {
+        s: startId,
+        timer: 0,
+        stack: '[]',
+        order: '[]',
+      },
+      graph: makeGraph({ activeNode: startId }),
+    })
+
+    const dfs = (u: string) => {
+      calls++
+      callStack.push(u)
+      maxStackDepth = Math.max(maxStackDepth, callStack.length)
+
+      visited.add(u)
+      timer++
+      tin[u] = timer
+      order.push(u)
+      writes += 3
+
+      steps.push({
+        line: 2,
+        action: 'call',
+        headline: `Gọi dfs(${u}) → đánh dấu visited[${u}], tin[${u}] = ${tin[u]}`,
+        note: `Đẩy dfs(${u}) vào đỉnh Call Stack. Thứ tự duyệt hiện tại: [${order.join(' → ')}].`,
+        reason: 'Thời điểm vào tin[u] giúp xác định quan hệ tổ tiên–con cháu trên cây DFS.',
+        delta: [
+          { name: `visited[${u}]`, before: 'false', after: 'true' },
+          { name: `tin[${u}]`, after: String(tin[u]) },
+        ],
+        metrics: { comparisons, swaps: 0, writes, calls, maxStackDepth },
+        vars: {
+          u,
+          timer,
+          [`tin[${u}]`]: tin[u],
+          stack: `[${callStack.join(', ')}]`,
+          order: order.join(' → '),
+        },
+        graph: makeGraph({ activeNode: u }),
+      })
+
+      for (const { to: v, key } of adj.get(u) ?? []) {
+        comparisons++
+        if (!visited.has(v)) {
+          parent[v] = u
+          treeEdges.add(key)
+          writes++
+
+          steps.push({
+            line: 6,
+            action: 'branch',
+            headline: `Xét cạnh (${u} → ${v}): đỉnh ${v} chưa thăm → đi sâu!`,
+            note: `Đặt parent[${v}] = ${u}, đánh dấu cạnh cây (${u}, ${v}) và gọi đệ quy dfs(${v}).`,
+            expr: { raw: `!visited[${v}]`, evaluated: `!false`, result: true },
+            metrics: { comparisons, swaps: 0, writes, calls, maxStackDepth },
+            vars: {
+              u,
+              v,
+              timer,
+              stack: `[${callStack.join(', ')}]`,
+              order: order.join(' → '),
+            },
+            graph: makeGraph({
+              activeNode: u,
+              inspectEdge: key,
+              edgeStatus: 'relaxed',
+              flow: { from: u, to: v, label: 'dfs', good: true },
+            }),
+          })
+
+          dfs(v)
+
+          steps.push({
+            line: 7,
+            action: 'return',
+            headline: `Quay lui từ dfs(${v}) về lại dfs(${u})`,
+            note: `Nhánh bắt đầu từ ${v} đã duyệt xong; tiếp tục kiểm tra các đỉnh kề còn lại của ${u}.`,
+            metrics: { comparisons, swaps: 0, writes, calls, maxStackDepth },
+            vars: {
+              u,
+              timer,
+              stack: `[${callStack.join(', ')}]`,
+              order: order.join(' → '),
+            },
+            graph: makeGraph({
+              activeNode: u,
+              flow: { from: v, to: u, label: 'ret', good: true },
+            }),
+          })
+        } else {
+          const isParentBack = !isDirected && parent[u] === v
+          if (!isParentBack) {
+            rejectedEdges.add(key)
+            const isAncestor = !settled.has(v)
+            const edgeLabel = isAncestor ? 'cạnh ngược (chu trình)' : 'đã thăm'
+            const question =
+              !askedBacktrack && isAncestor
+                ? {
+                    prompt: `Đỉnh ${v} vẫn đang nằm trong Call Stack (chưa thoát). Cạnh (${u} → ${v}) cho biết điều gì?`,
+                    options: [
+                      `Có chu trình trong đồ thị (cạnh ngược / back edge)`,
+                      `Đỉnh ${v} không liên thông với ${u}`,
+                    ],
+                    correctIndex: 0,
+                    explanation: `Khi DFS từ ${u} gặp đỉnh ${v} đang ở trên Call Stack (visited && chưa tout), tức là tồn tại đường đi từ ${v} tới ${u} rồi quay lại ${v} — tạo thành chu trình!`,
+                  }
+                : undefined
+            if (question) askedBacktrack = true
+
+            steps.push({
+              line: 5,
+              action: 'compare',
+              headline: `Xét cạnh (${u} → ${v}): đỉnh ${v} đã thăm (${edgeLabel})`,
+              note: isAncestor
+                ? `Cạnh (${u} → ${v}) quay ngược về tổ tiên ${v} đang ở trong Stack → phát hiện chu trình!`
+                : `Đỉnh ${v} đã hoàn tất trước đó nên bỏ qua cạnh (${u} → ${v}).`,
+              expr: { raw: `!visited[${v}]`, evaluated: `!true`, result: false },
+              question,
+              metrics: { comparisons, swaps: 0, writes, calls, maxStackDepth },
+              vars: {
+                u,
+                v,
+                timer,
+                stack: `[${callStack.join(', ')}]`,
+                order: order.join(' → '),
+              },
+              graph: makeGraph({
+                activeNode: u,
+                inspectEdge: key,
+                edgeStatus: 'rejected',
+                flow: { from: u, to: v, label: isAncestor ? 'cycle' : 'skip', good: false },
+              }),
+            })
+          }
+        }
+      }
+
+      tout[u] = timer
+      writes++
+      settled.add(u)
+      callStack.pop()
+
+      steps.push({
+        line: 10,
+        action: 'return',
+        headline: `Kết thúc dfs(${u}) → gán tout[${u}] = ${tout[u]} & rút khỏi Stack`,
+        note: `Đã xét hết mọi đỉnh kề của ${u}. Khoảng thời gian DFS của đỉnh ${u} là [${tin[u]}, ${tout[u]}].`,
+        delta: [{ name: `tout[${u}]`, after: String(tout[u]) }],
+        metrics: { comparisons, swaps: 0, writes, calls, maxStackDepth },
+        vars: {
+          u,
+          timer,
+          [`tin/tout[${u}]`]: `${tin[u]}/${tout[u]}`,
+          stack: `[${callStack.join(', ')}]`,
+          order: order.join(' → '),
+        },
+        graph: makeGraph({ activeNode: callStack[callStack.length - 1] }),
+      })
+    }
+
+    dfs(startId)
+
+    const unreachable = nodeCoords.map((nc) => nc.id).filter((id) => !visited.has(id))
+    steps.push({
+      line: 11,
+      action: 'done',
+      headline: `Hoàn tất DFS từ ${startId}: đã thăm ${order.length}/7 đỉnh`,
+      note:
+        unreachable.length > 0
+          ? `Thứ tự duyệt: ${order.join(' → ')}. Các đỉnh không đi tới được từ ${startId}: [${unreachable.join(', ')}].`
+          : `Thứ tự duyệt: ${order.join(' → ')}. Độ sâu Stack tối đa: ${maxStackDepth}.`,
+      output: order.join(' → '),
+      metrics: { comparisons, swaps: 0, writes, calls, maxStackDepth },
+      vars: {
+        thứ_tự: order.join(' → '),
+        đã_thăm: `${order.length}/7`,
+        maxStack: maxStackDepth,
+      },
+      graph: makeGraph(),
+    })
+
+    return steps
+  },
+}
+
 export const batchEAlgorithms: Algorithm[] = [
   bellmanFordAlgo,
   kruskalAlgo,
   topoSortKahnAlgo,
   fenwickTreeAlgo,
   dsuUnionFindAlgo,
+  dfsGraphAlgo,
 ]

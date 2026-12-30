@@ -209,6 +209,12 @@ const CATALOG_META: Record<string, AlgorithmCatalogMeta> = {
   },
 
   // Đồ thị & Lưới 2D
+  'dfs-graph': {
+    topic: 'Duyệt đồ thị (DFS / BFS)',
+    level: 'Cơ bản',
+    visualKind: 'Đồ thị 3D + Stack',
+    tags: ['dfs', 'depth first search', 'do thi', 'duyet sau', 'stack', 'ngan xep', 'quay lui', 'tin', 'tout', 'lien thong'],
+  },
   'bfs-grid': {
     topic: 'Duyệt lưới 2D (BFS / DFS)',
     level: 'Trung bình',
