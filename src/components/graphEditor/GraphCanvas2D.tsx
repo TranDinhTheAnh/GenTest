@@ -249,8 +249,6 @@ export default function GraphCanvas2D({
   onResizeElement,
   onUpdateElement,
   onAddText,
-  onDuplicateElement,
-  onDeleteElements,
 }: GraphCanvas2DProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const svgRef = useRef<SVGSVGElement | null>(null)
@@ -460,6 +458,7 @@ export default function GraphCanvas2D({
   const [dsCellEdit, setDsCellEdit] = useState<{
     id: string
     idx: number
+    ptrInput: string
     x: number
     y: number
   } | null>(null)
@@ -1439,13 +1438,40 @@ export default function GraphCanvas2D({
           const el = elementsRef.current.find((x) => x.id === id) as DsBoardElement | undefined
           const rect = wrapRef.current?.getBoundingClientRect()
           if (el && rect) {
+            const bounds = getBoardElementBounds(el)
+            const tl = worldToContainerPx(bounds.minX, bounds.minY)
+            const br = worldToContainerPx(bounds.maxX, bounds.maxY)
+            const popW = 220
+            const popH = 88
+            let popX = Math.max(12, Math.min(startClientX - rect.left - 80, rect.width - popW - 12))
+            let popY: number
+            if (el.dsKind === 'stack') {
+              const rightRoom = rect.width - (br.x + 12)
+              if (rightRoom >= popW) {
+                popX = br.x + 12
+              } else {
+                popX = Math.max(12, tl.x - popW - 12)
+              }
+              popY = Math.max(12, Math.min(startClientY - rect.top - 40, rect.height - popH - 12))
+            } else {
+              const belowY = br.y + 12
+              const aboveY = tl.y - popH - 52 // keep clear of floating quick bar above array
+              if (belowY + popH <= rect.height - 12) {
+                popY = belowY
+              } else if (aboveY >= 12) {
+                popY = aboveY
+              } else {
+                popY = Math.max(12, Math.min(belowY, rect.height - popH - 12))
+              }
+            }
             setGridCellEdit(null)
             setDsCellInlineEdit(null)
             setDsCellEdit({
               id,
               idx,
-              x: Math.max(12, Math.min(startClientX - rect.left - 80, rect.width - 230)),
-              y: Math.max(12, Math.min(startClientY - rect.top + 18, rect.height - 150)),
+              ptrInput: el.pointers?.[idx] ?? '',
+              x: Math.round(popX),
+              y: Math.round(popY),
             })
           }
         } else if (gridCellClickRef.current) {
@@ -3066,16 +3092,6 @@ export default function GraphCanvas2D({
             >
               {singleSelectedElement.locked ? 'Mở khóa' : 'Khóa'}
             </button>
-            {onDuplicateElement && (
-              <button
-                type="button"
-                className="ge-quick-btn"
-                title="Nhân bản (Ctrl+D)"
-                onClick={() => onDuplicateElement(singleSelectedElement.id)}
-              >
-                Nhân bản
-              </button>
-            )}
             {dsEl && !dsEl.locked && dsEl.dsKind === 'stack' && (
               <>
                 <span className="ge-quick-sep" />
@@ -3242,22 +3258,6 @@ export default function GraphCanvas2D({
                 </button>
               </>
             )}
-            {onDeleteElements && (
-              <>
-                <span className="ge-quick-sep" />
-                <button
-                  type="button"
-                  className="ge-quick-btn is-danger"
-                  title="Xóa khối (Delete)"
-                  onClick={() => {
-                    onDeleteElements([singleSelectedElement.id])
-                    onSelectElementIds([])
-                  }}
-                >
-                  Xóa
-                </button>
-              </>
-            )}
           </div>
         )
       })()}
@@ -3340,16 +3340,44 @@ export default function GraphCanvas2D({
               ))}
             </div>
             <div className="ge-cell-popover-row">
-              {['i', 'j', 'L', 'R', 'mid', 'top'].map((lbl) => (
+              {['i', 'j'].map((lbl) => (
                 <button
                   key={lbl}
                   type="button"
                   className={`ge-ptr-chip${currPtr === lbl ? ' is-active' : ''}`}
-                  onClick={() => updateCell(currHl, currPtr === lbl ? '' : lbl)}
+                  onClick={() => {
+                    const nextPtr = currPtr === lbl ? '' : lbl
+                    updateCell(currHl, nextPtr)
+                    setDsCellEdit({ ...dsCellEdit, ptrInput: nextPtr })
+                  }}
                 >
                   {lbl}
                 </button>
               ))}
+              <input
+                type="text"
+                className="ge-insert-input ge-mono"
+                style={{ flex: 1, minWidth: 56, padding: '2px 6px', fontSize: '0.72rem' }}
+                value={dsCellEdit.ptrInput}
+                placeholder="Biến..."
+                aria-label="Tên biến con trỏ"
+                onChange={(e) => setDsCellEdit({ ...dsCellEdit, ptrInput: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    updateCell(currHl, dsCellEdit.ptrInput)
+                  } else if (e.key === 'Escape') {
+                    setDsCellEdit(null)
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="ge-quick-btn is-primary"
+                onClick={() => updateCell(currHl, dsCellEdit.ptrInput)}
+              >
+                OK
+              </button>
             </div>
           </div>
         )
