@@ -1033,7 +1033,7 @@ export default function GraphEditorPage({
         e.preventDefault()
         clearButtonFocus()
         setTool('text')
-      } else if (key === 'l') {
+      } else if (key === 'z') {
         e.preventDefault()
         clearButtonFocus()
         setTool('laser')
@@ -1219,8 +1219,8 @@ export default function GraphEditorPage({
               setBgMenuOpen(false)
               setTool('laser')
             }}
-            title="Con trỏ Laser (L) — chỉ dẫn tạm thời, tự mờ sau 1.2s"
-            aria-label="Con trỏ Laser (phím L)"
+            title="Con trỏ Laser (Z) — chỉ dẫn tạm thời, tự mờ sau 1.2s"
+            aria-label="Con trỏ Laser (phím Z)"
           >
             <Sparkles size={14} />
             <span className="ge-collapse-with-graph">Laser</span>
