@@ -1,4 +1,4 @@
-﻿import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+﻿import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
   BookOpen,
@@ -39,6 +39,45 @@ import './glass.css'
 type Theme = 'dark' | 'light'
 
 const THEME_STORAGE_KEY = 'testgen:theme'
+const SCROLL_POSITIONS_KEY = 'testgen:scroll-positions'
+
+const VALID_PAGES = new Set<Page>([
+  'overview',
+  'exercises',
+  'solver',
+  'review',
+  'visualizer',
+  'graph-editor',
+  'account',
+])
+
+function readStoredScrollPositions(): Partial<Record<Page, number>> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {}
+    const raw = window.localStorage.getItem(SCROLL_POSITIONS_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const result: Partial<Record<Page, number>> = {}
+    for (const [key, value] of Object.entries(parsed)) {
+      if (VALID_PAGES.has(key as Page) && typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+        result[key as Page] = value
+      }
+    }
+    return result
+  } catch {
+    return {}
+  }
+}
+
+function writeStoredScrollPositions(positions: Partial<Record<Page, number>>): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return
+    window.localStorage.setItem(SCROLL_POSITIONS_KEY, JSON.stringify(positions))
+  } catch {
+    // Ignore storage quota or privacy-mode errors
+  }
+}
 
 function getInitialTheme(): Theme {
   try {
@@ -384,7 +423,13 @@ function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false)
   const [openPanel, setOpenPanel] = useState<'notifications' | 'account' | null>(null)
   const mainScrollRef = useRef<HTMLElement>(null)
-  const scrollPositionsRef = useRef<Partial<Record<Page, number>>>({})
+  const scrollPositionsRef = useRef<Partial<Record<Page, number>>>(
+    readStoredScrollPositions(),
+  )
+  const isRestoringScrollRef = useRef(false)
+  const restoreRafRef = useRef<number | null>(null)
+  const scrollSaveTimerRef = useRef<number | null>(null)
+  const activePageRef = useRef<Page>(initialRoute.page)
   const prevActivePageRef = useRef<Page>(initialRoute.page)
   const exercisesRouteRef = useRef<{
     tab: ExercisesTab
@@ -404,6 +449,70 @@ function App() {
           status: initialRoute.exercisesStatus ?? 'all',
         }
       : null,
+  )
+
+  const flushScrollPositions = useCallback(() => {
+    if (scrollSaveTimerRef.current !== null) {
+      window.clearTimeout(scrollSaveTimerRef.current)
+      scrollSaveTimerRef.current = null
+    }
+    writeStoredScrollPositions(scrollPositionsRef.current)
+  }, [])
+
+  const scheduleScrollSave = useCallback(() => {
+    if (scrollSaveTimerRef.current !== null) {
+      window.clearTimeout(scrollSaveTimerRef.current)
+    }
+    scrollSaveTimerRef.current = window.setTimeout(() => {
+      scrollSaveTimerRef.current = null
+      writeStoredScrollPositions(scrollPositionsRef.current)
+    }, 100)
+  }, [])
+
+  const cancelPendingRestore = useCallback(() => {
+    if (restoreRafRef.current !== null) {
+      window.cancelAnimationFrame(restoreRafRef.current)
+      restoreRafRef.current = null
+    }
+    isRestoringScrollRef.current = false
+  }, [])
+
+  const restoreScrollForPage = useCallback(
+    (page: Page, options?: { waitForHeight?: boolean }) => {
+      cancelPendingRestore()
+      const el = mainScrollRef.current
+      if (!el) return
+      const target = scrollPositionsRef.current[page] ?? 0
+      const waitForHeight = Boolean(options?.waitForHeight) && target > 0
+      isRestoringScrollRef.current = true
+      el.scrollTop = target
+
+      let attempts = 0
+      const maxAttempts = waitForHeight ? 60 : 4
+      const tick = () => {
+        restoreRafRef.current = null
+        const node = mainScrollRef.current
+        if (!node || activePageRef.current !== page) {
+          isRestoringScrollRef.current = false
+          return
+        }
+        const maxScroll = Math.max(0, node.scrollHeight - node.clientHeight)
+        node.scrollTop = target
+        attempts += 1
+        const reached = Math.abs(node.scrollTop - target) <= 2
+        if (reached || (!waitForHeight && attempts >= 2) || (maxScroll >= target && attempts >= 2) || attempts >= maxAttempts) {
+          restoreRafRef.current = window.requestAnimationFrame(() => {
+            restoreRafRef.current = null
+            isRestoringScrollRef.current = false
+          })
+          return
+        }
+        restoreRafRef.current = window.requestAnimationFrame(tick)
+      }
+
+      restoreRafRef.current = window.requestAnimationFrame(tick)
+    },
+    [cancelPendingRestore],
   )
 
   const markPageVisited = useCallback((page: Page) => {
@@ -427,8 +536,14 @@ function App() {
         algo?: string | null
       },
     ) => {
-      if (mainScrollRef.current) {
-        scrollPositionsRef.current[prevActivePageRef.current] = mainScrollRef.current.scrollTop
+      if (
+        mainScrollRef.current &&
+        !isRestoringScrollRef.current &&
+        page !== prevActivePageRef.current
+      ) {
+        scrollPositionsRef.current[prevActivePageRef.current] =
+          mainScrollRef.current.scrollTop
+        flushScrollPositions()
       }
       const hasExplicitExerciseOptions =
         options?.tab !== undefined ||
@@ -475,21 +590,44 @@ function App() {
       }
       setVisualizerAlgo(page === 'visualizer' ? (options?.algo ?? undefined) : undefined)
     },
-    [markPageVisited],
+    [flushScrollPositions, markPageVisited],
   )
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    activePageRef.current = activePage
     const previousPage = prevActivePageRef.current
     if (previousPage === activePage) return
     prevActivePageRef.current = activePage
-    const targetScroll = scrollPositionsRef.current[activePage] ?? 0
-    const raf = window.requestAnimationFrame(() => {
-      if (mainScrollRef.current) {
-        mainScrollRef.current.scrollTop = targetScroll
-      }
-    })
-    return () => window.cancelAnimationFrame(raf)
-  }, [activePage])
+    restoreScrollForPage(activePage, { waitForHeight: activePage === 'exercises' })
+  }, [activePage, restoreScrollForPage])
+
+  useEffect(() => {
+    const handleFlush = () => {
+      flushScrollPositions()
+    }
+    window.addEventListener('pagehide', handleFlush)
+    window.addEventListener('beforeunload', handleFlush)
+    return () => {
+      window.removeEventListener('pagehide', handleFlush)
+      window.removeEventListener('beforeunload', handleFlush)
+      cancelPendingRestore()
+      flushScrollPositions()
+    }
+  }, [cancelPendingRestore, flushScrollPositions])
+
+  const handleMainScroll = useCallback(() => {
+    const el = mainScrollRef.current
+    if (!el || isRestoringScrollRef.current) return
+    const current = activePageRef.current
+    if (prevActivePageRef.current !== current) return
+    scrollPositionsRef.current[current] = el.scrollTop
+    scheduleScrollSave()
+  }, [scheduleScrollSave])
+
+  const handleExercisesContentReady = useCallback(() => {
+    if (activePageRef.current !== 'exercises') return
+    restoreScrollForPage('exercises', { waitForHeight: true })
+  }, [restoreScrollForPage])
 
   const handleResetHome = useCallback(() => {
     handleNavigate('overview')
@@ -810,7 +948,16 @@ function App() {
           </div>
         ) : null}
 
-        <main id="main-content" ref={mainScrollRef} className="main-scroll" tabIndex={-1}>
+        <main
+          id="main-content"
+          ref={mainScrollRef}
+          className="main-scroll"
+          tabIndex={-1}
+          onScroll={handleMainScroll}
+          onWheel={cancelPendingRestore}
+          onTouchStart={cancelPendingRestore}
+          onPointerDown={cancelPendingRestore}
+        >
           {visitedPages.has('overview') && (
             <div
               className="page-transition"
@@ -885,6 +1032,7 @@ function App() {
                     }}
                     onOpenAuthModal={() => setAuthModalOpen(true)}
                     onExerciseCountChange={setExerciseCount}
+                    onContentReady={handleExercisesContentReady}
                   />
                 </Suspense>
               </ErrorBoundary>

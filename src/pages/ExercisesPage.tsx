@@ -234,6 +234,7 @@ export default function ExercisesPage({
   onRouteParamsChange,
   onOpenAuthModal,
   onExerciseCountChange,
+  onContentReady,
 }: {
   user: AuthUser | null
   theme: 'dark' | 'light'
@@ -250,6 +251,7 @@ export default function ExercisesPage({
   }) => void
   onOpenAuthModal: () => void
   onExerciseCountChange?: (count: number) => void
+  onContentReady?: () => void
 }) {
   const teacher = isTeacher(user)
   const isReducedMotion = useReducedMotion()
@@ -319,6 +321,7 @@ export default function ExercisesPage({
 
   const loadSeqRef = useRef(0)
   const prevUserIdRef = useRef<string | undefined>(user?.id)
+  const hasNotifiedReadyRef = useRef(false)
 
   const effectiveTab: PageTab = teacher ? activeTab : 'list'
 
@@ -414,6 +417,12 @@ export default function ExercisesPage({
     expandedTopics,
     expandedSolutions,
   ])
+
+  useEffect(() => {
+    if (loading || hasNotifiedReadyRef.current || exercises.length === 0) return
+    hasNotifiedReadyRef.current = true
+    onContentReady?.()
+  }, [loading, exercises.length, onContentReady])
 
   useEffect(() => {
     const seq = ++loadSeqRef.current
