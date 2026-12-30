@@ -20,14 +20,17 @@ import {
   PencilLine,
   Plus,
   Redo2,
+  Sparkles,
   Square,
   Trash2,
+  Type,
   Undo2,
   X,
 } from 'lucide-react'
 import GraphCanvas2D, { type SelectedItem } from '../components/graphEditor/GraphCanvas2D'
 import InsertPopover from '../components/graphEditor/InsertPopover'
 import {
+  cloneBoardElement,
   compressImageToDataUrl,
   resizeBoardElement,
   translateBoardElement,
@@ -52,6 +55,7 @@ import {
   type GraphState,
   type InkStroke,
   type ParseError,
+  type TextSize,
 } from '../lib/graphEditor/types'
 import { parseGraphText, serializeGraph } from '../lib/graphEditor/parser'
 import './GraphEditorPage.css'
@@ -86,7 +90,14 @@ function createInitialState(): {
       ? draft.inkStrokes.filter((s) => s.kind === 'pen')
       : []
     const elements = Array.isArray(draft.elements)
-      ? draft.elements.filter((el) => el.kind === 'code' || el.kind === 'image' || el.kind === 'ds')
+      ? draft.elements.filter(
+          (el) =>
+            el.kind === 'code' ||
+            el.kind === 'image' ||
+            el.kind === 'ds' ||
+            el.kind === 'text' ||
+            el.kind === 'dp-grid',
+        )
       : []
     const background: BoardBackground =
       draft.background === 'grid' || draft.background === 'dots' ? draft.background : 'blank'
@@ -210,7 +221,16 @@ export default function GraphEditorPage({
   const [inkVisible, setInkVisible] = useState<boolean>(true)
   const [inkColor, setInkColor] = useState<string>('#ef4444')
   const [inkSize, setInkSize] = useState<number>(1.4)
+  const [textColor, setTextColor] = useState<string>('adaptive')
+  const [textSize, setTextSize] = useState<TextSize>('md')
   const [selectedInkIds, setSelectedInkIds] = useState<string[]>([])
+
+  // Internal clipboard for Ctrl+C / Ctrl+V of board elements & ink strokes
+  const internalClipboardRef = useRef<{
+    elements: BoardElement[]
+    strokes: InkStroke[]
+    pasteCount: number
+  } | null>(null)
 
   // Board elements (Code blocks, Pasted images, Array/Stack/Queue)
   const [elements, setElements] = useState<BoardElement[]>(initial.elements)
@@ -460,6 +480,118 @@ export default function GraphEditorPage({
     [pushHistory, elements.length],
   )
 
+  const handleInsertGrid = useCallback(
+    (opts: {
+      title: string
+      rows: number
+      cols: number
+      cells: string[][]
+      indexBase: 0 | 1
+      showIndex: boolean
+    }) => {
+      const center = viewportCenterRef.current?.() ?? { x: 0, y: 0 }
+      const offset = (elements.length % 6) * 28
+      pushHistory()
+      const estW = opts.cols * 52 + (opts.showIndex ? 30 : 0)
+      const estH = opts.rows * 38 + (opts.showIndex ? 22 : 0)
+      const el: BoardElement = {
+        id: `el-grid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        kind: 'dp-grid',
+        x: Math.round(center.x - estW / 2 + offset),
+        y: Math.round(center.y - estH / 2 + offset),
+        title: opts.title || undefined,
+        rows: opts.rows,
+        cols: opts.cols,
+        cells: opts.cells,
+        indexBase: opts.indexBase,
+        showIndex: opts.showIndex,
+      }
+      setElements((prev) => [...prev, el])
+      setTool('ink-select')
+      setSelectedInkIds([])
+      setSelectedElementIds([el.id])
+    },
+    [pushHistory, elements.length],
+  )
+
+  const handleAddText = useCallback(
+    (x: number, y: number, content: string) => {
+      pushHistory()
+      const id = `el-text-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      const el: BoardElement = {
+        id,
+        kind: 'text',
+        x,
+        y,
+        content,
+        color: textColor,
+        size: textSize,
+      }
+      setElements((prev) => [...prev, el])
+      setTool('ink-select')
+      setSelectedInkIds([])
+      setSelectedElementIds([id])
+    },
+    [pushHistory, textColor, textSize],
+  )
+
+  const handleDuplicateSelection = useCallback(() => {
+    const hasElems = selectedElementIds.length > 0
+    const hasStrokes = selectedInkIds.length > 0
+    if (!hasElems && !hasStrokes) return
+    pushHistory()
+    const newElemIds: string[] = []
+    if (hasElems) {
+      const idSet = new Set(selectedElementIds)
+      const clones = elements
+        .filter((el) => idSet.has(el.id))
+        .map((el) => cloneBoardElement(el, 24, 24))
+      newElemIds.push(...clones.map((c) => c.id))
+      setElements((prev) => [...prev, ...clones])
+    }
+    const newStrokeIds: string[] = []
+    if (hasStrokes) {
+      const idSet = new Set(selectedInkIds)
+      const clones = inkStrokes
+        .filter((s) => idSet.has(s.id))
+        .map((s) => ({
+          ...translateInkStroke(s, 24, 24),
+          id: `ink-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        }))
+      newStrokeIds.push(...clones.map((c) => c.id))
+      setInkStrokes((prev) => [...prev, ...clones])
+    }
+    setSelectedElementIds(newElemIds)
+    setSelectedInkIds(newStrokeIds)
+    setTool('ink-select')
+  }, [selectedElementIds, selectedInkIds, elements, inkStrokes, pushHistory])
+
+  const handleDuplicateElement = useCallback(
+    (id: string) => {
+      const target = elements.find((el) => el.id === id)
+      if (!target) return
+      pushHistory()
+      const clone = cloneBoardElement(target, 24, 24)
+      setElements((prev) => [...prev, clone])
+      setSelectedInkIds([])
+      setSelectedElementIds([clone.id])
+    },
+    [elements, pushHistory],
+  )
+
+  const handleCopyInternalSelection = useCallback(() => {
+    const elemSet = new Set(selectedElementIds)
+    const strokeSet = new Set(selectedInkIds)
+    const copiedElements = elements.filter((el) => elemSet.has(el.id))
+    const copiedStrokes = inkStrokes.filter((s) => strokeSet.has(s.id))
+    if (copiedElements.length === 0 && copiedStrokes.length === 0) return
+    internalClipboardRef.current = {
+      elements: copiedElements,
+      strokes: copiedStrokes,
+      pasteCount: 0,
+    }
+  }, [selectedElementIds, selectedInkIds, elements, inkStrokes])
+
   const handleMoveElements = useCallback(
     (ids: string[], dx: number, dy: number) => {
       if (ids.length === 0 || (dx === 0 && dy === 0)) return
@@ -531,21 +663,42 @@ export default function GraphEditorPage({
     [pushHistory],
   )
 
-  // Ctrl+V paste image directly from clipboard onto the whiteboard
+  // Ctrl+V paste image from clipboard OR paste internal copied elements/strokes
   useEffect(() => {
     if (!isActive) return
     const onPaste = (e: ClipboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
       const items = e.clipboardData?.items
-      if (!items) return
       let imgFile: File | null = null
-      for (let i = 0; i < items.length; i++) {
-        const it = items[i]
-        if (it.kind === 'file' && it.type.startsWith('image/')) {
-          imgFile = it.getAsFile()
-          if (imgFile) break
+      if (items) {
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i]
+          if (it.kind === 'file' && it.type.startsWith('image/')) {
+            imgFile = it.getAsFile()
+            if (imgFile) break
+          }
         }
       }
-      if (!imgFile) return
+      if (!imgFile) {
+        const clip = internalClipboardRef.current
+        if (!clip || (clip.elements.length === 0 && clip.strokes.length === 0)) return
+        e.preventDefault()
+        clip.pasteCount += 1
+        const offset = 24 * clip.pasteCount
+        pushHistory()
+        const newElems = clip.elements.map((el) => cloneBoardElement(el, offset, offset))
+        const newStrokes = clip.strokes.map((s) => ({
+          ...translateInkStroke(s, offset, offset),
+          id: `ink-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        }))
+        if (newElems.length > 0) setElements((prev) => [...prev, ...newElems])
+        if (newStrokes.length > 0) setInkStrokes((prev) => [...prev, ...newStrokes])
+        setSelectedElementIds(newElems.map((el) => el.id))
+        setSelectedInkIds(newStrokes.map((s) => s.id))
+        setTool('ink-select')
+        return
+      }
       e.preventDefault()
       void compressImageToDataUrl(imgFile)
         .then(({ dataUrl, width, height }) => {
@@ -794,6 +947,15 @@ export default function GraphEditorPage({
           }
           return
         }
+        if (key === 'c' && inBoard && (selectedElementIds.length > 0 || selectedInkIds.length > 0)) {
+          handleCopyInternalSelection()
+          return
+        }
+        if (key === 'd' && inBoard) {
+          e.preventDefault()
+          handleDuplicateSelection()
+          return
+        }
         if (key === 'z' && !e.shiftKey) {
           e.preventDefault()
           handleUndo()
@@ -867,6 +1029,14 @@ export default function GraphEditorPage({
         e.preventDefault()
         clearButtonFocus()
         setTool('ink-select')
+      } else if (key === 't') {
+        e.preventDefault()
+        clearButtonFocus()
+        setTool('text')
+      } else if (key === 'l') {
+        e.preventDefault()
+        clearButtonFocus()
+        setTool('laser')
       } else if (key === 'v') {
         e.preventDefault()
         clearButtonFocus()
@@ -924,6 +1094,8 @@ export default function GraphEditorPage({
     handleEraseInkStrokes,
     handleDeleteElements,
     handleDeleteNodes,
+    handleDuplicateSelection,
+    handleCopyInternalSelection,
     handleUndo,
     handleRedo,
   ])
@@ -1024,6 +1196,34 @@ export default function GraphEditorPage({
           >
             <BoxSelect size={14} />
             <span className="ge-collapse-with-graph">Chọn vùng</span>
+          </button>
+          <button
+            type="button"
+            className={`ge-tool-btn${tool === 'text' ? ' is-active' : ''}`}
+            onClick={() => {
+              setInsertOpen(false)
+              setBgMenuOpen(false)
+              setTool('text')
+            }}
+            title="Ghi chú văn bản trực tiếp (T)"
+            aria-label="Văn bản (phím T)"
+          >
+            <Type size={14} />
+            <span className="ge-collapse-with-graph">Văn bản</span>
+          </button>
+          <button
+            type="button"
+            className={`ge-tool-btn${tool === 'laser' ? ' is-active' : ''}`}
+            onClick={() => {
+              setInsertOpen(false)
+              setBgMenuOpen(false)
+              setTool('laser')
+            }}
+            title="Con trỏ Laser (L) — chỉ dẫn tạm thời, tự mờ sau 1.2s"
+            aria-label="Con trỏ Laser (phím L)"
+          >
+            <Sparkles size={14} />
+            <span className="ge-collapse-with-graph">Laser</span>
           </button>
           <button
             type="button"
@@ -1397,6 +1597,9 @@ export default function GraphEditorPage({
             onMoveElements={handleMoveElements}
             onResizeElement={handleResizeElement}
             onUpdateElement={handleUpdateElement}
+            onAddText={handleAddText}
+            onDuplicateElement={handleDuplicateElement}
+            onDeleteElements={handleDeleteElements}
           />
 
           {/* Ink color & size bar (only when pen tool is active) */}
@@ -1445,11 +1648,49 @@ export default function GraphEditorPage({
             </div>
           )}
 
-          {/* Insert Popover (Code / Array / Stack / Queue) */}
+          {/* Text color & size bar (only when text tool is active) */}
+          {tool === 'text' && (
+            <div className="ge-ink-bar" role="toolbar" aria-label="Tùy chọn văn bản">
+              <div className="ge-ink-group">
+                {INK_COLORS.map((c) => {
+                  const display = resolveInkColor(c.value, theme)
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={`ge-color-swatch${textColor === c.value ? ' is-active' : ''}`}
+                      onClick={() => setTextColor(c.value)}
+                      title={`Màu chữ ${c.label}`}
+                      aria-label={`Chọn màu chữ ${c.label}`}
+                      aria-pressed={textColor === c.value}
+                    >
+                      <span style={{ background: display }} />
+                    </button>
+                  )
+                })}
+              </div>
+              <span className="ge-dock-sep" />
+              <div className="ge-segmented">
+                {(['sm', 'md', 'lg'] as const).map((sz) => (
+                  <button
+                    key={sz}
+                    type="button"
+                    className={textSize === sz ? 'is-active' : ''}
+                    onClick={() => setTextSize(sz)}
+                  >
+                    {sz.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Insert Popover (Code / Array / Stack / Queue / DP Grid) */}
           {insertOpen && (
             <InsertPopover
               onInsertCode={handleInsertCode}
               onInsertDs={handleInsertDs}
+              onInsertGrid={handleInsertGrid}
               onClose={() => setInsertOpen(false)}
             />
           )}

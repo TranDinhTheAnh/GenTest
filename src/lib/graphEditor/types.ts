@@ -10,6 +10,8 @@ export type CanvasTool =
   | 'pen'
   | 'eraser'
   | 'ink-select'
+  | 'text'
+  | 'laser'
   | 'hand'
 export type InkKind = 'pen'
 
@@ -44,7 +46,22 @@ export const INK_COLORS = [
 export const INK_SIZES = [1.4, 2.2, 3.8] as const
 
 export type CodeLang = 'cpp' | 'python' | 'js'
-export type DsKind = 'array' | 'stack' | 'queue'
+export type DsKind = 'array' | 'stack' | 'queue' | 'deque'
+export type TextSize = 'sm' | 'md' | 'lg'
+
+export const CELL_HIGHLIGHT_COLORS = [
+  { id: 'none', label: 'Không tô', value: '', darkBg: '', lightBg: '', darkBorder: '', lightBorder: '' },
+  { id: 'blue', label: 'Xanh dương', value: 'blue', darkBg: 'rgba(59,130,246,0.32)', lightBg: 'rgba(59,130,246,0.2)', darkBorder: '#60a5fa', lightBorder: '#2563eb' },
+  { id: 'amber', label: 'Vàng cam', value: 'amber', darkBg: 'rgba(245,158,11,0.32)', lightBg: 'rgba(245,158,11,0.22)', darkBorder: '#fbbf24', lightBorder: '#d97706' },
+  { id: 'green', label: 'Xanh lá', value: 'green', darkBg: 'rgba(16,185,129,0.32)', lightBg: 'rgba(16,185,129,0.2)', darkBorder: '#34d399', lightBorder: '#059669' },
+  { id: 'red', label: 'Đỏ', value: 'red', darkBg: 'rgba(239,68,68,0.32)', lightBg: 'rgba(239,68,68,0.2)', darkBorder: '#f87171', lightBorder: '#dc2626' },
+] as const
+
+export const TEXT_SIZE_PX: Record<TextSize, number> = {
+  sm: 14,
+  md: 18,
+  lg: 24,
+}
 
 export interface CodeBoardElement {
   id: string
@@ -56,6 +73,7 @@ export interface CodeBoardElement {
   fontSize?: number
   scaleX?: number
   scaleY?: number
+  locked?: boolean
 }
 
 export interface ImageBoardElement {
@@ -67,6 +85,7 @@ export interface ImageBoardElement {
   height: number
   dataUrl: string
   alt?: string
+  locked?: boolean
 }
 
 export interface DsBoardElement {
@@ -79,12 +98,50 @@ export interface DsBoardElement {
   items: string[]
   indexBase: 0 | 1
   showIndex: boolean
+  highlights?: Record<number, string>
+  pointers?: Record<number, string>
   scale?: number
   scaleX?: number
   scaleY?: number
+  locked?: boolean
 }
 
-export type BoardElement = CodeBoardElement | ImageBoardElement | DsBoardElement
+export interface TextBoardElement {
+  id: string
+  kind: 'text'
+  x: number
+  y: number
+  content: string
+  color: string
+  size: TextSize
+  scaleX?: number
+  scaleY?: number
+  locked?: boolean
+}
+
+export interface GridBoardElement {
+  id: string
+  kind: 'dp-grid'
+  x: number
+  y: number
+  title?: string
+  rows: number
+  cols: number
+  cells: string[][]
+  highlights?: Record<string, string>
+  indexBase: 0 | 1
+  showIndex: boolean
+  scaleX?: number
+  scaleY?: number
+  locked?: boolean
+}
+
+export type BoardElement =
+  | CodeBoardElement
+  | ImageBoardElement
+  | DsBoardElement
+  | TextBoardElement
+  | GridBoardElement
 
 export type GraphAlgoId = 'bfs' | 'dfs' | 'dijkstra' | 'kruskal' | 'topo'
 
