@@ -156,7 +156,7 @@ export function getDsBoxSize(el: DsBoardElement): {
     const cellW = Math.max(DS_STACK_CELL_W, maxItemLen * 9 + 24)
     const cellH = DS_STACK_CELL_H
     const topPad = titleOffset + 18 // space for "Top" marker
-    const ptrPad = hasPointers ? 42 : 0
+    const ptrPad = hasPointers ? 56 : 0
     const width = cellW + (el.showIndex ? 30 : 0) + ptrPad + 12
     const height = topPad + count * cellH + 8
     return { width, height, cellW, cellH, topOffset: topPad }
@@ -165,7 +165,7 @@ export function getDsBoxSize(el: DsBoardElement): {
   const cellW = Math.max(DS_CELL_W, maxItemLen * 9 + 22)
   const cellH = DS_CELL_H
   const indexRow = el.showIndex ? 20 : 0
-  const ptrRow = hasPointers ? 20 : 0
+  const ptrRow = hasPointers ? 26 : 0
   const queueLabelRow = el.dsKind === 'queue' || el.dsKind === 'deque' ? 18 : 0
   const topOffset = titleOffset + queueLabelRow + 4
   const width = count * cellW + 8

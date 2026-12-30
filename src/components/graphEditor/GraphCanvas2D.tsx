@@ -2547,7 +2547,7 @@ export default function GraphCanvas2D({
                                   x={rx + cellW + (ds.showIndex ? 26 : 10)}
                                   y={ry + cellH / 2}
                                   dominantBaseline="central"
-                                  fontSize={11}
+                                  fontSize={15}
                                   fontWeight="700"
                                   fontFamily='"IBM Plex Mono", Consolas, monospace'
                                   fill={accentColor}
@@ -2671,9 +2671,9 @@ export default function GraphCanvas2D({
                               {ptrLabel && (
                                 <text
                                   x={rx + cellW / 2}
-                                  y={ry + cellH + (ds.showIndex ? 30 : 15)}
+                                  y={ry + cellH + (ds.showIndex ? 35 : 19)}
                                   textAnchor="middle"
-                                  fontSize={11}
+                                  fontSize={15}
                                   fontWeight="700"
                                   fontFamily='"IBM Plex Mono", Consolas, monospace'
                                   fill={accentColor}
