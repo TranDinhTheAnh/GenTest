@@ -1,8 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   Box,
-  Crosshair,
   Magnet,
   Maximize2,
   MousePointer2,
@@ -10,7 +9,6 @@ import {
   Trash2,
 } from 'lucide-react'
 import GraphCanvas2D, { type SelectedItem } from '../components/graphEditor/GraphCanvas2D'
-import type { GraphCameraPreset } from '../components/graphEditor/GraphCanvas3D'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import { applyLayout } from '../lib/graphEditor/layouts'
 import { parseGraphText, serializeGraph } from '../lib/graphEditor/parser'
@@ -99,9 +97,55 @@ export default function GraphEditorPage({
   const [viewMode, setViewMode] = useState<ViewMode>('2d')
   const [tool, setTool] = useState<CanvasTool>('select')
   const [physics, setPhysics] = useState<boolean>(true)
-  const [cameraPreset, setCameraPreset] = useState<GraphCameraPreset>('iso')
   const [fitTick, setFitTick] = useState(0)
   const [selected, setSelected] = useState<SelectedItem | null>(null)
+
+  // Undo / Redo history (snapshots exclude live physics frames)
+  const MAX_HISTORY = 80
+  const historyRef = useRef<{ state: GraphState; text: string }[]>([])
+  const futureRef = useRef<{ state: GraphState; text: string }[]>([])
+  const latestRef = useRef<{ state: GraphState; text: string }>({ state, text })
+  const lastDragPushRef = useRef<number>(0)
+  const lastTextPushRef = useRef<number>(0)
+
+  useEffect(() => {
+    latestRef.current = { state, text }
+  }, [state, text])
+
+  const pushHistory = useCallback(() => {
+    const snap = latestRef.current
+    const prev = historyRef.current[historyRef.current.length - 1]
+    if (prev && prev.text === snap.text && prev.state === snap.state) return
+    historyRef.current.push({ state: snap.state, text: snap.text })
+    if (historyRef.current.length > MAX_HISTORY) {
+      historyRef.current.shift()
+    }
+    futureRef.current = []
+  }, [])
+
+  const handleUndo = useCallback(() => {
+    const prev = historyRef.current.pop()
+    if (!prev) return
+    futureRef.current.push({
+      state: latestRef.current.state,
+      text: latestRef.current.text,
+    })
+    setState(prev.state)
+    setText(prev.text)
+    setErrors([])
+  }, [])
+
+  const handleRedo = useCallback(() => {
+    const next = futureRef.current.pop()
+    if (!next) return
+    historyRef.current.push({
+      state: latestRef.current.state,
+      text: latestRef.current.text,
+    })
+    setState(next.state)
+    setText(next.text)
+    setErrors([])
+  }, [])
 
   // Persist draft in localStorage (debounced so live physics stays 60fps)
   useEffect(() => {
@@ -113,15 +157,22 @@ export default function GraphEditorPage({
 
   const commitGraph = useCallback(
     (nextNodes: GraphNode[], nextEdges: GraphEdge[], nextConfig: GraphConfig = state.config) => {
+      pushHistory()
       const nextState: GraphState = { nodes: nextNodes, edges: nextEdges, config: nextConfig }
       setState(nextState)
       setText(serializeGraph(nextNodes, nextEdges, nextConfig, 'edge-list'))
       setErrors([])
     },
-    [state.config],
+    [state.config, pushHistory],
   )
 
   const handleTextChange = (nextText: string) => {
+    const now = Date.now()
+    if (now - lastTextPushRef.current > 600) {
+      pushHistory()
+    }
+    lastTextPushRef.current = now
+
     setText(nextText)
     const parsed = parseGraphText(nextText, state.config, state.nodes, state.edges)
     setErrors(parsed.errors)
@@ -151,6 +202,7 @@ export default function GraphEditorPage({
       }))
       commitGraph(state.nodes, nextEdges, nextConfig)
     } else {
+      pushHistory()
       const nextText = serializeGraph(state.nodes, state.edges, nextConfig, 'edge-list')
       setText(nextText)
       setState((prev) => ({ ...prev, config: nextConfig }))
@@ -158,43 +210,62 @@ export default function GraphEditorPage({
   }
 
   const handleClear = () => {
+    if (state.nodes.length === 0 && state.edges.length === 0 && text === '') return
     commitGraph([], [])
     setSelected(null)
   }
 
-  const handleMoveNode = useCallback((id: string, x: number, y: number) => {
-    setState((prev) => ({
-      ...prev,
-      nodes: prev.nodes.map((n) => (n.id === id ? { ...n, x, y } : n)),
-    }))
-  }, [])
+  const handleMoveNode = useCallback(
+    (id: string, x: number, y: number, z?: number) => {
+      const now = Date.now()
+      if (now - lastDragPushRef.current > 600) {
+        pushHistory()
+      }
+      lastDragPushRef.current = now
+      setState((prev) => ({
+        ...prev,
+        nodes: prev.nodes.map((n) =>
+          n.id === id ? { ...n, x, y, z: z !== undefined ? z : n.z } : n,
+        ),
+      }))
+    },
+    [pushHistory],
+  )
 
   const handleApplyPositions = useCallback(
-    (positions: Record<string, { x: number; y: number }>) => {
+    (positions: Record<string, { x: number; y: number; z?: number }>) => {
       setState((prev) => ({
         ...prev,
         nodes: prev.nodes.map((n) => {
           const p = positions[n.id]
-          return p ? { ...n, x: p.x, y: p.y } : n
+          return p ? { ...n, x: p.x, y: p.y, z: p.z !== undefined ? p.z : n.z } : n
         }),
       }))
     },
     [],
   )
 
-  const handleRenameNode = useCallback((id: string, label: string) => {
-    setState((prev) => ({
-      ...prev,
-      nodes: prev.nodes.map((n) => (n.id === id ? { ...n, label } : n)),
-    }))
-  }, [])
+  const handleRenameNode = useCallback(
+    (id: string, label: string) => {
+      pushHistory()
+      setState((prev) => ({
+        ...prev,
+        nodes: prev.nodes.map((n) => (n.id === id ? { ...n, label } : n)),
+      }))
+    },
+    [pushHistory],
+  )
 
-  const handleTogglePinNode = useCallback((id: string) => {
-    setState((prev) => ({
-      ...prev,
-      nodes: prev.nodes.map((n) => (n.id === id ? { ...n, pinned: !n.pinned } : n)),
-    }))
-  }, [])
+  const handleTogglePinNode = useCallback(
+    (id: string) => {
+      pushHistory()
+      setState((prev) => ({
+        ...prev,
+        nodes: prev.nodes.map((n) => (n.id === id ? { ...n, pinned: !n.pinned } : n)),
+      }))
+    },
+    [pushHistory],
+  )
 
   const handleReverseEdge = useCallback(
     (id: string) => {
@@ -219,9 +290,15 @@ export default function GraphEditorPage({
   )
 
   const handleAddNode = useCallback(
-    (x: number, y: number) => {
+    (x: number, y: number, z?: number) => {
       const id = nextNodeId(state.nodes)
-      const newNode: GraphNode = { id, label: id, x, y, z: Math.round((Math.random() - 0.5) * 60) }
+      const newNode: GraphNode = {
+        id,
+        label: id,
+        x,
+        y,
+        z: z !== undefined ? z : Math.round((Math.random() - 0.5) * 60),
+      }
       commitGraph([...state.nodes, newNode], state.edges)
       setSelected({ kind: 'node', id })
     },
@@ -269,13 +346,27 @@ export default function GraphEditorPage({
     else handleDeleteEdge(selected.id)
   }, [selected, handleDeleteNode, handleDeleteEdge])
 
-  // Keyboard shortcuts for dock tools & actions
+  // Keyboard shortcuts for Undo/Redo & dock tools
   useEffect(() => {
     if (!isActive) return
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
-      if (e.ctrlKey || e.metaKey || e.altKey) return
+      const isEditingText = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+      const key = e.key.toLowerCase()
+
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        if (isEditingText) return
+        if (key === 'z' && !e.shiftKey) {
+          e.preventDefault()
+          handleUndo()
+        } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+          e.preventDefault()
+          handleRedo()
+        }
+        return
+      }
+
+      if (isEditingText || e.altKey) return
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
         if (selected) {
@@ -285,17 +376,16 @@ export default function GraphEditorPage({
         return
       }
 
-      const key = e.key.toLowerCase()
-      if (key === 'v' && viewMode === '2d') {
+      if (key === 'v') {
         e.preventDefault()
         setTool('select')
-      } else if (key === 'd' && viewMode === '2d') {
+      } else if (key === 'd') {
         e.preventDefault()
         setTool('add-edge')
-      } else if (key === 'x' && viewMode === '2d') {
+      } else if (key === 'x') {
         e.preventDefault()
         setTool('delete')
-      } else if (key === 'f' && viewMode === '2d') {
+      } else if (key === 'f') {
         e.preventDefault()
         setPhysics((p) => !p)
       } else if (key === 'r') {
@@ -305,7 +395,7 @@ export default function GraphEditorPage({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [isActive, selected, viewMode, handleDeleteSelected])
+  }, [isActive, selected, handleDeleteSelected, handleUndo, handleRedo])
 
   return (
     <div className="ge-page">
@@ -440,83 +530,72 @@ export default function GraphEditorPage({
                 <GraphCanvas3D
                   state={state}
                   theme={theme}
+                  tool={tool}
+                  physics={physics}
                   selected={selected}
-                  cameraPreset={cameraPreset}
+                  cameraPreset="front"
                   fitTick={fitTick}
                   onSelect={setSelected}
+                  onMoveNode={handleMoveNode}
+                  onApplyPositions={handleApplyPositions}
+                  onAddNode={handleAddNode}
+                  onAddEdge={handleAddEdge}
+                  onDeleteNode={handleDeleteNode}
+                  onDeleteEdge={handleDeleteEdge}
+                  onRenameNode={handleRenameNode}
+                  onUpdateEdgeWeight={handleUpdateEdgeWeight}
                 />
               </Suspense>
             </ErrorBoundary>
           )}
 
-          {/* Floating bottom canvas toolbar */}
+          {/* Floating bottom canvas toolbar (shared between 2D & 3D) */}
           <div className="ge-canvas-dock">
-            {viewMode === '2d' ? (
-              <>
-                <button
-                  type="button"
-                  className={tool === 'select' ? 'is-active' : ''}
-                  onClick={() => setTool('select')}
-                  title="Chọn / Kéo thả (V) · Shift + kéo để nối cạnh"
-                  aria-label="Chọn và kéo thả (phím V)"
-                >
-                  <MousePointer2 size={15} />
-                  <span>Chọn</span>
-                  <kbd className="ge-kbd">V</kbd>
-                </button>
-                <button
-                  type="button"
-                  className={tool === 'add-edge' ? 'is-active' : ''}
-                  onClick={() => setTool('add-edge')}
-                  title="Chế độ Vẽ (D): nhấp vùng trống tạo đỉnh, nhấp 2 đỉnh nối cạnh"
-                  aria-label="Vẽ đỉnh và nối cạnh (phím D)"
-                >
-                  <PencilLine size={15} />
-                  <span>Vẽ</span>
-                  <kbd className="ge-kbd">D</kbd>
-                </button>
-                <button
-                  type="button"
-                  className={tool === 'delete' ? 'is-active' : ''}
-                  onClick={() => setTool('delete')}
-                  title="Xóa đỉnh / cạnh (X)"
-                  aria-label="Xóa đỉnh hoặc cạnh (phím X)"
-                >
-                  <Trash2 size={15} />
-                  <kbd className="ge-kbd">X</kbd>
-                </button>
-                <span className="ge-dock-sep" />
-                <button
-                  type="button"
-                  className={physics ? 'is-active' : ''}
-                  onClick={() => setPhysics((p) => !p)}
-                  title="Bật/tắt lực vật lý tự giãn (F)"
-                  aria-label="Bật hoặc tắt lực vật lý (phím F)"
-                  aria-pressed={physics}
-                >
-                  <Magnet size={14} aria-hidden="true" />
-                  <span>Vật lý</span>
-                  <kbd className="ge-kbd">F</kbd>
-                </button>
-              </>
-            ) : (
-              <>
-                {(['iso', 'front', 'top'] as GraphCameraPreset[]).map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    className={cameraPreset === preset ? 'is-active' : ''}
-                    onClick={() => {
-                      setCameraPreset(preset)
-                      setFitTick((t) => t + 1)
-                    }}
-                  >
-                    <Crosshair size={13} aria-hidden="true" />
-                    <span>{preset.toUpperCase()}</span>
-                  </button>
-                ))}
-              </>
-            )}
+            <button
+              type="button"
+              className={tool === 'select' ? 'is-active' : ''}
+              onClick={() => setTool('select')}
+              title="Chọn / Kéo thả (V) · Shift + kéo để nối cạnh"
+              aria-label="Chọn và kéo thả (phím V)"
+            >
+              <MousePointer2 size={15} />
+              <span>Chọn</span>
+              <kbd className="ge-kbd">V</kbd>
+            </button>
+            <button
+              type="button"
+              className={tool === 'add-edge' ? 'is-active' : ''}
+              onClick={() => setTool('add-edge')}
+              title="Chế độ Vẽ (D): nhấp vùng trống tạo đỉnh, nhấp 2 đỉnh nối cạnh"
+              aria-label="Vẽ đỉnh và nối cạnh (phím D)"
+            >
+              <PencilLine size={15} />
+              <span>Vẽ</span>
+              <kbd className="ge-kbd">D</kbd>
+            </button>
+            <button
+              type="button"
+              className={tool === 'delete' ? 'is-active' : ''}
+              onClick={() => setTool('delete')}
+              title="Xóa đỉnh / cạnh (X)"
+              aria-label="Xóa đỉnh hoặc cạnh (phím X)"
+            >
+              <Trash2 size={15} />
+              <kbd className="ge-kbd">X</kbd>
+            </button>
+            <span className="ge-dock-sep" />
+            <button
+              type="button"
+              className={physics ? 'is-active' : ''}
+              onClick={() => setPhysics((p) => !p)}
+              title="Bật/tắt lực vật lý tự giãn (F)"
+              aria-label="Bật hoặc tắt lực vật lý (phím F)"
+              aria-pressed={physics}
+            >
+              <Magnet size={14} aria-hidden="true" />
+              <span>Vật lý</span>
+              <kbd className="ge-kbd">F</kbd>
+            </button>
             <span className="ge-dock-sep" />
             <button
               type="button"

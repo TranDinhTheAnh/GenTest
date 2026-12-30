@@ -1,16 +1,23 @@
-import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react'
-import { Canvas, useFrame, useThree } from '@react-three/fiber'
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react'
+import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import {
   Billboard,
   ContactShadows,
   Environment,
   Lightformer,
+  Line,
   OrbitControls,
   RoundedBox,
   Text,
 } from '@react-three/drei'
 import * as THREE from 'three'
-import type { AlgoStep, GraphEdge, GraphNode, GraphState } from '../../lib/graphEditor/types'
+import type {
+  AlgoStep,
+  CanvasTool,
+  GraphEdge,
+  GraphNode,
+  GraphState,
+} from '../../lib/graphEditor/types'
 import type { SelectedItem } from './GraphCanvas2D'
 
 export type GraphCameraPreset = 'iso' | 'front' | 'top'
@@ -18,16 +25,30 @@ export type GraphCameraPreset = 'iso' | 'front' | 'top'
 interface GraphCanvas3DProps {
   state: GraphState
   theme: 'dark' | 'light'
+  tool: CanvasTool
+  physics: boolean
   selected: SelectedItem | null
   algoStep?: AlgoStep | null
   cameraPreset: GraphCameraPreset
   fitTick: number
   onSelect: (item: SelectedItem | null) => void
+  onMoveNode: (id: string, x: number, y: number, z?: number) => void
+  onApplyPositions: (positions: Record<string, { x: number; y: number; z?: number }>) => void
+  onAddNode: (x: number, y: number, z?: number) => void
+  onAddEdge: (source: string, target: string) => string | void
+  onDeleteNode: (id: string) => void
+  onDeleteEdge: (id: string) => void
+  onRenameNode: (id: string, label: string) => void
+  onUpdateEdgeWeight: (id: string, weight: number | undefined) => void
 }
 
 const SCALE = 0.028
 const NODE_RADIUS = 0.44
 const NODE_RADIUS_ACTIVE = 0.52
+
+type InlineEditState =
+  | { kind: 'node'; id: string; value: string; x: number; y: number }
+  | { kind: 'edge'; id: string; value: string; x: number; y: number }
 
 function palette3D(theme: 'dark' | 'light') {
   return theme === 'dark'
@@ -37,7 +58,6 @@ function palette3D(theme: 'dark' | 'light') {
         gridMain: '#283548',
         gridSub: '#17202e',
         node: '#1e293b',
-        nodeRim: '#334155',
         edge: '#586980',
         edgeHover: '#93c5fd',
         edgePulse: '#bfdbfe',
@@ -59,7 +79,6 @@ function palette3D(theme: 'dark' | 'light') {
         gridMain: '#c2cddb',
         gridSub: '#dbe2eb',
         node: '#f8fafc',
-        nodeRim: '#94a3b8',
         edge: '#64748b',
         edgeHover: '#1d4ed8',
         edgePulse: '#3b82f6',
@@ -98,12 +117,34 @@ function nodePos3D(node: GraphNode): [number, number, number] {
   return [node.x * SCALE, -node.y * SCALE, node.z * SCALE]
 }
 
+function worldToGraph(v: THREE.Vector3): { x: number; y: number; z: number } {
+  return {
+    x: Math.round((v.x / SCALE) * 10) / 10,
+    y: Math.round((-v.y / SCALE) * 10) / 10,
+    z: Math.round((v.z / SCALE) * 10) / 10,
+  }
+}
+
+function projectToScreen(
+  worldPos: THREE.Vector3,
+  camera: THREE.Camera,
+  size: { width: number; height: number },
+): { x: number; y: number } {
+  const p = worldPos.clone().project(camera)
+  return {
+    x: (p.x * 0.5 + 0.5) * size.width,
+    y: (-p.y * 0.5 + 0.5) * size.height,
+  }
+}
+
 function CameraRig({
   preset,
   fitTick,
+  controlsEnabled,
 }: {
   preset: GraphCameraPreset
   fitTick: number
+  controlsEnabled: boolean
 }) {
   const { camera } = useThree()
   const controlsRef = useRef<ComponentRef<typeof OrbitControls> | null>(null)
@@ -126,12 +167,166 @@ function CameraRig({
     <OrbitControls
       ref={controlsRef}
       makeDefault
+      enabled={controlsEnabled}
       enableDamping
       dampingFactor={0.07}
       minDistance={3.2}
       maxDistance={30}
     />
   )
+}
+
+function Physics3DSim({
+  state,
+  physics,
+  draggingNodeId,
+  onApplyPositions,
+}: {
+  state: GraphState
+  physics: boolean
+  draggingNodeId: string | null
+  onApplyPositions: (positions: Record<string, { x: number; y: number; z?: number }>) => void
+}) {
+  const stateRef = useRef(state)
+  const dragRef = useRef(draggingNodeId)
+  const applyRef = useRef(onApplyPositions)
+  const velRef = useRef<Map<string, { vx: number; vy: number; vz: number }>>(new Map())
+  const wakeRef = useRef(0)
+  const lastWakeRef = useRef(-1)
+  const idleRef = useRef(0)
+
+  useEffect(() => {
+    stateRef.current = state
+    wakeRef.current++
+  }, [state])
+
+  useEffect(() => {
+    dragRef.current = draggingNodeId
+    if (draggingNodeId) wakeRef.current++
+  }, [draggingNodeId])
+
+  useEffect(() => {
+    applyRef.current = onApplyPositions
+  }, [onApplyPositions])
+
+  useFrame(() => {
+    if (!physics) return
+    const current = stateRef.current
+    const nodes = current.nodes
+    const edges = current.edges
+    const n = nodes.length
+    if (n <= 1) return
+
+    if (lastWakeRef.current !== wakeRef.current) {
+      lastWakeRef.current = wakeRef.current
+      idleRef.current = 0
+    }
+    if (idleRef.current > 45 && !dragRef.current) return
+
+    const vels = velRef.current
+    const idxMap = new Map<string, number>()
+    nodes.forEach((node, i) => {
+      idxMap.set(node.id, i)
+      if (!vels.has(node.id)) vels.set(node.id, { vx: 0, vy: 0, vz: 0 })
+    })
+
+    const forces = nodes.map(() => ({ fx: 0, fy: 0, fz: 0 }))
+    const repulsion = 6200
+    const springLen = 120
+    const springK = 0.042
+    const gravity = 0.014
+
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const dx = nodes[i].x - nodes[j].x
+        const dy = nodes[i].y - nodes[j].y
+        const dz = nodes[i].z - nodes[j].z
+        const distSq = Math.max(500, dx * dx + dy * dy + dz * dz)
+        const dist = Math.sqrt(distSq)
+        const f = repulsion / distSq
+        const fx = (dx / dist) * f
+        const fy = (dy / dist) * f
+        const fz = (dz / dist) * f
+        forces[i].fx += fx
+        forces[i].fy += fy
+        forces[i].fz += fz
+        forces[j].fx -= fx
+        forces[j].fy -= fy
+        forces[j].fz -= fz
+      }
+    }
+
+    for (const e of edges) {
+      if (e.source === e.target) continue
+      const u = idxMap.get(e.source)
+      const v = idxMap.get(e.target)
+      if (u === undefined || v === undefined) continue
+      const dx = nodes[v].x - nodes[u].x
+      const dy = nodes[v].y - nodes[u].y
+      const dz = nodes[v].z - nodes[u].z
+      const dist = Math.hypot(dx, dy, dz) || 1
+      const f = (dist - springLen) * springK
+      const fx = (dx / dist) * f
+      const fy = (dy / dist) * f
+      const fz = (dz / dist) * f
+      forces[u].fx += fx
+      forces[u].fy += fy
+      forces[u].fz += fz
+      forces[v].fx -= fx
+      forces[v].fy -= fy
+      forces[v].fz -= fz
+    }
+
+    for (let i = 0; i < n; i++) {
+      forces[i].fx -= nodes[i].x * gravity
+      forces[i].fy -= nodes[i].y * gravity
+      forces[i].fz -= nodes[i].z * gravity
+    }
+
+    const draggedId = dragRef.current
+    let maxMove = 0
+    const nextPos: Record<string, { x: number; y: number; z?: number }> = {}
+
+    for (let i = 0; i < n; i++) {
+      const node = nodes[i]
+      const v = vels.get(node.id)!
+      if (node.pinned || node.id === draggedId) {
+        v.vx = 0
+        v.vy = 0
+        v.vz = 0
+        continue
+      }
+      v.vx = (v.vx + forces[i].fx) * 0.78
+      v.vy = (v.vy + forces[i].fy) * 0.78
+      v.vz = (v.vz + forces[i].fz) * 0.78
+      const speed = Math.hypot(v.vx, v.vy, v.vz)
+      const maxStep = 14
+      if (speed > maxStep) {
+        const s = maxStep / speed
+        v.vx *= s
+        v.vy *= s
+        v.vz *= s
+      }
+      const moved = Math.hypot(v.vx, v.vy, v.vz)
+      if (moved > maxMove) maxMove = moved
+      if (moved > 0.14) {
+        nextPos[node.id] = {
+          x: Math.round((node.x + v.vx) * 10) / 10,
+          y: Math.round((node.y + v.vy) * 10) / 10,
+          z: Math.round((node.z + v.vz) * 10) / 10,
+        }
+      }
+    }
+
+    if (Object.keys(nextPos).length > 0) {
+      applyRef.current(nextPos)
+    }
+
+    if (maxMove < 0.35) idleRef.current++
+    else idleRef.current = 0
+  })
+
+  return null
 }
 
 function FlowPulse({
@@ -177,7 +372,8 @@ function ArrowHead3D({
 }) {
   const { pos, quat } = useMemo(() => {
     const len = curve.getLength()
-    const backT = len > 0.01 ? Math.max(0.15, Math.min(0.95, 1 - (targetRadius + 0.16) / len)) : 0.7
+    const backT =
+      len > 0.01 ? Math.max(0.15, Math.min(0.95, 1 - (targetRadius + 0.16) / len)) : 0.7
     const point = curve.getPointAt(backT)
     const tangent = curve.getTangentAt(backT).normalize()
     const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), tangent)
@@ -187,12 +383,7 @@ function ArrowHead3D({
   return (
     <mesh position={pos} quaternion={quat} castShadow>
       <coneGeometry args={[0.13, 0.36, 18]} />
-      <meshPhysicalMaterial
-        color={color}
-        roughness={0.28}
-        metalness={0.22}
-        clearcoat={0.4}
-      />
+      <meshPhysicalMaterial color={color} roughness={0.28} metalness={0.22} clearcoat={0.4} />
     </mesh>
   )
 }
@@ -251,7 +442,8 @@ function GraphEdge3D({
   phase,
   reducedMotion,
   targetRadius,
-  onSelect,
+  onPointerDown,
+  onDoubleClick,
   onHover,
 }: {
   edge: GraphEdge
@@ -268,7 +460,8 @@ function GraphEdge3D({
   phase: number
   reducedMotion: boolean
   targetRadius: number
-  onSelect: () => void
+  onPointerDown: (e: ThreeEvent<PointerEvent>) => void
+  onDoubleClick: (e: ThreeEvent<MouseEvent>, midPoint: THREE.Vector3) => void
   onHover: (hovered: boolean) => void
 }) {
   const isSelfLoop = edge.source === edge.target
@@ -322,10 +515,8 @@ function GraphEdge3D({
 
   return (
     <group
-      onClick={(e) => {
-        e.stopPropagation()
-        onSelect()
-      }}
+      onPointerDown={onPointerDown}
+      onDoubleClick={(e) => onDoubleClick(e, midPoint)}
       onPointerOver={(e) => {
         e.stopPropagation()
         onHover(true)
@@ -365,41 +556,43 @@ function GraphNode3D({
   node,
   color,
   isSelected,
+  isPending,
   isHovered,
   isActive,
   pal,
   distVal,
-  onSelect,
+  onPointerDown,
+  onDoubleClick,
   onHover,
 }: {
   node: GraphNode
   color: string
   isSelected: boolean
+  isPending: boolean
   isHovered: boolean
   isActive: boolean
   pal: Palette
   distVal?: number | string
-  onSelect: () => void
+  onPointerDown: (e: ThreeEvent<PointerEvent>) => void
+  onDoubleClick: (e: ThreeEvent<MouseEvent>) => void
   onHover: (hovered: boolean) => void
 }) {
   const pos = nodePos3D(node)
   const ringRef = useRef<THREE.Mesh | null>(null)
-  const radius = isSelected || isActive ? NODE_RADIUS_ACTIVE : isHovered ? 0.48 : NODE_RADIUS
+  const radius = isSelected || isActive || isPending ? NODE_RADIUS_ACTIVE : isHovered ? 0.48 : NODE_RADIUS
   const label = distVal !== undefined ? `${node.label} (d=${distVal})` : node.label
 
   useFrame((_, delta) => {
-    if (ringRef.current && (isSelected || isHovered)) {
-      ringRef.current.rotation.z += delta * 1.1
+    if (ringRef.current && (isSelected || isHovered || isPending)) {
+      ringRef.current.rotation.z += delta * (isPending ? 2.4 : 1.1)
     }
   })
 
   return (
     <group
       position={pos}
-      onClick={(e) => {
-        e.stopPropagation()
-        onSelect()
-      }}
+      onPointerDown={onPointerDown}
+      onDoubleClick={onDoubleClick}
       onPointerOver={(e) => {
         e.stopPropagation()
         onHover(true)
@@ -417,18 +610,18 @@ function GraphNode3D({
           metalness={0.08}
           clearcoat={0.65}
           clearcoatRoughness={0.2}
-          emissive={isSelected || isHovered ? pal.selected : isActive ? color : '#000000'}
-          emissiveIntensity={isSelected ? 0.24 : isHovered ? 0.14 : isActive ? 0.18 : 0}
+          emissive={isPending || isSelected || isHovered ? pal.selected : isActive ? color : '#000000'}
+          emissiveIntensity={isPending ? 0.32 : isSelected ? 0.24 : isHovered ? 0.14 : isActive ? 0.18 : 0}
         />
       </mesh>
 
-      {(isSelected || isHovered) && (
+      {(isSelected || isHovered || isPending) && (
         <mesh ref={ringRef} rotation={[Math.PI / 2, 0, 0]}>
-          <torusGeometry args={[radius + 0.12, 0.025, 12, 48]} />
+          <torusGeometry args={[radius + 0.12, isPending ? 0.036 : 0.025, 12, 48]} />
           <meshStandardMaterial
             color={pal.selected}
             emissive={pal.selected}
-            emissiveIntensity={0.45}
+            emissiveIntensity={isPending ? 0.7 : 0.45}
             roughness={0.25}
           />
         </mesh>
@@ -458,19 +651,64 @@ function GraphNode3D({
   )
 }
 
-export default function GraphCanvas3D({
+function SceneContent({
   state,
   theme,
+  tool,
+  physics,
   selected,
   algoStep,
   cameraPreset,
   fitTick,
+  pendingSourceId,
+  setPendingSourceId,
   onSelect,
-}: GraphCanvas3DProps) {
+  onMoveNode,
+  onApplyPositions,
+  onAddNode,
+  onAddEdge,
+  onDeleteNode,
+  onDeleteEdge,
+  onOpenInlineEdit,
+  onHoverChange,
+}: {
+  state: GraphState
+  theme: 'dark' | 'light'
+  tool: CanvasTool
+  physics: boolean
+  selected: SelectedItem | null
+  algoStep?: AlgoStep | null
+  cameraPreset: GraphCameraPreset
+  fitTick: number
+  pendingSourceId: string | null
+  setPendingSourceId: (id: string | null) => void
+  onSelect: (item: SelectedItem | null) => void
+  onMoveNode: (id: string, x: number, y: number, z?: number) => void
+  onApplyPositions: (positions: Record<string, { x: number; y: number; z?: number }>) => void
+  onAddNode: (x: number, y: number, z?: number) => void
+  onAddEdge: (source: string, target: string) => string | void
+  onDeleteNode: (id: string) => void
+  onDeleteEdge: (id: string) => void
+  onOpenInlineEdit: (edit: InlineEditState) => void
+  onHoverChange: (hovering: boolean) => void
+}) {
   const pal = palette3D(theme)
   const reducedMotion = usePrefersReducedMotion()
+  const { camera, size, gl } = useThree()
+
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null)
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null)
+  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null)
+  const [cursorWorld, setCursorWorld] = useState<THREE.Vector3 | null>(null)
+
+  const dragPlaneRef = useRef<THREE.Plane>(new THREE.Plane())
+  const raycasterRef = useRef<THREE.Raycaster>(new THREE.Raycaster())
+  const ndcRef = useRef<THREE.Vector2>(new THREE.Vector2())
+  const hitVecRef = useRef<THREE.Vector3>(new THREE.Vector3())
+
+  useEffect(() => {
+    onHoverChange(Boolean(hoveredNodeId || hoveredEdgeId))
+  }, [hoveredNodeId, hoveredEdgeId, onHoverChange])
 
   const nodeMap = useMemo(() => new Map(state.nodes.map((n) => [n.id, n])), [state.nodes])
   const activeNodeSet = useMemo(() => new Set(algoStep?.activeNodes ?? []), [algoStep])
@@ -515,156 +753,463 @@ export default function GraphCanvas3D({
     })
   }, [state.edges, state.config.directed])
 
+  const projectClientToPlane = useCallback(
+    (clientX: number, clientY: number, plane: THREE.Plane): THREE.Vector3 | null => {
+      const rect = gl.domElement.getBoundingClientRect()
+      ndcRef.current.x = ((clientX - rect.left) / rect.width) * 2 - 1
+      ndcRef.current.y = -((clientY - rect.top) / rect.height) * 2 + 1
+      raycasterRef.current.setFromCamera(ndcRef.current, camera)
+      const hit = raycasterRef.current.ray.intersectPlane(plane, hitVecRef.current)
+      return hit ? hit.clone() : null
+    },
+    [camera, gl],
+  )
+
+  // Handle dragging a 3D node on camera-facing plane & rubber-band cursor preview
+  useEffect(() => {
+    const dom = gl.domElement
+    const onMove = (e: PointerEvent) => {
+      if (draggingNodeId) {
+        const hit = projectClientToPlane(e.clientX, e.clientY, dragPlaneRef.current)
+        if (hit) {
+          const g = worldToGraph(hit)
+          onMoveNode(draggingNodeId, g.x, g.y, g.z)
+        }
+      } else if (tool === 'add-edge' && pendingSourceId) {
+        const src = nodeMap.get(pendingSourceId)
+        if (src) {
+          const srcVec = new THREE.Vector3(...nodePos3D(src))
+          const normal = new THREE.Vector3()
+          camera.getWorldDirection(normal).negate()
+          const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, srcVec)
+          const hit = projectClientToPlane(e.clientX, e.clientY, plane)
+          if (hit) setCursorWorld(hit)
+        }
+      }
+    }
+    const onUp = () => {
+      if (draggingNodeId) setDraggingNodeId(null)
+    }
+    dom.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    return () => {
+      dom.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+    }
+  }, [draggingNodeId, tool, pendingSourceId, nodeMap, camera, gl, projectClientToPlane, onMoveNode])
+
+  const openEdgeWeightEditor = useCallback(
+    (edgeId: string, sourceId: string, targetId: string) => {
+      if (!state.config.weighted) return
+      const src = nodeMap.get(sourceId)
+      const dst = nodeMap.get(targetId)
+      if (!src || !dst) return
+      const mid =
+        sourceId === targetId
+          ? new THREE.Vector3(...nodePos3D(src)).add(new THREE.Vector3(0, 1.5, 0))
+          : new THREE.Vector3(...nodePos3D(src))
+              .add(new THREE.Vector3(...nodePos3D(dst)))
+              .multiplyScalar(0.5)
+      const screen = projectToScreen(mid, camera, size)
+      onOpenInlineEdit({
+        kind: 'edge',
+        id: edgeId,
+        value: '1',
+        x: screen.x,
+        y: screen.y,
+      })
+    },
+    [state.config.weighted, nodeMap, camera, size, onOpenInlineEdit],
+  )
+
+  const handleBackgroundClick = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation()
+    onSelect(null)
+    if (tool === 'add-edge') {
+      if (pendingSourceId) {
+        setPendingSourceId(null)
+        return
+      }
+      const normal = new THREE.Vector3()
+      camera.getWorldDirection(normal).negate()
+      const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(
+        normal,
+        new THREE.Vector3(0, 0, 0),
+      )
+      const hit = projectClientToPlane(e.clientX, e.clientY, plane)
+      if (hit) {
+        const g = worldToGraph(hit)
+        onAddNode(g.x, g.y, g.z)
+      }
+    }
+  }
+
+  const handleNodePointerDown = (e: ThreeEvent<PointerEvent>, node: GraphNode) => {
+    if (e.button !== 0) return
+    e.stopPropagation()
+
+    if (tool === 'delete') {
+      onDeleteNode(node.id)
+      return
+    }
+
+    onSelect({ kind: 'node', id: node.id })
+
+    if (tool === 'add-edge') {
+      if (pendingSourceId) {
+        const srcId = pendingSourceId
+        const newEdgeId = onAddEdge(srcId, node.id)
+        setPendingSourceId(null)
+        setCursorWorld(null)
+        if (newEdgeId && state.config.weighted) {
+          openEdgeWeightEditor(newEdgeId, srcId, node.id)
+        }
+      } else {
+        setPendingSourceId(node.id)
+        setCursorWorld(new THREE.Vector3(...nodePos3D(node)))
+      }
+      return
+    }
+
+    // Select mode: drag node on camera-facing plane through the node
+    const nodePos = new THREE.Vector3(...nodePos3D(node))
+    const normal = new THREE.Vector3()
+    camera.getWorldDirection(normal).negate()
+    dragPlaneRef.current.setFromNormalAndCoplanarPoint(normal, nodePos)
+    setDraggingNodeId(node.id)
+  }
+
+  const pendingNode = pendingSourceId ? nodeMap.get(pendingSourceId) : undefined
+
   return (
-    <div
-      className="ge-canvas-3d"
-      style={{
-        background: pal.bg,
-        cursor: hoveredNodeId || hoveredEdgeId ? 'pointer' : 'grab',
-      }}
-    >
+    <>
+      <color attach="background" args={[pal.bg]} />
+      <fog attach="fog" args={[pal.fog, 19, 36]} />
+
+      <Environment resolution={256} frames={1}>
+        <Lightformer
+          form="rect"
+          intensity={theme === 'dark' ? 1.8 : 2.1}
+          position={[0, 10, 4]}
+          rotation={[Math.PI / 2, 0, 0]}
+          scale={[18, 18, 1]}
+          color="#f8fafc"
+        />
+        <Lightformer
+          form="circle"
+          intensity={theme === 'dark' ? 2.2 : 1.5}
+          position={[10, 6, 8]}
+          scale={6}
+          color="#bfdbfe"
+        />
+        <Lightformer
+          form="circle"
+          intensity={theme === 'dark' ? 1.2 : 0.9}
+          position={[-10, 3, -8]}
+          scale={8}
+          color="#cbd5e1"
+        />
+      </Environment>
+
+      <ambientLight intensity={theme === 'dark' ? 0.35 : 0.55} />
+      <directionalLight
+        position={[9, 13, 8]}
+        intensity={theme === 'dark' ? 1.2 : 1.05}
+        castShadow
+        shadow-mapSize={[1024, 1024]}
+      />
+      <directionalLight position={[-8, -4, -9]} intensity={0.28} color="#93c5fd" />
+
+      {/* Invisible click plane for Draw mode creating nodes in empty 3D space */}
+      <mesh
+        position={[0, 0, 0]}
+        onClick={handleBackgroundClick}
+        visible={false}
+      >
+        <planeGeometry args={[120, 120]} />
+        <meshBasicMaterial />
+      </mesh>
+
+      <gridHelper args={[28, 28, pal.gridMain, pal.gridSub]} position={[0, -4.6, 0]} />
+      <ContactShadows
+        position={[0, -4.58, 0]}
+        opacity={theme === 'dark' ? 0.45 : 0.28}
+        scale={20}
+        blur={2.4}
+        far={12}
+        color={pal.shadowColor}
+      />
+
+      <CameraRig preset={cameraPreset} fitTick={fitTick} controlsEnabled={!draggingNodeId} />
+      <Physics3DSim
+        state={state}
+        physics={physics}
+        draggingNodeId={draggingNodeId}
+        onApplyPositions={onApplyPositions}
+      />
+
+      {/* Rubber-band preview line in 3D Draw mode */}
+      {tool === 'add-edge' && pendingNode && cursorWorld && (
+        <Line
+          points={[nodePos3D(pendingNode), [cursorWorld.x, cursorWorld.y, cursorWorld.z]]}
+          color={pal.active}
+          lineWidth={2.5}
+          dashed
+          dashSize={0.25}
+          gapSize={0.18}
+        />
+      )}
+
+      {/* Edges */}
+      {edgeGroups.map(({ edge, offsetIndex, groupSize, hasReverse, phase }) => {
+        const src = nodeMap.get(edge.source)
+        const dst = nodeMap.get(edge.target)
+        if (!src || !dst) return null
+        const isSelected = selected?.kind === 'edge' && selected.id === edge.id
+        const isHover =
+          hoveredEdgeId === edge.id ||
+          hoveredNodeId === edge.source ||
+          hoveredNodeId === edge.target
+        const isHighlighted =
+          activeEdgeSet.has(edge.id) ||
+          treeEdgeSet.has(edge.id) ||
+          isSelected ||
+          isHover
+        const color = activeEdgeSet.has(edge.id)
+          ? pal.active
+          : treeEdgeSet.has(edge.id)
+            ? pal.visited
+            : rejectedEdgeSet.has(edge.id)
+              ? pal.rejected
+              : isSelected
+                ? pal.selected
+                : isHover
+                  ? pal.edgeHover
+                  : edge.color || pal.edge
+        const dstSelected = selected?.kind === 'node' && selected.id === dst.id
+        const targetRadius =
+          dstSelected || activeNodeSet.has(dst.id)
+            ? NODE_RADIUS_ACTIVE
+            : hoveredNodeId === dst.id
+              ? 0.48
+              : NODE_RADIUS
+
+        return (
+          <GraphEdge3D
+            key={edge.id}
+            edge={edge}
+            src={src}
+            dst={dst}
+            directed={state.config.directed}
+            weighted={state.config.weighted}
+            offsetIndex={offsetIndex}
+            groupSize={groupSize}
+            hasReverse={hasReverse}
+            color={color}
+            isHighlighted={isHighlighted}
+            pal={pal}
+            phase={phase}
+            reducedMotion={reducedMotion}
+            targetRadius={targetRadius}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return
+              e.stopPropagation()
+              if (tool === 'delete') {
+                onDeleteEdge(edge.id)
+              } else {
+                onSelect({ kind: 'edge', id: edge.id })
+              }
+            }}
+            onDoubleClick={(e, mid) => {
+              e.stopPropagation()
+              const screen = projectToScreen(mid, camera, size)
+              onOpenInlineEdit({
+                kind: 'edge',
+                id: edge.id,
+                value: edge.weight !== undefined ? String(edge.weight) : '1',
+                x: screen.x,
+                y: screen.y,
+              })
+            }}
+            onHover={(h) => setHoveredEdgeId(h ? edge.id : (id) => (id === edge.id ? null : id))}
+          />
+        )
+      })}
+
+      {/* Nodes */}
+      {state.nodes.map((node) => {
+        const isSelected = selected?.kind === 'node' && selected.id === node.id
+        const isPending = pendingSourceId === node.id
+        const isHovered = hoveredNodeId === node.id
+        const isActive = activeNodeSet.has(node.id)
+        const color = isActive
+          ? pal.active
+          : visitedNodeSet.has(node.id)
+            ? pal.visited
+            : frontierNodeSet.has(node.id)
+              ? pal.frontier
+              : node.color || pal.node
+
+        return (
+          <GraphNode3D
+            key={node.id}
+            node={node}
+            color={color}
+            isSelected={isSelected}
+            isPending={isPending}
+            isHovered={isHovered}
+            isActive={isActive}
+            pal={pal}
+            distVal={algoStep?.distances?.[node.id]}
+            onPointerDown={(e) => handleNodePointerDown(e, node)}
+            onDoubleClick={(e) => {
+              e.stopPropagation()
+              const screen = projectToScreen(
+                new THREE.Vector3(...nodePos3D(node)),
+                camera,
+                size,
+              )
+              onOpenInlineEdit({
+                kind: 'node',
+                id: node.id,
+                value: node.label,
+                x: screen.x,
+                y: screen.y,
+              })
+            }}
+            onHover={(h) => setHoveredNodeId(h ? node.id : (id) => (id === node.id ? null : id))}
+          />
+        )
+      })}
+    </>
+  )
+}
+
+export default function GraphCanvas3D(props: GraphCanvas3DProps) {
+  const pal = palette3D(props.theme)
+  const [hovering, setHovering] = useState(false)
+  const [pendingSourceId, setPendingSourceId] = useState<string | null>(null)
+  const [inlineEdit, setInlineEdit] = useState<InlineEditState | null>(null)
+  const inlineInputRef = useRef<HTMLInputElement | null>(null)
+
+  const [prevTool, setPrevTool] = useState(props.tool)
+  if (props.tool !== prevTool) {
+    setPrevTool(props.tool)
+    setPendingSourceId(null)
+  }
+
+  useEffect(() => {
+    if (!inlineEdit) return
+    const raf = window.requestAnimationFrame(() => {
+      inlineInputRef.current?.focus()
+      inlineInputRef.current?.select()
+    })
+    return () => window.cancelAnimationFrame(raf)
+  }, [inlineEdit])
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPendingSourceId(null)
+        setInlineEdit(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  const commitInlineEdit = () => {
+    if (!inlineEdit) return
+    if (inlineEdit.kind === 'node') {
+      const trimmed = inlineEdit.value.trim()
+      if (trimmed) props.onRenameNode(inlineEdit.id, trimmed)
+    } else {
+      const trimmed = inlineEdit.value.trim()
+      if (trimmed === '') {
+        props.onUpdateEdgeWeight(inlineEdit.id, undefined)
+      } else {
+        const num = Number(trimmed)
+        if (Number.isFinite(num)) {
+          props.onUpdateEdgeWeight(inlineEdit.id, num)
+        }
+      }
+    }
+    setInlineEdit(null)
+  }
+
+  const cursor =
+    props.tool === 'delete' && hovering
+      ? 'not-allowed'
+      : props.tool === 'add-edge'
+        ? 'crosshair'
+        : hovering
+          ? 'pointer'
+          : 'grab'
+
+  return (
+    <div className="ge-canvas-wrap ge-canvas-3d" style={{ background: pal.bg, cursor }}>
       <Canvas
         shadows
         dpr={[1, 2]}
-        camera={{ position: [8.2, 6.2, 10.6], fov: 40 }}
-        onPointerMissed={() => onSelect(null)}
+        camera={{ position: [0, 0.8, 13.8], fov: 40 }}
+        onPointerMissed={() => {
+          if (props.tool === 'add-edge' && pendingSourceId) {
+            setPendingSourceId(null)
+          } else {
+            props.onSelect(null)
+          }
+        }}
       >
-        <color attach="background" args={[pal.bg]} />
-        <fog attach="fog" args={[pal.fog, 19, 36]} />
-
-        {/* Studio lighting via procedural Lightformers (no external HDR requests) */}
-        <Environment resolution={256} frames={1}>
-          <Lightformer
-            form="rect"
-            intensity={theme === 'dark' ? 1.8 : 2.1}
-            position={[0, 10, 4]}
-            rotation={[Math.PI / 2, 0, 0]}
-            scale={[18, 18, 1]}
-            color="#f8fafc"
-          />
-          <Lightformer
-            form="circle"
-            intensity={theme === 'dark' ? 2.2 : 1.5}
-            position={[10, 6, 8]}
-            scale={6}
-            color="#bfdbfe"
-          />
-          <Lightformer
-            form="circle"
-            intensity={theme === 'dark' ? 1.2 : 0.9}
-            position={[-10, 3, -8]}
-            scale={8}
-            color="#cbd5e1"
-          />
-        </Environment>
-
-        <ambientLight intensity={theme === 'dark' ? 0.35 : 0.55} />
-        <directionalLight
-          position={[9, 13, 8]}
-          intensity={theme === 'dark' ? 1.2 : 1.05}
-          castShadow
-          shadow-mapSize={[1024, 1024]}
+        <SceneContent
+          state={props.state}
+          theme={props.theme}
+          tool={props.tool}
+          physics={props.physics}
+          selected={props.selected}
+          algoStep={props.algoStep}
+          cameraPreset={props.cameraPreset}
+          fitTick={props.fitTick}
+          pendingSourceId={pendingSourceId}
+          setPendingSourceId={setPendingSourceId}
+          onSelect={props.onSelect}
+          onMoveNode={props.onMoveNode}
+          onApplyPositions={props.onApplyPositions}
+          onAddNode={props.onAddNode}
+          onAddEdge={props.onAddEdge}
+          onDeleteNode={props.onDeleteNode}
+          onDeleteEdge={props.onDeleteEdge}
+          onOpenInlineEdit={setInlineEdit}
+          onHoverChange={setHovering}
         />
-        <directionalLight position={[-8, -4, -9]} intensity={0.28} color="#93c5fd" />
-
-        <gridHelper args={[28, 28, pal.gridMain, pal.gridSub]} position={[0, -4.6, 0]} />
-        <ContactShadows
-          position={[0, -4.58, 0]}
-          opacity={theme === 'dark' ? 0.45 : 0.28}
-          scale={20}
-          blur={2.4}
-          far={12}
-          color={pal.shadowColor}
-        />
-
-        <CameraRig preset={cameraPreset} fitTick={fitTick} />
-
-        {/* Edges */}
-        {edgeGroups.map(({ edge, offsetIndex, groupSize, hasReverse, phase }) => {
-          const src = nodeMap.get(edge.source)
-          const dst = nodeMap.get(edge.target)
-          if (!src || !dst) return null
-          const isSelected = selected?.kind === 'edge' && selected.id === edge.id
-          const isHover =
-            hoveredEdgeId === edge.id ||
-            hoveredNodeId === edge.source ||
-            hoveredNodeId === edge.target
-          const isHighlighted =
-            activeEdgeSet.has(edge.id) ||
-            treeEdgeSet.has(edge.id) ||
-            isSelected ||
-            isHover
-          const color = activeEdgeSet.has(edge.id)
-            ? pal.active
-            : treeEdgeSet.has(edge.id)
-              ? pal.visited
-              : rejectedEdgeSet.has(edge.id)
-                ? pal.rejected
-                : isSelected
-                  ? pal.selected
-                  : isHover
-                    ? pal.edgeHover
-                    : edge.color || pal.edge
-          const dstSelected = selected?.kind === 'node' && selected.id === dst.id
-          const targetRadius =
-            dstSelected || activeNodeSet.has(dst.id)
-              ? NODE_RADIUS_ACTIVE
-              : hoveredNodeId === dst.id
-                ? 0.48
-                : NODE_RADIUS
-
-          return (
-            <GraphEdge3D
-              key={edge.id}
-              edge={edge}
-              src={src}
-              dst={dst}
-              directed={state.config.directed}
-              weighted={state.config.weighted}
-              offsetIndex={offsetIndex}
-              groupSize={groupSize}
-              hasReverse={hasReverse}
-              color={color}
-              isHighlighted={isHighlighted}
-              pal={pal}
-              phase={phase}
-              reducedMotion={reducedMotion}
-              targetRadius={targetRadius}
-              onSelect={() => onSelect({ kind: 'edge', id: edge.id })}
-              onHover={(h) => setHoveredEdgeId(h ? edge.id : (id) => (id === edge.id ? null : id))}
-            />
-          )
-        })}
-
-        {/* Nodes */}
-        {state.nodes.map((node) => {
-          const isSelected = selected?.kind === 'node' && selected.id === node.id
-          const isHovered = hoveredNodeId === node.id
-          const isActive = activeNodeSet.has(node.id)
-          const color = isActive
-            ? pal.active
-            : visitedNodeSet.has(node.id)
-              ? pal.visited
-              : frontierNodeSet.has(node.id)
-                ? pal.frontier
-                : node.color || pal.node
-
-          return (
-            <GraphNode3D
-              key={node.id}
-              node={node}
-              color={color}
-              isSelected={isSelected}
-              isHovered={isHovered}
-              isActive={isActive}
-              pal={pal}
-              distVal={algoStep?.distances?.[node.id]}
-              onSelect={() => onSelect({ kind: 'node', id: node.id })}
-              onHover={(h) => setHoveredNodeId(h ? node.id : (id) => (id === node.id ? null : id))}
-            />
-          )
-        })}
       </Canvas>
+
+      {inlineEdit && (
+        <input
+          ref={inlineInputRef}
+          className="ge-inline-editor"
+          style={{ left: inlineEdit.x, top: inlineEdit.y }}
+          value={inlineEdit.value}
+          onChange={(e) => setInlineEdit({ ...inlineEdit, value: e.target.value })}
+          onBlur={commitInlineEdit}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              commitInlineEdit()
+            } else if (e.key === 'Escape') {
+              setInlineEdit(null)
+            }
+          }}
+          aria-label={inlineEdit.kind === 'node' ? 'Sửa nhãn đỉnh' : 'Sửa trọng số cạnh'}
+        />
+      )}
+
+      {props.tool === 'add-edge' && (
+        <div className="ge-mode-hint">
+          {pendingSourceId
+            ? `Đang nối từ "${pendingSourceId}" — nhấp đỉnh đích (Esc để hủy)`
+            : 'Nhấp vùng trống tạo đỉnh · Nhấp 2 đỉnh để nối cạnh trong 3D'}
+        </div>
+      )}
     </div>
   )
 }
