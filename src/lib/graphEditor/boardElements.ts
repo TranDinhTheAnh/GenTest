@@ -1,5 +1,5 @@
 import {
-  TEXT_SIZE_PX,
+  resolveTextSizePx,
   type BoardElement,
   type CodeBoardElement,
   type DsBoardElement,
@@ -81,7 +81,7 @@ export function getTextBoxSize(el: TextBoardElement): {
   lineHeight: number
   lines: string[]
 } {
-  const fontSize = TEXT_SIZE_PX[el.size] ?? 18
+  const fontSize = resolveTextSizePx(el.size)
   const lineHeight = Math.round(fontSize * 1.4)
   const lines = el.content.replace(/\r\n/g, '\n').split('\n')
   const safeLines = lines.length > 0 ? lines : ['']
@@ -109,8 +109,8 @@ export function getGridBoxSize(el: GridBoardElement): {
   const cellW = Math.max(GRID_CELL_W, maxLen * 9 + 20)
   const cellH = GRID_CELL_H
   const titleOffset = el.title ? 20 : 0
-  const indexRowOffset = el.showIndex ? GRID_INDEX_H : 0
-  const indexColOffset = el.showIndex ? GRID_INDEX_W : 0
+  const indexRowOffset = GRID_INDEX_H
+  const indexColOffset = GRID_INDEX_W
   const leftOffset = indexColOffset + 4
   const topOffset = titleOffset + indexRowOffset + 4
   const width = leftOffset + el.cols * cellW + 6
@@ -157,14 +157,14 @@ export function getDsBoxSize(el: DsBoardElement): {
     const cellH = DS_STACK_CELL_H
     const topPad = titleOffset + 18 // space for "Top" marker
     const ptrPad = hasPointers ? 56 : 0
-    const width = cellW + (el.showIndex ? 30 : 0) + ptrPad + 12
+    const width = cellW + 30 + ptrPad + 12
     const height = topPad + count * cellH + 8
     return { width, height, cellW, cellH, topOffset: topPad }
   }
 
   const cellW = Math.max(DS_CELL_W, maxItemLen * 9 + 22)
   const cellH = DS_CELL_H
-  const indexRow = el.showIndex ? 20 : 0
+  const indexRow = 20
   const ptrRow = hasPointers ? 26 : 0
   const queueLabelRow = el.dsKind === 'queue' || el.dsKind === 'deque' ? 18 : 0
   const topOffset = titleOffset + queueLabelRow + 4
@@ -219,7 +219,6 @@ export function cloneBoardElement(
     return {
       ...base,
       items: [...el.items],
-      highlights: el.highlights ? { ...el.highlights } : undefined,
       pointers: el.pointers ? { ...el.pointers } : undefined,
       customPointers: el.customPointers ? [...el.customPointers] : undefined,
     } as DsBoardElement
@@ -228,7 +227,6 @@ export function cloneBoardElement(
     return {
       ...base,
       cells: el.cells.map((row) => [...row]),
-      highlights: el.highlights ? { ...el.highlights } : undefined,
     } as GridBoardElement
   }
   return base as BoardElement

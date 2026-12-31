@@ -33,13 +33,13 @@ import {
 } from '../../lib/graphEditor/codeHighlight'
 import { recognizeInkShape } from '../../lib/graphEditor/shapeRecognizer'
 import {
-  CELL_HIGHLIGHT_COLORS,
+  DEFAULT_TEXT_SIZE_PX,
+  resolveTextSizePx,
   type AlgoStep,
   type BoardBackground,
   type BoardElement,
   type CanvasTool,
   type CodeBoardElement,
-  type CodeLang,
   type DsBoardElement,
   type GraphEdge,
   type GraphNode,
@@ -107,7 +107,13 @@ interface GraphCanvas2DProps {
   onMoveElements: (ids: string[], dx: number, dy: number) => void
   onResizeElement: (id: string, width: number, height: number) => void
   onUpdateElement: (el: BoardElement) => void
-  onAddText?: (x: number, y: number, content: string) => void
+  onAddText?: (x: number, y: number, content: string, color?: string, size?: TextSize) => void
+  textColor?: string
+  textSize?: number
+  onTextColorChange?: (color: string) => void
+  onTextSizeChange?: (size: number) => void
+  pendingCodeEditId?: string | null
+  onPendingCodeEditConsumed?: () => void
   onDuplicateElement?: (id: string) => void
   onDeleteElements?: (ids: string[]) => void
 }
@@ -249,6 +255,13 @@ export default function GraphCanvas2D({
   onResizeElement,
   onUpdateElement,
   onAddText,
+  textColor = 'adaptive',
+  textSize = DEFAULT_TEXT_SIZE_PX,
+  onTextColorChange,
+  onTextSizeChange,
+  pendingCodeEditId,
+  onPendingCodeEditConsumed,
+  onDeleteElements,
 }: GraphCanvas2DProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const svgRef = useRef<SVGSVGElement | null>(null)
@@ -402,16 +415,8 @@ export default function GraphCanvas2D({
     height: number
   } | null>(null)
 
-  // Floating inline editor for Code / DS / Text / DP Grid elements
+  // Floating inline editor for DS / DP Grid elements
   const [elementEdit, setElementEdit] = useState<
-    | {
-        kind: 'code'
-        id: string
-        lang: CodeLang
-        content: string
-        x: number
-        y: number
-      }
     | {
         kind: 'ds'
         id: string
@@ -419,23 +424,6 @@ export default function GraphCanvas2D({
         rawItems: string
         indexBase: 0 | 1
         showIndex: boolean
-        x: number
-        y: number
-      }
-    | {
-        kind: 'text-new'
-        worldX: number
-        worldY: number
-        content: string
-        x: number
-        y: number
-      }
-    | {
-        kind: 'text'
-        id: string
-        content: string
-        color: string
-        size: TextSize
         x: number
         y: number
       }
@@ -454,7 +442,7 @@ export default function GraphCanvas2D({
     | null
   >(null)
 
-  // Cell quick-edit popover (highlight color / pointer)
+  // Cell quick-edit popover (pointer label)
   const [dsCellEdit, setDsCellEdit] = useState<{
     id: string
     idx: number
@@ -469,21 +457,312 @@ export default function GraphCanvas2D({
     idx: number
     value: string
     fallbackValue: string
-    left: number
-    top: number
-    width: number
-    height: number
   } | null>(null)
   const dsCellInputRef = useRef<HTMLInputElement | null>(null)
+  const dsCellEditCommittedRef = useRef(false)
 
+  // In-place inline input for 2D Array / Grid cell
   const [gridCellEdit, setGridCellEdit] = useState<{
     id: string
     r: number
     c: number
     value: string
-    x: number
-    y: number
   } | null>(null)
+  const gridCellInputRef = useRef<HTMLInputElement | null>(null)
+  const gridEditCommittedRef = useRef(false)
+
+  // Persistent click-to-glow spotlight keys: `${ds.id}:${idx}` or `${grid.id}:${r},${c}`
+  const [glowCells, setGlowCells] = useState<Set<string>>(() => new Set())
+  const toggleGlowCell = useCallback((key: string) => {
+    setGlowCells((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }, [])
+
+  // Adobe-style inline canvas text editor (transparent borderless textarea on the board)
+  const [canvasTextEdit, setCanvasTextEdit] = useState<{
+    mode: 'new' | 'edit'
+    id?: string
+    worldX: number
+    worldY: number
+    content: string
+    scaleX: number
+    scaleY: number
+  } | null>(null)
+  const canvasTextInputRef = useRef<HTMLTextAreaElement | null>(null)
+  const textEditCommittedRef = useRef(false)
+  const textMeasureCanvasRef = useRef<HTMLCanvasElement | null>(null)
+
+  const measureInlineTextSize = useCallback((content: string, size: TextSize) => {
+    const fontSize = resolveTextSizePx(size)
+    const lineHeight = Math.round(fontSize * 1.4)
+    const lines = content.replace(/\r\n/g, '\n').split('\n')
+    const safeLines = lines.length > 0 ? lines : ['']
+    let maxW = 24
+    if (typeof document !== 'undefined') {
+      if (!textMeasureCanvasRef.current) {
+        textMeasureCanvasRef.current = document.createElement('canvas')
+      }
+      const ctx = textMeasureCanvasRef.current.getContext('2d')
+      if (ctx) {
+        ctx.font = `500 ${fontSize}px "Be Vietnam Pro", system-ui, sans-serif`
+        for (const line of safeLines) {
+          const w = ctx.measureText(line || ' ').width
+          if (w > maxW) maxW = w
+        }
+      }
+    }
+    return {
+      width: Math.max(24, Math.ceil(maxW) + 14),
+      height: Math.max(lineHeight, safeLines.length * lineHeight),
+      fontSize,
+      lineHeight,
+    }
+  }, [])
+
+  const openInlineTextEdit = useCallback(
+    (target: TextBoardElement) => {
+      const { sx, sy } = getElementScale(target)
+      setDsCellEdit(null)
+      setGridCellEdit(null)
+      setElementEdit(null)
+      textEditCommittedRef.current = false
+      onTextColorChange?.(target.color)
+      onTextSizeChange?.(resolveTextSizePx(target.size))
+      setCanvasTextEdit({
+        mode: 'edit',
+        id: target.id,
+        worldX: target.x,
+        worldY: target.y,
+        content: target.content,
+        scaleX: sx,
+        scaleY: sy,
+      })
+    },
+    [onTextColorChange, onTextSizeChange],
+  )
+
+  const commitCanvasTextEdit = useCallback(() => {
+    if (!canvasTextEdit || textEditCommittedRef.current) return
+    textEditCommittedRef.current = true
+    const content = canvasTextEdit.content.replace(/\s+$/, '')
+    if (canvasTextEdit.mode === 'new') {
+      if (content.trim()) {
+        onAddText?.(
+          canvasTextEdit.worldX,
+          canvasTextEdit.worldY,
+          content,
+          textColor,
+          textSize,
+        )
+      }
+    } else if (canvasTextEdit.id) {
+      if (!content.trim()) {
+        onDeleteElements?.([canvasTextEdit.id])
+      } else {
+        const target = elements.find((x) => x.id === canvasTextEdit.id) as
+          | TextBoardElement
+          | undefined
+        if (
+          target &&
+          (target.content !== content ||
+            target.color !== textColor ||
+            resolveTextSizePx(target.size) !== textSize)
+        ) {
+          onUpdateElement({
+            ...target,
+            content,
+            color: textColor,
+            size: textSize,
+          })
+        }
+      }
+    }
+    setCanvasTextEdit(null)
+  }, [canvasTextEdit, elements, onAddText, onDeleteElements, onUpdateElement, textColor, textSize])
+
+  // Auto-focus inline canvas textarea when opened
+  useEffect(() => {
+    if (!canvasTextEdit) return
+    const el = canvasTextInputRef.current
+    if (!el) return
+    const raf = requestAnimationFrame(() => {
+      el.focus()
+      const end = el.value.length
+      try {
+        el.setSelectionRange(end, end)
+      } catch {
+        // ignore if element cannot set selection range
+      }
+    })
+    return () => cancelAnimationFrame(raf)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canvasTextEdit?.mode, canvasTextEdit?.id, canvasTextEdit?.worldX, canvasTextEdit?.worldY])
+
+  // Inline IDE-style code editor overlaid directly on the SVG code card
+  const [canvasCodeEdit, setCanvasCodeEdit] = useState<{
+    id: string
+    content: string
+    initialContent: string
+  } | null>(null)
+  const canvasCodeInputRef = useRef<HTMLTextAreaElement | null>(null)
+  const codeEditCommittedRef = useRef(false)
+
+  const openInlineCodeEdit = useCallback((target: CodeBoardElement) => {
+    setDsCellEdit(null)
+    setGridCellEdit(null)
+    setElementEdit(null)
+    setCanvasTextEdit(null)
+    codeEditCommittedRef.current = false
+    setCanvasCodeEdit({
+      id: target.id,
+      content: target.content,
+      initialContent: target.content,
+    })
+  }, [])
+
+  const commitCanvasCodeEdit = useCallback(() => {
+    if (!canvasCodeEdit || codeEditCommittedRef.current) return
+    codeEditCommittedRef.current = true
+    const content = canvasCodeEdit.content.replace(/\s+$/, '')
+    if (!content.trim()) {
+      // Keep newly created empty code cards so users can drag/position them before typing;
+      // only auto-delete if an existing non-empty code card was cleared completely.
+      if (canvasCodeEdit.initialContent.trim()) {
+        onDeleteElements?.([canvasCodeEdit.id])
+      }
+    } else if (content !== canvasCodeEdit.initialContent) {
+      const target = elements.find((x) => x.id === canvasCodeEdit.id) as
+        | CodeBoardElement
+        | undefined
+      if (target) {
+        onUpdateElement({
+          ...target,
+          lang: 'cpp',
+          content,
+        })
+      }
+    }
+    setCanvasCodeEdit(null)
+  }, [canvasCodeEdit, elements, onDeleteElements, onUpdateElement])
+
+  // Auto-open newly inserted code card for immediate typing
+  useEffect(() => {
+    if (!pendingCodeEditId) return
+    const target = elements.find(
+      (x): x is CodeBoardElement => x.id === pendingCodeEditId && x.kind === 'code',
+    )
+    if (!target) return
+    const raf = requestAnimationFrame(() => {
+      openInlineCodeEdit(target)
+      onPendingCodeEditConsumed?.()
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [pendingCodeEditId, elements, openInlineCodeEdit, onPendingCodeEditConsumed])
+
+  // Auto-focus inline code textarea when opened
+  useEffect(() => {
+    if (!canvasCodeEdit?.id) return
+    const el = canvasCodeInputRef.current
+    if (!el) return
+    const raf = requestAnimationFrame(() => {
+      el.focus()
+      const end = el.value.length
+      try {
+        el.setSelectionRange(end, end)
+      } catch {
+        // ignore if element cannot set selection range
+      }
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [canvasCodeEdit?.id])
+
+  const [stackPopAnim, setStackPopAnim] = useState<{
+    id: string
+    idx: number
+    dir: 'up' | 'left' | 'right'
+  } | null>(null)
+  const stackPopTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (stackPopTimerRef.current !== null) {
+        window.clearTimeout(stackPopTimerRef.current)
+      }
+    }
+  }, [])
+
+  const triggerDsPop = useCallback(
+    (dsEl: DsBoardElement, side: 'top' | 'front' | 'back') => {
+      if (dsEl.items.length <= 1 || stackPopAnim?.id === dsEl.id) return
+      const targetId = dsEl.id
+      const popIdx = side === 'front' ? 0 : dsEl.items.length - 1
+      const dir = side === 'front' ? 'left' : side === 'back' ? 'right' : 'up'
+      setDsCellEdit(null)
+      setDsCellInlineEdit(null)
+      setStackPopAnim({ id: targetId, idx: popIdx, dir })
+      if (stackPopTimerRef.current !== null) {
+        window.clearTimeout(stackPopTimerRef.current)
+      }
+      stackPopTimerRef.current = window.setTimeout(() => {
+        stackPopTimerRef.current = null
+        const latest = elementsRef.current.find(
+          (x): x is DsBoardElement => x.id === targetId && x.kind === 'ds',
+        )
+        if (latest && latest.items.length > 1) {
+          const nextItems =
+            side === 'front' ? latest.items.slice(1) : latest.items.slice(0, -1)
+          const nextPtr: Record<number, string> = {}
+          if (latest.pointers) {
+            for (const [k, v] of Object.entries(latest.pointers)) {
+              const i = Number(k)
+              if (side === 'front') {
+                if (i > 0) nextPtr[i - 1] = v
+              } else if (i < nextItems.length) {
+                nextPtr[i] = v
+              }
+            }
+          }
+          onUpdateElement({
+            ...latest,
+            items: nextItems,
+            pointers: Object.keys(nextPtr).length ? nextPtr : undefined,
+          })
+          setGlowCells((prev) => {
+            const prefix = `${targetId}:`
+            const next = new Set<string>()
+            for (const key of prev) {
+              if (!key.startsWith(prefix)) {
+                next.add(key)
+                continue
+              }
+              const i = Number(key.slice(prefix.length))
+              if (side === 'front') {
+                if (i > 0) next.add(`${prefix}${i - 1}`)
+              } else if (i < nextItems.length) {
+                next.add(key)
+              }
+            }
+            return next
+          })
+        }
+        setStackPopAnim(null)
+      }, 450)
+    },
+    [onUpdateElement, stackPopAnim?.id],
+  )
+
+  useEffect(() => {
+    if (!gridCellEdit) return
+    const raf = window.requestAnimationFrame(() => {
+      gridCellInputRef.current?.focus()
+      gridCellInputRef.current?.select()
+    })
+    return () => window.cancelAnimationFrame(raf)
+  }, [gridCellEdit?.id, gridCellEdit?.r, gridCellEdit?.c])
 
   const dsCellClickRef = useRef<{ id: string; idx: number; startClientX: number; startClientY: number } | null>(null)
   const gridCellClickRef = useRef<{ id: string; r: number; c: number; startClientX: number; startClientY: number } | null>(null)
@@ -896,41 +1175,40 @@ export default function GraphCanvas2D({
 
   const openDsCellInlineEdit = useCallback(
     (ds: DsBoardElement, idx: number) => {
-      const { cellW, cellH, topOffset } = getDsBoxSize(ds)
-      const { sx, sy } = getElementScale(ds)
-      const count = Math.max(1, ds.items.length)
-      let localX = 0
-      let localY = 0
-      if (ds.dsKind === 'stack') {
-        const revIdx = count - 1 - idx
-        localX = 6
-        localY = topOffset + revIdx * cellH
-      } else {
-        localX = 4 + idx * cellW
-        localY = topOffset
-      }
-      const p1 = worldToContainerPx(ds.x + localX * sx, ds.y + localY * sy)
-      const p2 = worldToContainerPx(ds.x + (localX + cellW) * sx, ds.y + (localY + cellH) * sy)
       const val = ds.items[idx] ?? ''
       setDsCellEdit(null)
       setGridCellEdit(null)
       setElementEdit(null)
+      dsCellEditCommittedRef.current = false
       setDsCellInlineEdit({
         id: ds.id,
         idx,
         value: val,
         fallbackValue: val,
-        left: p1.x,
-        top: p1.y,
-        width: Math.max(36, p2.x - p1.x),
-        height: Math.max(28, p2.y - p1.y),
       })
     },
-    [worldToContainerPx],
+    [],
+  )
+
+  const openGridCellInlineEdit = useCallback(
+    (g: GridBoardElement, r: number, c: number) => {
+      setDsCellEdit(null)
+      setDsCellInlineEdit(null)
+      setElementEdit(null)
+      gridEditCommittedRef.current = false
+      setGridCellEdit({
+        id: g.id,
+        r,
+        c,
+        value: g.cells[r]?.[c] ?? '',
+      })
+    },
+    [],
   )
 
   const commitDsCellInlineEdit = useCallback(() => {
-    if (!dsCellInlineEdit) return
+    if (!dsCellInlineEdit || dsCellEditCommittedRef.current) return
+    dsCellEditCommittedRef.current = true
     const target = elementsRef.current.find((x) => x.id === dsCellInlineEdit.id) as
       | DsBoardElement
       | undefined
@@ -1027,22 +1305,34 @@ export default function GraphCanvas2D({
       return
     }
 
-    // Text tool: click anywhere to open floating inline text editor
+    // Text tool: click existing text to edit inline, otherwise start new inline text at cursor
     if (tool === 'text') {
       if (e.button !== 0 && e.pointerType !== 'pen') return
       e.preventDefault()
       e.stopPropagation()
+      commitCanvasTextEdit()
       const pt = clientToWorld(e.clientX, e.clientY)
-      const pos = worldToContainerPx(pt.x, pt.y)
+      // Check top-most unlocked text element under cursor
+      for (let i = elements.length - 1; i >= 0; i--) {
+        const el = elements[i]
+        if (el.kind !== 'text' || el.locked) continue
+        const b = getBoardElementBounds(el)
+        if (pt.x >= b.minX && pt.x <= b.maxX && pt.y >= b.minY && pt.y <= b.maxY) {
+          openInlineTextEdit(el)
+          return
+        }
+      }
       setDsCellEdit(null)
       setGridCellEdit(null)
-      setElementEdit({
-        kind: 'text-new',
+      setElementEdit(null)
+      textEditCommittedRef.current = false
+      setCanvasTextEdit({
+        mode: 'new',
         worldX: Math.round(pt.x),
         worldY: Math.round(pt.y),
         content: '',
-        x: Math.max(12, Math.min(pos.x, (wrapRef.current?.clientWidth ?? 800) - 240)),
-        y: Math.max(12, Math.min(pos.y, (wrapRef.current?.clientHeight ?? 600) - 140)),
+        scaleX: 1,
+        scaleY: 1,
       })
       return
     }
@@ -1433,29 +1723,28 @@ export default function GraphCanvas2D({
       } else {
         // Short click on a DS or DP Grid cell -> open quick cell popover
         if (dsCellClickRef.current) {
-          const { id, idx, startClientX, startClientY } = dsCellClickRef.current
+          const { id, idx, startClientX } = dsCellClickRef.current
           dsCellClickRef.current = null
           const el = elementsRef.current.find((x) => x.id === id) as DsBoardElement | undefined
           const rect = wrapRef.current?.getBoundingClientRect()
           if (el && rect) {
-            const bounds = getBoardElementBounds(el)
-            const tl = worldToContainerPx(bounds.minX, bounds.minY)
-            const br = worldToContainerPx(bounds.maxX, bounds.maxY)
-            const popW = 220
-            const popH = 122
-            let popX = Math.max(12, Math.min(startClientX - rect.left - 80, rect.width - popW - 12))
-            let popY: number
-            if (el.dsKind === 'stack') {
-              const rightRoom = rect.width - (br.x + 12)
-              if (rightRoom >= popW) {
-                popX = br.x + 12
-              } else {
-                popX = Math.max(12, tl.x - popW - 12)
-              }
-              popY = Math.max(12, Math.min(startClientY - rect.top - 40, rect.height - popH - 12))
+            setGridCellEdit(null)
+            setDsCellInlineEdit(null)
+            const key = `${id}:${idx}`
+            const wasGlowing = glowCells.has(key)
+            toggleGlowCell(key)
+            if (el.dsKind === 'stack' || wasGlowing) {
+              setDsCellEdit(null)
             } else {
+              const bounds = getBoardElementBounds(el)
+              const tl = worldToContainerPx(bounds.minX, bounds.minY)
+              const br = worldToContainerPx(bounds.maxX, bounds.maxY)
+              const popW = 220
+              const popH = 122
+              const popX = Math.max(12, Math.min(startClientX - rect.left - 80, rect.width - popW - 12))
               const belowY = br.y + 12
               const aboveY = tl.y - popH - 52 // keep clear of floating quick bar above array
+              let popY: number
               if (belowY + popH <= rect.height - 12) {
                 popY = belowY
               } else if (aboveY >= 12) {
@@ -1463,32 +1752,21 @@ export default function GraphCanvas2D({
               } else {
                 popY = Math.max(12, Math.min(belowY, rect.height - popH - 12))
               }
+              setDsCellEdit({
+                id,
+                idx,
+                ptrInput: el.pointers?.[idx] ?? '',
+                x: Math.round(popX),
+                y: Math.round(popY),
+              })
             }
-            setGridCellEdit(null)
-            setDsCellInlineEdit(null)
-            setDsCellEdit({
-              id,
-              idx,
-              ptrInput: el.pointers?.[idx] ?? '',
-              x: Math.round(popX),
-              y: Math.round(popY),
-            })
           }
         } else if (gridCellClickRef.current) {
-          const { id, r, c, startClientX, startClientY } = gridCellClickRef.current
+          const { id, r, c } = gridCellClickRef.current
           gridCellClickRef.current = null
           const el = elementsRef.current.find((x) => x.id === id) as GridBoardElement | undefined
-          const rect = wrapRef.current?.getBoundingClientRect()
-          if (el && rect) {
-            setDsCellEdit(null)
-            setGridCellEdit({
-              id,
-              r,
-              c,
-              value: el.cells[r]?.[c] ?? '',
-              x: Math.max(12, Math.min(startClientX - rect.left - 80, rect.width - 230)),
-              y: Math.max(12, Math.min(startClientY - rect.top + 18, rect.height - 150)),
-            })
+          if (el) {
+            toggleGlowCell(`${id}:${r},${c}`)
           }
         }
       }
@@ -2081,15 +2359,7 @@ export default function GraphCanvas2D({
                   setDsCellEdit(null)
                   setGridCellEdit(null)
                   if (target.kind === 'code') {
-                    const pos = worldToContainerPx(target.x, target.y)
-                    setElementEdit({
-                      kind: 'code',
-                      id: target.id,
-                      lang: target.lang,
-                      content: target.content,
-                      x: Math.max(12, Math.min(pos.x, (wrapRef.current?.clientWidth ?? 800) - 300)),
-                      y: Math.max(12, Math.min(pos.y, (wrapRef.current?.clientHeight ?? 600) - 210)),
-                    })
+                    openInlineCodeEdit(target)
                   } else if (target.kind === 'ds') {
                     const pos = worldToContainerPx(target.x, target.y)
                     setElementEdit({
@@ -2103,16 +2373,7 @@ export default function GraphCanvas2D({
                       y: Math.max(12, Math.min(pos.y, (wrapRef.current?.clientHeight ?? 600) - 180)),
                     })
                   } else if (target.kind === 'text') {
-                    const pos = worldToContainerPx(target.x, target.y)
-                    setElementEdit({
-                      kind: 'text',
-                      id: target.id,
-                      content: target.content,
-                      color: target.color,
-                      size: target.size,
-                      x: Math.max(12, Math.min(pos.x, (wrapRef.current?.clientWidth ?? 800) - 260)),
-                      y: Math.max(12, Math.min(pos.y, (wrapRef.current?.clientHeight ?? 600) - 170)),
-                    })
+                    openInlineTextEdit(target)
                   } else if (target.kind === 'dp-grid') {
                     const pos = worldToContainerPx(target.x, target.y)
                     setElementEdit({
@@ -2177,6 +2438,9 @@ export default function GraphCanvas2D({
 
                 if (effectiveEl.kind === 'text') {
                   const tEl = effectiveEl as TextBoardElement
+                  if (canvasTextEdit?.mode === 'edit' && canvasTextEdit.id === tEl.id) {
+                    return null
+                  }
                   const { fontSize, lineHeight, lines } = getTextBoxSize(tEl)
                   const { sx, sy } = getElementScale(tEl)
                   const textTransform =
@@ -2251,8 +2515,7 @@ export default function GraphCanvas2D({
                           {g.title}
                         </text>
                       )}
-                      {g.showIndex &&
-                        Array.from({ length: g.cols }, (_, ci) => (
+                      {Array.from({ length: g.cols }, (_, ci) => (
                           <text
                             key={`col-${ci}`}
                             x={g.x + leftOffset + ci * cellW + cellW / 2}
@@ -2263,11 +2526,10 @@ export default function GraphCanvas2D({
                             fontFamily='"IBM Plex Mono", Consolas, monospace'
                             fill={mutedColor}
                           >
-                            {ci + g.indexBase}
+                            {ci + 1}
                           </text>
                         ))}
-                      {g.showIndex &&
-                        Array.from({ length: g.rows }, (_, ri) => (
+                      {Array.from({ length: g.rows }, (_, ri) => (
                           <text
                             key={`row-${ri}`}
                             x={g.x + leftOffset - GRID_INDEX_W / 2}
@@ -2278,30 +2540,21 @@ export default function GraphCanvas2D({
                             fontFamily='"IBM Plex Mono", Consolas, monospace'
                             fill={mutedColor}
                           >
-                            {ri + g.indexBase}
+                            {ri + 1}
                           </text>
                         ))}
                       {g.cells.map((row, ri) =>
                         row.map((val, ci) => {
                           const rx = g.x + leftOffset + ci * cellW
                           const ry = g.y + topOffset + ri * cellH
-                          const hlKey = g.highlights?.[`${ri},${ci}`] ?? ''
-                          const hlMeta = hlKey
-                            ? CELL_HIGHLIGHT_COLORS.find((c) => c.value === hlKey)
-                            : undefined
-                          const fill = hlMeta
-                            ? theme === 'dark'
-                              ? hlMeta.darkBg
-                              : hlMeta.lightBg
-                            : boxFill
-                          const stroke = hlMeta
-                            ? theme === 'dark'
-                              ? hlMeta.darkBorder
-                              : hlMeta.lightBorder
-                            : boxStroke
+                          const fill = boxFill
+                          const stroke = boxStroke
                           return (
                             <g
                               key={`${ri}-${ci}`}
+                              className={`ge-ds-cell${
+                                glowCells.has(`${g.id}:${ri},${ci}`) ? ' is-active' : ''
+                              }`}
                               onPointerDown={(e) => {
                                 if (tool === 'ink-select' && !spaceHeld && !isLocked) {
                                   gridCellClickRef.current = {
@@ -2313,6 +2566,12 @@ export default function GraphCanvas2D({
                                   }
                                 }
                               }}
+                              onDoubleClick={(e) => {
+                                if (tool !== 'ink-select' || spaceHeld || isLocked) return
+                                e.stopPropagation()
+                                gridCellClickRef.current = null
+                                openGridCellInlineEdit(g, ri, ci)
+                              }}
                             >
                               <rect
                                 x={rx}
@@ -2321,20 +2580,22 @@ export default function GraphCanvas2D({
                                 height={cellH}
                                 fill={fill}
                                 stroke={stroke}
-                                strokeWidth={hlMeta ? 1.8 : 1.2}
+                                strokeWidth={1.2}
                               />
-                              <text
-                                x={rx + cellW / 2}
-                                y={ry + cellH / 2}
-                                textAnchor="middle"
-                                dominantBaseline="central"
-                                fontSize={13}
-                                fontWeight="600"
-                                fontFamily='"IBM Plex Mono", Consolas, monospace'
-                                fill={textColor}
-                              >
-                                {val}
-                              </text>
+                              {!(gridCellEdit?.id === g.id && gridCellEdit.r === ri && gridCellEdit.c === ci) && (
+                                <text
+                                  x={rx + cellW / 2}
+                                  y={ry + cellH / 2}
+                                  textAnchor="middle"
+                                  dominantBaseline="central"
+                                  fontSize={13}
+                                  fontWeight="600"
+                                  fontFamily='"IBM Plex Mono", Consolas, monospace'
+                                  fill={textColor}
+                                >
+                                  {val}
+                                </text>
+                              )}
                             </g>
                           )
                         }),
@@ -2344,7 +2605,11 @@ export default function GraphCanvas2D({
                 }
 
                 if (effectiveEl.kind === 'code') {
-                  const { width, height, lineHeight, fontSize, lines } = getCodeBoxSize(effectiveEl)
+                  const codeForRender =
+                    canvasCodeEdit?.id === effectiveEl.id
+                      ? { ...effectiveEl, content: canvasCodeEdit.content }
+                      : effectiveEl
+                  const { width, height, lineHeight, fontSize, lines } = getCodeBoxSize(codeForRender)
                   const { sx, sy } = getElementScale(effectiveEl)
                   const codeTransform =
                     sx !== 1 || sy !== 1
@@ -2473,27 +2738,36 @@ export default function GraphCanvas2D({
                           const revIdx = items.length - 1 - idx
                           const ry = ds.y + topOffset + revIdx * cellH
                           const rx = ds.x + 6
-                          const displayIdx = idx + ds.indexBase
-                          const hlKey = ds.highlights?.[idx] ?? ''
-                          const hlMeta = hlKey
-                            ? CELL_HIGHLIGHT_COLORS.find((c) => c.value === hlKey)
-                            : undefined
-                          const cellFill = hlMeta
-                            ? theme === 'dark'
-                              ? hlMeta.darkBg
-                              : hlMeta.lightBg
-                            : boxFill
-                          const cellStroke = hlMeta
-                            ? theme === 'dark'
-                              ? hlMeta.darkBorder
-                              : hlMeta.lightBorder
-                            : boxStroke
+                          const displayIdx = idx + 1
+                          const cellFill = boxFill
+                          const cellStroke = boxStroke
                           const ptrLabel = ds.pointers?.[idx]
+                          const isPopping =
+                            stackPopAnim?.id === ds.id && stackPopAnim.idx === idx
+                          const popClass = isPopping
+                            ? stackPopAnim?.dir === 'left'
+                              ? 'ge-deque-cell--pop-left'
+                              : stackPopAnim?.dir === 'right'
+                                ? 'ge-deque-cell--pop-right'
+                                : 'ge-stack-cell--popping'
+                            : undefined
+                          const effectiveFill = isPopping
+                            ? theme === 'dark'
+                              ? 'rgba(239,68,68,0.34)'
+                              : 'rgba(239,68,68,0.22)'
+                            : cellFill
+                          const effectiveStroke = isPopping
+                            ? theme === 'dark'
+                              ? '#f87171'
+                              : '#dc2626'
+                            : cellStroke
+                          const isCellFocused = glowCells.has(`${ds.id}:${idx}`)
                           return (
                             <g
                               key={idx}
+                              className={popClass ?? (isCellFocused ? 'ge-ds-cell is-active' : 'ge-ds-cell')}
                               onPointerDown={(e) => {
-                                if (tool === 'ink-select' && !spaceHeld && !isLocked) {
+                                if (tool === 'ink-select' && !spaceHeld && !isLocked && !isPopping) {
                                   dsCellClickRef.current = {
                                     id: ds.id,
                                     idx,
@@ -2503,7 +2777,7 @@ export default function GraphCanvas2D({
                                 }
                               }}
                               onDoubleClick={(e) => {
-                                if (tool !== 'ink-select' || spaceHeld || isLocked) return
+                                if (tool !== 'ink-select' || spaceHeld || isLocked || isPopping) return
                                 e.stopPropagation()
                                 dsCellClickRef.current = null
                                 openDsCellInlineEdit(ds, idx)
@@ -2514,37 +2788,37 @@ export default function GraphCanvas2D({
                                 y={ry}
                                 width={cellW}
                                 height={cellH}
-                                fill={cellFill}
-                                stroke={cellStroke}
-                                strokeWidth={hlMeta ? 1.9 : 1.4}
+                                fill={effectiveFill}
+                                stroke={effectiveStroke}
+                                strokeWidth={isPopping ? 1.9 : 1.4}
                               />
-                              <text
-                                x={rx + cellW / 2}
-                                y={ry + cellH / 2}
-                                textAnchor="middle"
-                                dominantBaseline="central"
-                                fontSize={14}
-                                fontWeight="600"
-                                fontFamily='"IBM Plex Mono", Consolas, monospace'
-                                fill={textColor}
-                              >
-                                {item}
-                              </text>
-                              {ds.showIndex && (
+                              {!(dsCellInlineEdit?.id === ds.id && dsCellInlineEdit.idx === idx) && (
                                 <text
-                                  x={rx + cellW + 8}
+                                  x={rx + cellW / 2}
                                   y={ry + cellH / 2}
+                                  textAnchor="middle"
                                   dominantBaseline="central"
-                                  fontSize={11}
+                                  fontSize={14}
+                                  fontWeight="600"
                                   fontFamily='"IBM Plex Mono", Consolas, monospace'
-                                  fill={mutedColor}
+                                  fill={textColor}
                                 >
-                                  {displayIdx}
+                                  {item}
                                 </text>
                               )}
+                              <text
+                                x={rx + cellW + 8}
+                                y={ry + cellH / 2}
+                                dominantBaseline="central"
+                                fontSize={11}
+                                fontFamily='"IBM Plex Mono", Consolas, monospace'
+                                fill={mutedColor}
+                              >
+                                {displayIdx}
+                              </text>
                               {ptrLabel && (
                                 <text
-                                  x={rx + cellW + (ds.showIndex ? 26 : 10)}
+                                  x={rx + cellW + 26}
                                   y={ry + cellH / 2}
                                   dominantBaseline="central"
                                   fontSize={15}
@@ -2592,34 +2866,43 @@ export default function GraphCanvas2D({
                               fontFamily='"IBM Plex Mono", Consolas, monospace'
                               fill={mutedColor}
                             >
-                              Rear
+                              Back
                             </text>
                           </>
                         )}
                         {items.map((item, idx) => {
                           const rx = ds.x + 4 + idx * cellW
                           const ry = ds.y + topOffset
-                          const displayIdx = idx + ds.indexBase
-                          const hlKey = ds.highlights?.[idx] ?? ''
-                          const hlMeta = hlKey
-                            ? CELL_HIGHLIGHT_COLORS.find((c) => c.value === hlKey)
-                            : undefined
-                          const cellFill = hlMeta
-                            ? theme === 'dark'
-                              ? hlMeta.darkBg
-                              : hlMeta.lightBg
-                            : boxFill
-                          const cellStroke = hlMeta
-                            ? theme === 'dark'
-                              ? hlMeta.darkBorder
-                              : hlMeta.lightBorder
-                            : boxStroke
+                          const displayIdx = idx + 1
+                          const cellFill = boxFill
+                          const cellStroke = boxStroke
                           const ptrLabel = ds.pointers?.[idx]
+                          const isPopping =
+                            stackPopAnim?.id === ds.id && stackPopAnim.idx === idx
+                          const popClass = isPopping
+                            ? stackPopAnim?.dir === 'left'
+                              ? 'ge-deque-cell--pop-left'
+                              : stackPopAnim?.dir === 'right'
+                                ? 'ge-deque-cell--pop-right'
+                                : 'ge-stack-cell--popping'
+                            : undefined
+                          const effectiveFill = isPopping
+                            ? theme === 'dark'
+                              ? 'rgba(239,68,68,0.34)'
+                              : 'rgba(239,68,68,0.22)'
+                            : cellFill
+                          const effectiveStroke = isPopping
+                            ? theme === 'dark'
+                              ? '#f87171'
+                              : '#dc2626'
+                            : cellStroke
+                          const isCellFocused = glowCells.has(`${ds.id}:${idx}`)
                           return (
                             <g
                               key={idx}
+                              className={popClass ?? (isCellFocused ? 'ge-ds-cell is-active' : 'ge-ds-cell')}
                               onPointerDown={(e) => {
-                                if (tool === 'ink-select' && !spaceHeld && !isLocked) {
+                                if (tool === 'ink-select' && !spaceHeld && !isLocked && !isPopping) {
                                   dsCellClickRef.current = {
                                     id: ds.id,
                                     idx,
@@ -2629,7 +2912,7 @@ export default function GraphCanvas2D({
                                 }
                               }}
                               onDoubleClick={(e) => {
-                                if (tool !== 'ink-select' || spaceHeld || isLocked) return
+                                if (tool !== 'ink-select' || spaceHeld || isLocked || isPopping) return
                                 e.stopPropagation()
                                 dsCellClickRef.current = null
                                 openDsCellInlineEdit(ds, idx)
@@ -2640,38 +2923,38 @@ export default function GraphCanvas2D({
                                 y={ry}
                                 width={cellW}
                                 height={cellH}
-                                fill={cellFill}
-                                stroke={cellStroke}
-                                strokeWidth={hlMeta ? 1.9 : 1.4}
+                                fill={effectiveFill}
+                                stroke={effectiveStroke}
+                                strokeWidth={isPopping ? 1.9 : 1.4}
                               />
-                              <text
-                                x={rx + cellW / 2}
-                                y={ry + cellH / 2}
-                                textAnchor="middle"
-                                dominantBaseline="central"
-                                fontSize={14}
-                                fontWeight="600"
-                                fontFamily='"IBM Plex Mono", Consolas, monospace'
-                                fill={textColor}
-                              >
-                                {item}
-                              </text>
-                              {ds.showIndex && (
+                              {!(dsCellInlineEdit?.id === ds.id && dsCellInlineEdit.idx === idx) && (
                                 <text
                                   x={rx + cellW / 2}
-                                  y={ry + cellH + 13}
+                                  y={ry + cellH / 2}
                                   textAnchor="middle"
-                                  fontSize={11}
+                                  dominantBaseline="central"
+                                  fontSize={14}
+                                  fontWeight="600"
                                   fontFamily='"IBM Plex Mono", Consolas, monospace'
-                                  fill={mutedColor}
+                                  fill={textColor}
                                 >
-                                  {displayIdx}
+                                  {item}
                                 </text>
                               )}
+                              <text
+                                x={rx + cellW / 2}
+                                y={ry + cellH + 13}
+                                textAnchor="middle"
+                                fontSize={11}
+                                fontFamily='"IBM Plex Mono", Consolas, monospace'
+                                fill={mutedColor}
+                              >
+                                {displayIdx}
+                              </text>
                               {ptrLabel && (
                                 <text
                                   x={rx + cellW / 2}
-                                  y={ry + cellH + (ds.showIndex ? 35 : 19)}
+                                  y={ry + cellH + 35}
                                   textAnchor="middle"
                                   fontSize={15}
                                   fontWeight="700"
@@ -2769,7 +3052,7 @@ export default function GraphCanvas2D({
             )}
 
             {/* Selected ink & elements bounding box */}
-            {selectedCombinedBounds && tool === 'ink-select' && (
+            {selectedCombinedBounds && tool === 'ink-select' && !canvasCodeEdit && !canvasTextEdit && (
               <rect
                 x={selectedCombinedBounds.minX - 6 + (inkMoveOffset?.dx ?? 0)}
                 y={selectedCombinedBounds.minY - 6 + (inkMoveOffset?.dy ?? 0)}
@@ -2784,8 +3067,8 @@ export default function GraphCanvas2D({
               />
             )}
 
-            {/* Element resize handles: hidden when element is locked */}
-            {singleSelectedElement && !singleSelectedElement.locked && tool === 'ink-select' && !spaceHeld && (() => {
+            {/* Element resize handles: hidden when element is locked or editing inline */}
+            {singleSelectedElement && !singleSelectedElement.locked && tool === 'ink-select' && !spaceHeld && !canvasCodeEdit && !canvasTextEdit && (() => {
               const eff =
                 resizePreview && resizePreview.id === singleSelectedElement.id
                   ? resizeBoardElement(singleSelectedElement, resizePreview.width, resizePreview.height)
@@ -2997,7 +3280,7 @@ export default function GraphCanvas2D({
       )}
 
       {/* Quick Action Bar above single selected element (Lock, Duplicate, Push/Pop, Delete) */}
-      {singleSelectedElement && tool === 'ink-select' && !spaceHeld && !elementEdit && (() => {
+      {singleSelectedElement && tool === 'ink-select' && !spaceHeld && !elementEdit && !canvasTextEdit && !canvasCodeEdit && (() => {
         const eff =
           resizePreview && resizePreview.id === singleSelectedElement.id
             ? resizeBoardElement(singleSelectedElement, resizePreview.width, resizePreview.height)
@@ -3031,14 +3314,7 @@ export default function GraphCanvas2D({
                   setGridCellEdit(null)
                   const pos = worldToContainerPx(target.x, target.y)
                   if (target.kind === 'code') {
-                    setElementEdit({
-                      kind: 'code',
-                      id: target.id,
-                      lang: target.lang,
-                      content: target.content,
-                      x: Math.max(12, Math.min(pos.x, (wrapRef.current?.clientWidth ?? 800) - 300)),
-                      y: Math.max(12, Math.min(pos.y, (wrapRef.current?.clientHeight ?? 600) - 210)),
-                    })
+                    openInlineCodeEdit(target)
                   } else if (target.kind === 'ds') {
                     setElementEdit({
                       kind: 'ds',
@@ -3051,15 +3327,7 @@ export default function GraphCanvas2D({
                       y: Math.max(12, Math.min(pos.y, (wrapRef.current?.clientHeight ?? 600) - 180)),
                     })
                   } else if (target.kind === 'text') {
-                    setElementEdit({
-                      kind: 'text',
-                      id: target.id,
-                      content: target.content,
-                      color: target.color,
-                      size: target.size,
-                      x: Math.max(12, Math.min(pos.x, (wrapRef.current?.clientWidth ?? 800) - 260)),
-                      y: Math.max(12, Math.min(pos.y, (wrapRef.current?.clientHeight ?? 600) - 170)),
-                    })
+                    openInlineTextEdit(target)
                   } else if (target.kind === 'dp-grid') {
                     setElementEdit({
                       kind: 'dp-grid',
@@ -3098,8 +3366,10 @@ export default function GraphCanvas2D({
                 <button
                   type="button"
                   className="ge-quick-btn"
+                  disabled={stackPopAnim?.id === dsEl.id}
                   title="Thêm phần tử lên đỉnh Stack (Push)"
                   onClick={() => {
+                    if (stackPopAnim?.id === dsEl.id) return
                     const updated: DsBoardElement = { ...dsEl, items: [...dsEl.items, '0'] }
                     onUpdateElement(updated)
                     openDsCellInlineEdit(updated, updated.items.length - 1)
@@ -3110,34 +3380,9 @@ export default function GraphCanvas2D({
                 <button
                   type="button"
                   className="ge-quick-btn"
-                  disabled={dsEl.items.length <= 1}
+                  disabled={dsEl.items.length <= 1 || stackPopAnim?.id === dsEl.id}
                   title="Xóa phần tử đỉnh Stack (Pop)"
-                  onClick={() => {
-                    if (dsEl.items.length <= 1) return
-                    const nextItems = dsEl.items.slice(0, -1)
-                    const nextHl: Record<number, string> = {}
-                    const nextPtr: Record<number, string> = {}
-                    if (dsEl.highlights) {
-                      for (const [k, v] of Object.entries(dsEl.highlights)) {
-                        const idx = Number(k)
-                        if (idx < nextItems.length) nextHl[idx] = v
-                      }
-                    }
-                    if (dsEl.pointers) {
-                      for (const [k, v] of Object.entries(dsEl.pointers)) {
-                        const idx = Number(k)
-                        if (idx < nextItems.length) nextPtr[idx] = v
-                      }
-                    }
-                    onUpdateElement({
-                      ...dsEl,
-                      items: nextItems,
-                      highlights: Object.keys(nextHl).length ? nextHl : undefined,
-                      pointers: Object.keys(nextPtr).length ? nextPtr : undefined,
-                    })
-                    setDsCellEdit(null)
-                    setDsCellInlineEdit(null)
-                  }}
+                  onClick={() => triggerDsPop(dsEl, 'top')}
                 >
                   − Pop
                 </button>
@@ -3149,15 +3394,11 @@ export default function GraphCanvas2D({
                 <button
                   type="button"
                   className="ge-quick-btn"
+                  disabled={stackPopAnim?.id === dsEl.id}
                   title="Thêm phần tử vào đầu Deque (Push Front)"
                   onClick={() => {
-                    const nextHl: Record<number, string> = {}
+                    if (stackPopAnim?.id === dsEl.id) return
                     const nextPtr: Record<number, string> = {}
-                    if (dsEl.highlights) {
-                      for (const [k, v] of Object.entries(dsEl.highlights)) {
-                        nextHl[Number(k) + 1] = v
-                      }
-                    }
                     if (dsEl.pointers) {
                       for (const [k, v] of Object.entries(dsEl.pointers)) {
                         nextPtr[Number(k) + 1] = v
@@ -3166,7 +3407,6 @@ export default function GraphCanvas2D({
                     const updated: DsBoardElement = {
                       ...dsEl,
                       items: ['0', ...dsEl.items],
-                      highlights: Object.keys(nextHl).length ? nextHl : undefined,
                       pointers: Object.keys(nextPtr).length ? nextPtr : undefined,
                     }
                     onUpdateElement(updated)
@@ -3178,34 +3418,9 @@ export default function GraphCanvas2D({
                 <button
                   type="button"
                   className="ge-quick-btn"
-                  disabled={dsEl.items.length <= 1}
+                  disabled={dsEl.items.length <= 1 || stackPopAnim?.id === dsEl.id}
                   title="Xóa phần tử đầu Deque (Pop Front)"
-                  onClick={() => {
-                    if (dsEl.items.length <= 1) return
-                    const nextItems = dsEl.items.slice(1)
-                    const nextHl: Record<number, string> = {}
-                    const nextPtr: Record<number, string> = {}
-                    if (dsEl.highlights) {
-                      for (const [k, v] of Object.entries(dsEl.highlights)) {
-                        const idx = Number(k)
-                        if (idx > 0) nextHl[idx - 1] = v
-                      }
-                    }
-                    if (dsEl.pointers) {
-                      for (const [k, v] of Object.entries(dsEl.pointers)) {
-                        const idx = Number(k)
-                        if (idx > 0) nextPtr[idx - 1] = v
-                      }
-                    }
-                    onUpdateElement({
-                      ...dsEl,
-                      items: nextItems,
-                      highlights: Object.keys(nextHl).length ? nextHl : undefined,
-                      pointers: Object.keys(nextPtr).length ? nextPtr : undefined,
-                    })
-                    setDsCellEdit(null)
-                    setDsCellInlineEdit(null)
-                  }}
+                  onClick={() => triggerDsPop(dsEl, 'front')}
                 >
                   − Front
                 </button>
@@ -3213,48 +3428,25 @@ export default function GraphCanvas2D({
                 <button
                   type="button"
                   className="ge-quick-btn"
-                  title="Thêm phần tử vào cuối Deque (Push Rear)"
+                  disabled={stackPopAnim?.id === dsEl.id}
+                  title="Thêm phần tử vào cuối Deque (Push Back)"
                   onClick={() => {
+                    if (stackPopAnim?.id === dsEl.id) return
                     const updated: DsBoardElement = { ...dsEl, items: [...dsEl.items, '0'] }
                     onUpdateElement(updated)
                     openDsCellInlineEdit(updated, updated.items.length - 1)
                   }}
                 >
-                  + Rear
+                  + Back
                 </button>
                 <button
                   type="button"
                   className="ge-quick-btn"
-                  disabled={dsEl.items.length <= 1}
-                  title="Xóa phần tử cuối Deque (Pop Rear)"
-                  onClick={() => {
-                    if (dsEl.items.length <= 1) return
-                    const nextItems = dsEl.items.slice(0, -1)
-                    const nextHl: Record<number, string> = {}
-                    const nextPtr: Record<number, string> = {}
-                    if (dsEl.highlights) {
-                      for (const [k, v] of Object.entries(dsEl.highlights)) {
-                        const idx = Number(k)
-                        if (idx < nextItems.length) nextHl[idx] = v
-                      }
-                    }
-                    if (dsEl.pointers) {
-                      for (const [k, v] of Object.entries(dsEl.pointers)) {
-                        const idx = Number(k)
-                        if (idx < nextItems.length) nextPtr[idx] = v
-                      }
-                    }
-                    onUpdateElement({
-                      ...dsEl,
-                      items: nextItems,
-                      highlights: Object.keys(nextHl).length ? nextHl : undefined,
-                      pointers: Object.keys(nextPtr).length ? nextPtr : undefined,
-                    })
-                    setDsCellEdit(null)
-                    setDsCellInlineEdit(null)
-                  }}
+                  disabled={dsEl.items.length <= 1 || stackPopAnim?.id === dsEl.id}
+                  title="Xóa phần tử cuối Deque (Pop Back)"
+                  onClick={() => triggerDsPop(dsEl, 'back')}
                 >
-                  − Rear
+                  − Back
                 </button>
               </>
             )}
@@ -3263,41 +3455,55 @@ export default function GraphCanvas2D({
       })()}
 
       {/* In-place inline input for double-clicked Array / Stack / Deque cell */}
-      {dsCellInlineEdit && (
-        <input
-          ref={dsCellInputRef}
-          type="text"
-          className="ge-ds-cell-input"
-          style={{
-            left: dsCellInlineEdit.left,
-            top: dsCellInlineEdit.top,
-            width: dsCellInlineEdit.width,
-            height: dsCellInlineEdit.height,
-          }}
-          value={dsCellInlineEdit.value}
-          onPointerDown={(e) => e.stopPropagation()}
-          onChange={(e) =>
-            setDsCellInlineEdit({ ...dsCellInlineEdit, value: e.target.value })
-          }
-          onBlur={commitDsCellInlineEdit}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault()
-              commitDsCellInlineEdit()
-            } else if (e.key === 'Escape') {
-              e.preventDefault()
-              setDsCellInlineEdit(null)
+      {dsCellInlineEdit && (() => {
+        const ds = elements.find((x) => x.id === dsCellInlineEdit.id) as DsBoardElement | undefined
+        if (!ds) return null
+        const { cellW, cellH, topOffset } = getDsBoxSize(ds)
+        const { sx, sy } = getElementScale(ds)
+        const count = Math.max(1, ds.items.length)
+        const localX = ds.dsKind === 'stack' ? 6 : 4 + dsCellInlineEdit.idx * cellW
+        const localY =
+          ds.dsKind === 'stack'
+            ? topOffset + (count - 1 - dsCellInlineEdit.idx) * cellH
+            : topOffset
+        const p1 = worldToContainerPx(ds.x + localX * sx, ds.y + localY * sy)
+        const p2 = worldToContainerPx(ds.x + (localX + cellW) * sx, ds.y + (localY + cellH) * sy)
+        return (
+          <input
+            ref={dsCellInputRef}
+            type="text"
+            className="ge-ds-cell-input"
+            style={{
+              left: p1.x,
+              top: p1.y,
+              width: Math.max(36, p2.x - p1.x),
+              height: Math.max(28, p2.y - p1.y),
+            }}
+            value={dsCellInlineEdit.value}
+            onPointerDown={(e) => e.stopPropagation()}
+            onChange={(e) =>
+              setDsCellInlineEdit({ ...dsCellInlineEdit, value: e.target.value })
             }
-          }}
-          aria-label="Sửa giá trị ô phần tử"
-        />
-      )}
+            onBlur={commitDsCellInlineEdit}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                commitDsCellInlineEdit()
+              } else if (e.key === 'Escape') {
+                e.preventDefault()
+                dsCellEditCommittedRef.current = true
+                setDsCellInlineEdit(null)
+              }
+            }}
+            aria-label="Sửa giá trị ô phần tử"
+          />
+        )
+      })()}
 
-      {/* Quick cell popover for Array / Stack / Deque: highlight + pointer label */}
+      {/* Quick cell popover for Array / Deque: pointer label */}
       {dsCellEdit && tool === 'ink-select' && selectedElementSet.has(dsCellEdit.id) && (() => {
         const ds = elements.find((x) => x.id === dsCellEdit.id) as DsBoardElement | undefined
-        if (!ds) return null
-        const currHl = ds.highlights?.[dsCellEdit.idx] ?? ''
+        if (!ds || ds.dsKind === 'stack') return null
         const currPtr = ds.pointers?.[dsCellEdit.idx] ?? ''
         const savedCustom = ds.customPointers ?? []
         const activePtrs = ds.pointers
@@ -3306,10 +3512,7 @@ export default function GraphCanvas2D({
               .filter(Boolean)
           : []
         const ptrChips = Array.from(new Set(['i', 'j', ...savedCustom, ...activePtrs]))
-        const updateCell = (nextHl: string, nextPtr: string) => {
-          const highlights = { ...(ds.highlights ?? {}) }
-          if (nextHl) highlights[dsCellEdit.idx] = nextHl
-          else delete highlights[dsCellEdit.idx]
+        const updateCell = (nextPtr: string) => {
           const pointers = { ...(ds.pointers ?? {}) }
           const trimmedPtr = nextPtr.trim()
           let nextCustom = savedCustom
@@ -3328,7 +3531,6 @@ export default function GraphCanvas2D({
           }
           onUpdateElement({
             ...ds,
-            highlights: Object.keys(highlights).length ? highlights : undefined,
             pointers: Object.keys(pointers).length ? pointers : undefined,
             customPointers: nextCustom.length ? nextCustom : undefined,
           })
@@ -3339,27 +3541,6 @@ export default function GraphCanvas2D({
             style={{ left: dsCellEdit.x, top: dsCellEdit.y }}
             onPointerDown={(e) => e.stopPropagation()}
           >
-            <div className="ge-cell-popover-row">
-              {CELL_HIGHLIGHT_COLORS.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  className={`ge-cell-swatch${currHl === c.value ? ' is-active' : ''}`}
-                  title={c.label}
-                  onClick={() => updateCell(c.value, currPtr)}
-                >
-                  <span
-                    style={{
-                      background: c.value
-                        ? theme === 'dark'
-                          ? c.darkBorder
-                          : c.lightBorder
-                        : 'transparent',
-                    }}
-                  />
-                </button>
-              ))}
-            </div>
             <div className="ge-cell-popover-row" style={{ flexWrap: 'wrap' }}>
               {ptrChips.map((lbl) => (
                 <button
@@ -3368,7 +3549,7 @@ export default function GraphCanvas2D({
                   className={`ge-ptr-chip${currPtr === lbl ? ' is-active' : ''}`}
                   onClick={() => {
                     const nextPtr = currPtr === lbl ? '' : lbl
-                    updateCell(currHl, nextPtr)
+                    updateCell(nextPtr)
                     setDsCellEdit({ ...dsCellEdit, ptrInput: nextPtr })
                   }}
                 >
@@ -3388,7 +3569,7 @@ export default function GraphCanvas2D({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault()
-                    updateCell(currHl, dsCellEdit.ptrInput)
+                    updateCell(dsCellEdit.ptrInput)
                   } else if (e.key === 'Escape') {
                     setDsCellEdit(null)
                   }
@@ -3397,7 +3578,7 @@ export default function GraphCanvas2D({
               <button
                 type="button"
                 className="ge-quick-btn is-primary"
-                onClick={() => updateCell(currHl, dsCellEdit.ptrInput)}
+                onClick={() => updateCell(dsCellEdit.ptrInput)}
               >
                 OK
               </button>
@@ -3406,218 +3587,263 @@ export default function GraphCanvas2D({
         )
       })()}
 
-      {/* Quick cell popover for DP Grid: value + highlight color */}
-      {gridCellEdit && tool === 'ink-select' && selectedElementSet.has(gridCellEdit.id) && (() => {
+      {/* In-place inline input for 2D Array / Grid cell */}
+      {gridCellEdit && (() => {
         const g = elements.find((x) => x.id === gridCellEdit.id) as GridBoardElement | undefined
         if (!g) return null
-        const key = `${gridCellEdit.r},${gridCellEdit.c}`
-        const currHl = g.highlights?.[key] ?? ''
-        const saveGridCell = (nextVal: string, nextHl: string) => {
+        const { cellW, cellH, leftOffset, topOffset } = getGridBoxSize(g)
+        const { sx, sy } = getElementScale(g)
+        const localX = leftOffset + gridCellEdit.c * cellW
+        const localY = topOffset + gridCellEdit.r * cellH
+        const p1 = worldToContainerPx(g.x + localX * sx, g.y + localY * sy)
+        const p2 = worldToContainerPx(
+          g.x + (localX + cellW) * sx,
+          g.y + (localY + cellH) * sy,
+        )
+        const saveGridCell = (nextVal: string): GridBoardElement => {
           const cells = g.cells.map((row, ri) =>
             ri === gridCellEdit.r
               ? row.map((v, ci) => (ci === gridCellEdit.c ? nextVal : v))
               : row,
           )
-          const highlights = { ...(g.highlights ?? {}) }
-          if (nextHl) highlights[key] = nextHl
-          else delete highlights[key]
-          onUpdateElement({
-            ...g,
-            cells,
-            highlights: Object.keys(highlights).length ? highlights : undefined,
-          })
+          const updated: GridBoardElement = { ...g, cells }
+          if ((g.cells[gridCellEdit.r]?.[gridCellEdit.c] ?? '') !== nextVal) {
+            onUpdateElement(updated)
+          }
+          return updated
         }
         return (
-          <div
-            className="ge-cell-popover"
-            style={{ left: gridCellEdit.x, top: gridCellEdit.y }}
+          <input
+            ref={gridCellInputRef}
+            type="text"
+            className="ge-ds-cell-input"
+            style={{
+              left: p1.x,
+              top: p1.y,
+              width: Math.max(32, p2.x - p1.x),
+              height: Math.max(26, p2.y - p1.y),
+            }}
+            value={gridCellEdit.value}
             onPointerDown={(e) => e.stopPropagation()}
-          >
-            <div className="ge-cell-popover-row">
-              <input
-                type="text"
-                className="ge-insert-input ge-mono"
-                autoFocus
-                value={gridCellEdit.value}
-                placeholder={`[${gridCellEdit.r + g.indexBase}][${gridCellEdit.c + g.indexBase}]`}
-                onChange={(e) => setGridCellEdit({ ...gridCellEdit, value: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    saveGridCell(gridCellEdit.value, currHl)
-                    setGridCellEdit(null)
-                  } else if (e.key === 'Escape') {
-                    setGridCellEdit(null)
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="ge-quick-btn is-primary"
-                onClick={() => {
-                  saveGridCell(gridCellEdit.value, currHl)
-                  setGridCellEdit(null)
-                }}
-              >
-                OK
-              </button>
-            </div>
-            <div className="ge-cell-popover-row">
-              {CELL_HIGHLIGHT_COLORS.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  className={`ge-cell-swatch${currHl === c.value ? ' is-active' : ''}`}
-                  title={c.label}
-                  onClick={() => saveGridCell(gridCellEdit.value, c.value)}
-                >
-                  <span
-                    style={{
-                      background: c.value
-                        ? theme === 'dark'
-                          ? c.darkBorder
-                          : c.lightBorder
-                        : 'transparent',
-                    }}
-                  />
-                </button>
-              ))}
-            </div>
-          </div>
+            onChange={(e) => setGridCellEdit({ ...gridCellEdit, value: e.target.value })}
+            onBlur={() => {
+              if (gridEditCommittedRef.current) return
+              gridEditCommittedRef.current = true
+              saveGridCell(gridCellEdit.value)
+              setGridCellEdit(null)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                if (gridEditCommittedRef.current) return
+                gridEditCommittedRef.current = true
+                saveGridCell(gridCellEdit.value)
+                setGridCellEdit(null)
+              } else if (e.key === 'Escape') {
+                e.preventDefault()
+                gridEditCommittedRef.current = true
+                setGridCellEdit(null)
+              } else if (e.key === 'Tab') {
+                e.preventDefault()
+                gridEditCommittedRef.current = true
+                const updated = saveGridCell(gridCellEdit.value)
+                const total = updated.rows * updated.cols
+                const flatIdx = gridCellEdit.r * updated.cols + gridCellEdit.c
+                const nextFlat = e.shiftKey
+                  ? (flatIdx - 1 + total) % total
+                  : (flatIdx + 1) % total
+                const nr = Math.floor(nextFlat / updated.cols)
+                const nc = nextFlat % updated.cols
+                openGridCellInlineEdit(updated, nr, nc)
+              }
+            }}
+            aria-label={`Sửa ô [${gridCellEdit.r + 1}][${gridCellEdit.c + 1}]`}
+          />
         )
       })()}
 
-      {/* Floating editor for Code / DS / Text / DP Grid elements */}
+      {/* Adobe-style transparent inline text input directly on the board */}
+      {canvasTextEdit && (() => {
+        const anchor = worldToContainerPx(canvasTextEdit.worldX + 8, canvasTextEdit.worldY + 6)
+        const { width, height, fontSize, lineHeight } = measureInlineTextSize(
+          canvasTextEdit.content,
+          textSize,
+        )
+        const fillColor = resolveInkColor(textColor, theme)
+        const sx = zoom * canvasTextEdit.scaleX
+        const sy = zoom * canvasTextEdit.scaleY
+        return (
+          <textarea
+            ref={canvasTextInputRef}
+            className="ge-canvas-text-input"
+            spellCheck={false}
+            value={canvasTextEdit.content}
+            style={{
+              left: anchor.x,
+              top: anchor.y,
+              width,
+              height,
+              fontSize,
+              lineHeight: `${lineHeight}px`,
+              color: fillColor,
+              caretColor: fillColor,
+              transform: `scale(${sx}, ${sy})`,
+            }}
+            onChange={(e) =>
+              setCanvasTextEdit((prev) => (prev ? { ...prev, content: e.target.value } : prev))
+            }
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onBlur={() => commitCanvasTextEdit()}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                e.stopPropagation()
+                commitCanvasTextEdit()
+              } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault()
+                e.stopPropagation()
+                commitCanvasTextEdit()
+              }
+            }}
+          />
+        )
+      })()}
+
+      {/* Inline IDE-style code input overlaid on the SVG code card */}
+      {canvasCodeEdit && (() => {
+        const target = elements.find(
+          (x): x is CodeBoardElement => x.id === canvasCodeEdit.id && x.kind === 'code',
+        )
+        if (!target) return null
+        const liveEl: CodeBoardElement = { ...target, content: canvasCodeEdit.content }
+        const box = getCodeBoxSize(liveEl)
+        const { sx, sy } = getElementScale(liveEl)
+        const anchor = worldToContainerPx(
+          liveEl.x + CODE_PAD_X * sx,
+          liveEl.y + (CODE_HEADER_HEIGHT + CODE_PAD_Y) * sy,
+        )
+        const bodyW = Math.max(120, box.width - CODE_PAD_X * 2 + 8)
+        const bodyH = Math.max(box.lineHeight, box.lines.length * box.lineHeight)
+        const caretColor = theme === 'dark' ? '#f8fafc' : '#0f172a'
+        const restoreSelection = (el: HTMLTextAreaElement, start: number, end: number) => {
+          requestAnimationFrame(() => {
+            try {
+              el.setSelectionRange(start, end)
+            } catch {
+              // ignore selection range errors
+            }
+          })
+        }
+        return (
+          <textarea
+            ref={canvasCodeInputRef}
+            className="ge-canvas-code-input"
+            spellCheck={false}
+            autoCapitalize="off"
+            autoCorrect="off"
+            value={canvasCodeEdit.content}
+            style={{
+              left: anchor.x,
+              top: anchor.y,
+              width: bodyW,
+              height: bodyH,
+              fontSize: box.fontSize,
+              lineHeight: `${box.lineHeight}px`,
+              caretColor,
+              transform: `scale(${zoom * sx}, ${zoom * sy})`,
+            }}
+            onChange={(e) =>
+              setCanvasCodeEdit((prev) => (prev ? { ...prev, content: e.target.value } : prev))
+            }
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onBlur={() => commitCanvasCodeEdit()}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return
+              const el = e.currentTarget
+              const val = el.value
+              const start = el.selectionStart
+              const end = el.selectionEnd
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                e.stopPropagation()
+                commitCanvasCodeEdit()
+                return
+              }
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault()
+                e.stopPropagation()
+                commitCanvasCodeEdit()
+                return
+              }
+              if (e.key === 'Tab') {
+                e.preventDefault()
+                e.stopPropagation()
+                if (start === end && !e.shiftKey) {
+                  const next = val.slice(0, start) + '  ' + val.slice(end)
+                  setCanvasCodeEdit((prev) => (prev ? { ...prev, content: next } : prev))
+                  restoreSelection(el, start + 2, start + 2)
+                  return
+                }
+                const lineStart = val.lastIndexOf('\n', start - 1) + 1
+                const lineEndIdx = val.indexOf('\n', end)
+                const blockEnd = lineEndIdx === -1 ? val.length : lineEndIdx
+                const block = val.slice(lineStart, blockEnd)
+                const lines = block.split('\n')
+                if (e.shiftKey) {
+                  let firstRemoved = 0
+                  let totalRemoved = 0
+                  const nextLines = lines.map((line, i) => {
+                    const m = line.match(/^ {1,2}/)
+                    const rem = m ? m[0].length : 0
+                    if (i === 0) firstRemoved = rem
+                    totalRemoved += rem
+                    return line.slice(rem)
+                  })
+                  const next = val.slice(0, lineStart) + nextLines.join('\n') + val.slice(blockEnd)
+                  setCanvasCodeEdit((prev) => (prev ? { ...prev, content: next } : prev))
+                  restoreSelection(
+                    el,
+                    Math.max(lineStart, start - firstRemoved),
+                    Math.max(lineStart, end - totalRemoved),
+                  )
+                } else {
+                  const nextLines = lines.map((line) => '  ' + line)
+                  const next = val.slice(0, lineStart) + nextLines.join('\n') + val.slice(blockEnd)
+                  setCanvasCodeEdit((prev) => (prev ? { ...prev, content: next } : prev))
+                  restoreSelection(el, start + 2, end + lines.length * 2)
+                }
+                return
+              }
+              if (e.key === 'Enter' && !e.shiftKey) {
+                const lineStart = val.lastIndexOf('\n', start - 1) + 1
+                const currentLineBefore = val.slice(lineStart, start)
+                const indentMatch = currentLineBefore.match(/^[ \t]*/)
+                const indent = indentMatch ? indentMatch[0] : ''
+                if (indent) {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  const next = val.slice(0, start) + '\n' + indent + val.slice(end)
+                  setCanvasCodeEdit((prev) => (prev ? { ...prev, content: next } : prev))
+                  const nextPos = start + 1 + indent.length
+                  restoreSelection(el, nextPos, nextPos)
+                }
+              }
+            }}
+          />
+        )
+      })()}
+
+      {/* Floating editor for DS / DP Grid elements */}
       {elementEdit && (
         <div
           className="ge-element-editor"
           style={{ left: elementEdit.x, top: elementEdit.y }}
           onPointerDown={(e) => e.stopPropagation()}
         >
-          {elementEdit.kind === 'code' ? (
-            <>
-              <textarea
-                className="ge-insert-textarea ge-mono"
-                rows={6}
-                autoFocus
-                value={elementEdit.content}
-                onChange={(e) => setElementEdit({ ...elementEdit, content: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') setElementEdit(null)
-                }}
-              />
-              <div className="ge-insert-footer">
-                <button type="button" className="ge-btn ge-btn--ghost" onClick={() => setElementEdit(null)}>
-                  Hủy
-                </button>
-                <button
-                  type="button"
-                  className="ge-btn ge-btn--primary"
-                  onClick={() => {
-                    const target = elements.find((x) => x.id === elementEdit.id) as
-                      | CodeBoardElement
-                      | undefined
-                    if (target && elementEdit.content.trim()) {
-                      onUpdateElement({
-                        ...target,
-                        lang: 'cpp',
-                        content: elementEdit.content.replace(/\s+$/, ''),
-                      })
-                    }
-                    setElementEdit(null)
-                  }}
-                >
-                  Lưu
-                </button>
-              </div>
-            </>
-          ) : elementEdit.kind === 'text-new' || elementEdit.kind === 'text' ? (
-            <>
-              <textarea
-                className="ge-insert-textarea"
-                rows={3}
-                autoFocus
-                placeholder="Gõ ghi chú (Ctrl+Enter để lưu)..."
-                value={elementEdit.content}
-                onChange={(e) => setElementEdit({ ...elementEdit, content: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    setElementEdit(null)
-                  } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                    e.preventDefault()
-                    const content = elementEdit.content.replace(/\s+$/, '')
-                    if (content.trim()) {
-                      if (elementEdit.kind === 'text-new') {
-                        onAddText?.(elementEdit.worldX, elementEdit.worldY, content)
-                      } else {
-                        const target = elements.find((x) => x.id === elementEdit.id) as
-                          | TextBoardElement
-                          | undefined
-                        if (target) {
-                          onUpdateElement({
-                            ...target,
-                            content,
-                            color: elementEdit.color,
-                            size: elementEdit.size,
-                          })
-                        }
-                      }
-                    }
-                    setElementEdit(null)
-                  }
-                }}
-              />
-              {elementEdit.kind === 'text' && (
-                <div className="ge-insert-row">
-                  <div className="ge-segmented">
-                    {(['sm', 'md', 'lg'] as const).map((sz) => (
-                      <button
-                        key={sz}
-                        type="button"
-                        className={elementEdit.size === sz ? 'is-active' : ''}
-                        onClick={() => setElementEdit({ ...elementEdit, size: sz })}
-                      >
-                        {sz.toUpperCase()}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-              <div className="ge-insert-footer">
-                <button type="button" className="ge-btn ge-btn--ghost" onClick={() => setElementEdit(null)}>
-                  Hủy
-                </button>
-                <button
-                  type="button"
-                  className="ge-btn ge-btn--primary"
-                  disabled={!elementEdit.content.trim()}
-                  onClick={() => {
-                    const content = elementEdit.content.replace(/\s+$/, '')
-                    if (content.trim()) {
-                      if (elementEdit.kind === 'text-new') {
-                        onAddText?.(elementEdit.worldX, elementEdit.worldY, content)
-                      } else {
-                        const target = elements.find((x) => x.id === elementEdit.id) as
-                          | TextBoardElement
-                          | undefined
-                        if (target) {
-                          onUpdateElement({
-                            ...target,
-                            content,
-                            color: elementEdit.color,
-                            size: elementEdit.size,
-                          })
-                        }
-                      }
-                    }
-                    setElementEdit(null)
-                  }}
-                >
-                  Lưu
-                </button>
-              </div>
-            </>
-          ) : elementEdit.kind === 'dp-grid' ? (
+          {elementEdit.kind === 'dp-grid' ? (
             <>
               <input
                 type="text"
@@ -3637,36 +3863,6 @@ export default function GraphCanvas2D({
                   if (e.key === 'Escape') setElementEdit(null)
                 }}
               />
-              <div className="ge-insert-row">
-                <label className="ge-toggle ge-toggle--sm">
-                  <input
-                    type="checkbox"
-                    checked={elementEdit.showIndex}
-                    onChange={(e) =>
-                      setElementEdit({ ...elementEdit, showIndex: e.target.checked })
-                    }
-                  />
-                  <span>Chỉ số i, j</span>
-                </label>
-                {elementEdit.showIndex && (
-                  <div className="ge-segmented">
-                    <button
-                      type="button"
-                      className={elementEdit.indexBase === 0 ? 'is-active' : ''}
-                      onClick={() => setElementEdit({ ...elementEdit, indexBase: 0 })}
-                    >
-                      0-based
-                    </button>
-                    <button
-                      type="button"
-                      className={elementEdit.indexBase === 1 ? 'is-active' : ''}
-                      onClick={() => setElementEdit({ ...elementEdit, indexBase: 1 })}
-                    >
-                      1-based
-                    </button>
-                  </div>
-                )}
-              </div>
               <div className="ge-insert-footer">
                 <button type="button" className="ge-btn ge-btn--ghost" onClick={() => setElementEdit(null)}>
                   Hủy
@@ -3690,8 +3886,8 @@ export default function GraphCanvas2D({
                         rows: parsed.rows,
                         cols: parsed.cols,
                         cells: parsed.cells,
-                        indexBase: elementEdit.indexBase,
-                        showIndex: elementEdit.showIndex,
+                        indexBase: 1,
+                        showIndex: true,
                       })
                     }
                     setElementEdit(null)
@@ -3725,14 +3921,7 @@ export default function GraphCanvas2D({
                       | undefined
                     const nextItems = parseDsValues(elementEdit.rawItems)
                     if (target && nextItems.length > 0) {
-                      const nextHl: Record<number, string> = {}
                       const nextPtr: Record<number, string> = {}
-                      if (target.highlights) {
-                        for (const [k, v] of Object.entries(target.highlights)) {
-                          const idx = Number(k)
-                          if (idx < nextItems.length) nextHl[idx] = v
-                        }
-                      }
                       if (target.pointers) {
                         for (const [k, v] of Object.entries(target.pointers)) {
                           const idx = Number(k)
@@ -3743,9 +3932,8 @@ export default function GraphCanvas2D({
                         ...target,
                         title: elementEdit.title.trim(),
                         items: nextItems,
-                        indexBase: elementEdit.indexBase,
-                        showIndex: elementEdit.showIndex,
-                        highlights: Object.keys(nextHl).length ? nextHl : undefined,
+                        indexBase: 1,
+                        showIndex: true,
                         pointers: Object.keys(nextPtr).length ? nextPtr : undefined,
                       })
                     }
@@ -3755,36 +3943,6 @@ export default function GraphCanvas2D({
                   }
                 }}
               />
-              <div className="ge-insert-row">
-                <label className="ge-toggle ge-toggle--sm">
-                  <input
-                    type="checkbox"
-                    checked={elementEdit.showIndex}
-                    onChange={(e) =>
-                      setElementEdit({ ...elementEdit, showIndex: e.target.checked })
-                    }
-                  />
-                  <span>Chỉ số</span>
-                </label>
-                {elementEdit.showIndex && (
-                  <div className="ge-segmented">
-                    <button
-                      type="button"
-                      className={elementEdit.indexBase === 0 ? 'is-active' : ''}
-                      onClick={() => setElementEdit({ ...elementEdit, indexBase: 0 })}
-                    >
-                      0-based
-                    </button>
-                    <button
-                      type="button"
-                      className={elementEdit.indexBase === 1 ? 'is-active' : ''}
-                      onClick={() => setElementEdit({ ...elementEdit, indexBase: 1 })}
-                    >
-                      1-based
-                    </button>
-                  </div>
-                )}
-              </div>
               <div className="ge-insert-footer">
                 <button type="button" className="ge-btn ge-btn--ghost" onClick={() => setElementEdit(null)}>
                   Hủy
@@ -3798,14 +3956,7 @@ export default function GraphCanvas2D({
                       | undefined
                     const nextItems = parseDsValues(elementEdit.rawItems)
                     if (target && nextItems.length > 0) {
-                      const nextHl: Record<number, string> = {}
                       const nextPtr: Record<number, string> = {}
-                      if (target.highlights) {
-                        for (const [k, v] of Object.entries(target.highlights)) {
-                          const idx = Number(k)
-                          if (idx < nextItems.length) nextHl[idx] = v
-                        }
-                      }
                       if (target.pointers) {
                         for (const [k, v] of Object.entries(target.pointers)) {
                           const idx = Number(k)
@@ -3816,9 +3967,8 @@ export default function GraphCanvas2D({
                         ...target,
                         title: elementEdit.title.trim(),
                         items: nextItems,
-                        indexBase: elementEdit.indexBase,
-                        showIndex: elementEdit.showIndex,
-                        highlights: Object.keys(nextHl).length ? nextHl : undefined,
+                        indexBase: 1,
+                        showIndex: true,
                         pointers: Object.keys(nextPtr).length ? nextPtr : undefined,
                       })
                     }

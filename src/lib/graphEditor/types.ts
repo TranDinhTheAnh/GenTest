@@ -47,20 +47,24 @@ export const INK_SIZES = [1.4, 2.2, 3.8] as const
 
 export type CodeLang = 'cpp' | 'python' | 'js'
 export type DsKind = 'array' | 'stack' | 'queue' | 'deque'
-export type TextSize = 'sm' | 'md' | 'lg'
+export type TextSize = 'sm' | 'md' | 'lg' | number
 
-export const CELL_HIGHLIGHT_COLORS = [
-  { id: 'none', label: 'Không tô', value: '', darkBg: '', lightBg: '', darkBorder: '', lightBorder: '' },
-  { id: 'blue', label: 'Xanh dương', value: 'blue', darkBg: 'rgba(59,130,246,0.32)', lightBg: 'rgba(59,130,246,0.2)', darkBorder: '#60a5fa', lightBorder: '#2563eb' },
-  { id: 'amber', label: 'Vàng cam', value: 'amber', darkBg: 'rgba(245,158,11,0.32)', lightBg: 'rgba(245,158,11,0.22)', darkBorder: '#fbbf24', lightBorder: '#d97706' },
-  { id: 'green', label: 'Xanh lá', value: 'green', darkBg: 'rgba(16,185,129,0.32)', lightBg: 'rgba(16,185,129,0.2)', darkBorder: '#34d399', lightBorder: '#059669' },
-  { id: 'red', label: 'Đỏ', value: 'red', darkBg: 'rgba(239,68,68,0.32)', lightBg: 'rgba(239,68,68,0.2)', darkBorder: '#f87171', lightBorder: '#dc2626' },
-] as const
+export const DEFAULT_TEXT_SIZE_PX = 24
 
-export const TEXT_SIZE_PX: Record<TextSize, number> = {
+export const TEXT_SIZE_PX: Record<'sm' | 'md' | 'lg', number> = {
   sm: 14,
   md: 18,
   lg: 24,
+}
+
+export function resolveTextSizePx(size: TextSize | undefined): number {
+  if (typeof size === 'number' && Number.isFinite(size)) {
+    return Math.max(8, Math.min(144, Math.round(size)))
+  }
+  if (typeof size === 'string' && size in TEXT_SIZE_PX) {
+    return TEXT_SIZE_PX[size]
+  }
+  return DEFAULT_TEXT_SIZE_PX
 }
 
 export interface CodeBoardElement {
@@ -98,7 +102,6 @@ export interface DsBoardElement {
   items: string[]
   indexBase: 0 | 1
   showIndex: boolean
-  highlights?: Record<number, string>
   pointers?: Record<number, string>
   customPointers?: string[]
   scale?: number
@@ -129,7 +132,6 @@ export interface GridBoardElement {
   rows: number
   cols: number
   cells: string[][]
-  highlights?: Record<string, string>
   indexBase: 0 | 1
   showIndex: boolean
   scaleX?: number

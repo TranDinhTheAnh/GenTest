@@ -4,12 +4,16 @@ import {
   BoxSelect,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Eraser,
   Eye,
   EyeOff,
+  FilePlus2,
   Grid2x2,
   Hand,
+  Layers,
   Magnet,
   Maximize,
   Maximize2,
@@ -17,6 +21,7 @@ import {
   MousePointer2,
   Network,
   PenTool,
+  Pencil,
   PencilLine,
   Plus,
   Redo2,
@@ -35,13 +40,19 @@ import {
   resizeBoardElement,
   translateBoardElement,
 } from '../lib/graphEditor/boardElements'
+import {
+  buildInitialWorkbookFromDraft,
+  createEmptyBoardPage,
+  duplicateBoardPage,
+  loadBoardWorkbook,
+  normalizeBoardPage,
+  saveBoardWorkbook,
+  type BoardPage,
+} from '../lib/graphEditor/boardPages'
 import { copyBoardSvgToClipboard } from '../lib/graphEditor/exportPng'
 import { resolveInkColor, translateInkStroke } from '../lib/graphEditor/ink'
 import {
-  loadGraphDraft,
-  saveGraphDraft,
-} from '../lib/graphEditor/presets'
-import {
+  DEFAULT_TEXT_SIZE_PX,
   INK_COLORS,
   INK_SIZES,
   type BoardBackground,
@@ -62,86 +73,11 @@ import './GraphEditorPage.css'
 
 const EDGE_LIST_PLACEHOLDER = 'Mỗi dòng:\nu v\nu v w (có trọng số)\nhoặc u (đỉnh cô lập)'
 
-const DEFAULT_CONFIG: GraphConfig = {
-  directed: false,
-  weighted: true,
-  indexMode: '1-based',
-  inputFormat: 'edge-list',
-  allowNegativeWeights: true,
-}
-
-function createInitialState(): {
+type HistorySnapshot = {
   state: GraphState
   text: string
-  errors: ParseError[]
   inkStrokes: InkStroke[]
   elements: BoardElement[]
-  background: BoardBackground
-} {
-  const draft = loadGraphDraft()
-  if (draft) {
-    const prevConfig = draft.state.config
-    const normalizedConfig: GraphConfig = {
-      ...prevConfig,
-      inputFormat: 'edge-list',
-      indexMode: '1-based',
-    }
-    const inkStrokes = Array.isArray(draft.inkStrokes)
-      ? draft.inkStrokes.filter((s) => s.kind === 'pen')
-      : []
-    const elements = Array.isArray(draft.elements)
-      ? draft.elements.filter(
-          (el) =>
-            el.kind === 'code' ||
-            el.kind === 'image' ||
-            el.kind === 'ds' ||
-            el.kind === 'text' ||
-            el.kind === 'dp-grid',
-        )
-      : []
-    const background: BoardBackground =
-      draft.background === 'grid' || draft.background === 'dots' ? draft.background : 'blank'
-
-    if (prevConfig.inputFormat !== 'edge-list') {
-      const convertedText = serializeGraph(
-        draft.state.nodes,
-        draft.state.edges,
-        normalizedConfig,
-        'edge-list',
-      )
-      return {
-        state: { ...draft.state, config: normalizedConfig },
-        text: convertedText,
-        errors: [],
-        inkStrokes,
-        elements,
-        background,
-      }
-    }
-    const parsed = parseGraphText(draft.text, normalizedConfig, draft.state.nodes, draft.state.edges)
-    return {
-      state: { ...draft.state, config: normalizedConfig },
-      text: draft.text,
-      errors: parsed.errors,
-      inkStrokes,
-      elements,
-      background,
-    }
-  }
-
-  // First visit: clean blank whiteboard ready for drawing with stylus
-  return {
-    state: {
-      nodes: [],
-      edges: [],
-      config: DEFAULT_CONFIG,
-    },
-    text: '',
-    errors: [],
-    inkStrokes: [],
-    elements: [],
-    background: 'blank',
-  }
 }
 
 function nextNodeId(nodes: GraphNode[]): string {
@@ -158,17 +94,27 @@ export default function GraphEditorPage({
   theme: 'dark' | 'light'
   isActive?: boolean
 }) {
-  const [initial] = useState(() => createInitialState())
-  const [state, setState] = useState<GraphState>(initial.state)
-  const [text, setText] = useState<string>(initial.text)
-  const [errors, setErrors] = useState<ParseError[]>(initial.errors)
+  const [initialBoot] = useState(() => buildInitialWorkbookFromDraft())
+  const initialActivePage =
+    initialBoot.workbook.pages.find((p) => p.id === initialBoot.workbook.activePageId) ??
+    initialBoot.workbook.pages[0]
+
+  const [pages, setPages] = useState<BoardPage[]>(initialBoot.workbook.pages)
+  const [activePageId, setActivePageId] = useState<string>(initialActivePage.id)
+  const [pageMenuOpen, setPageMenuOpen] = useState<boolean>(false)
+  const [editingPageId, setEditingPageId] = useState<string | null>(null)
+  const [editingPageTitle, setEditingPageTitle] = useState<string>('')
+
+  const [state, setState] = useState<GraphState>(initialActivePage.state)
+  const [text, setText] = useState<string>(initialActivePage.text)
+  const [errors, setErrors] = useState<ParseError[]>(initialBoot.activeErrors)
 
   // Whiteboard-first defaults: blank board, pen selected, Graph drawer collapsed
   const [graphPanelOpen, setGraphPanelOpen] = useState<boolean>(false)
-  const [background, setBackground] = useState<BoardBackground>(initial.background)
+  const [background, setBackground] = useState<BoardBackground>(initialActivePage.background)
   const [bgMenuOpen, setBgMenuOpen] = useState<boolean>(false)
   const [tool, setTool] = useState<CanvasTool>('pen')
-  const [physics, setPhysics] = useState<boolean>(true)
+  const [physics, setPhysics] = useState<boolean>(false)
   const [fitTick, setFitTick] = useState(0)
   const [selected, setSelected] = useState<SelectedItem | null>(null)
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copying' | 'copied' | 'error'>('idle')
@@ -195,10 +141,23 @@ export default function GraphEditorPage({
 
   useEffect(() => {
     const onFsChange = () => {
-      setIsFullscreen(document.fullscreenElement === pageRef.current)
+      const active = document.fullscreenElement === pageRef.current
+      setIsFullscreen(active)
+      const kb = (navigator as Navigator & {
+        keyboard?: { lock?: (codes?: string[]) => Promise<void>; unlock?: () => void }
+      }).keyboard
+      if (active) {
+        kb?.lock?.(['Escape']).catch(() => {})
+      } else {
+        kb?.unlock?.()
+      }
     }
     document.addEventListener('fullscreenchange', onFsChange)
-    return () => document.removeEventListener('fullscreenchange', onFsChange)
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange)
+      const kb = (navigator as Navigator & { keyboard?: { unlock?: () => void } }).keyboard
+      kb?.unlock?.()
+    }
   }, [])
 
   const handleToggleFullscreen = useCallback(async () => {
@@ -217,13 +176,14 @@ export default function GraphEditorPage({
   }, [])
 
   // Freehand ink annotation state
-  const [inkStrokes, setInkStrokes] = useState<InkStroke[]>(initial.inkStrokes)
+  const [inkStrokes, setInkStrokes] = useState<InkStroke[]>(initialActivePage.inkStrokes)
   const [inkVisible, setInkVisible] = useState<boolean>(true)
   const [inkColor, setInkColor] = useState<string>('#ef4444')
   const [inkSize, setInkSize] = useState<number>(1.4)
   const [textColor, setTextColor] = useState<string>('adaptive')
-  const [textSize, setTextSize] = useState<TextSize>('md')
+  const [textSize, setTextSize] = useState<number>(DEFAULT_TEXT_SIZE_PX)
   const [selectedInkIds, setSelectedInkIds] = useState<string[]>([])
+  const [pendingCodeEditId, setPendingCodeEditId] = useState<string | null>(null)
 
   // Internal clipboard for Ctrl+C / Ctrl+V of board elements & ink strokes
   const internalClipboardRef = useRef<{
@@ -233,33 +193,33 @@ export default function GraphEditorPage({
   } | null>(null)
 
   // Board elements (Code blocks, Pasted images, Array/Stack/Queue)
-  const [elements, setElements] = useState<BoardElement[]>(initial.elements)
+  const [elements, setElements] = useState<BoardElement[]>(initialActivePage.elements)
   const [selectedElementIds, setSelectedElementIds] = useState<string[]>([])
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([])
   const [insertOpen, setInsertOpen] = useState<boolean>(false)
+
+  const hydratedRef = useRef<boolean>(false)
+  const dirtyBeforeHydrateRef = useRef<boolean>(false)
+  const pagesRef = useRef<BoardPage[]>(pages)
+  const activePageIdRef = useRef<string>(activePageId)
 
   const svgExportRef = useRef<SVGSVGElement | null>(null)
   const viewportCenterRef = useRef<(() => { x: number; y: number }) | null>(null)
   const hasGraph = state.nodes.length > 0 || state.edges.length > 0
 
-  // Undo / Redo history (snapshots exclude live physics frames)
+  // Undo / Redo history (per page; snapshots exclude live physics frames)
   const MAX_HISTORY = 80
-  const historyRef = useRef<
-    { state: GraphState; text: string; inkStrokes: InkStroke[]; elements: BoardElement[] }[]
-  >([])
-  const futureRef = useRef<
-    { state: GraphState; text: string; inkStrokes: InkStroke[]; elements: BoardElement[] }[]
-  >([])
-  const latestRef = useRef<{
-    state: GraphState
-    text: string
-    inkStrokes: InkStroke[]
-    elements: BoardElement[]
-  }>({
+  const historyRef = useRef<HistorySnapshot[]>([])
+  const futureRef = useRef<HistorySnapshot[]>([])
+  const historyByPageRef = useRef<
+    Map<string, { past: HistorySnapshot[]; future: HistorySnapshot[] }>
+  >(new Map())
+  const latestRef = useRef<HistorySnapshot & { background: BoardBackground }>({
     state,
     text,
     inkStrokes,
     elements,
+    background,
   })
   const [historyMeta, setHistoryMeta] = useState({ canUndo: false, canRedo: false })
   const lastDragPushRef = useRef<number>(0)
@@ -274,10 +234,216 @@ export default function GraphEditorPage({
   }, [])
 
   useEffect(() => {
-    latestRef.current = { state, text, inkStrokes, elements }
-  }, [state, text, inkStrokes, elements])
+    pagesRef.current = pages
+  }, [pages])
+
+  useEffect(() => {
+    activePageIdRef.current = activePageId
+  }, [activePageId])
+
+  useEffect(() => {
+    latestRef.current = { state, text, inkStrokes, elements, background }
+  }, [state, text, inkStrokes, elements, background])
+
+  // Hydrate multi-page workbook from IndexedDB once on mount
+  useEffect(() => {
+    let cancelled = false
+    void loadBoardWorkbook().then((loaded) => {
+      if (cancelled) return
+      if (loaded && loaded.pages.length > 0 && !dirtyBeforeHydrateRef.current) {
+        const nextActive =
+          loaded.pages.find((p) => p.id === loaded.activePageId) ?? loaded.pages[0]
+        const { page: normalized, errors: nextErrors } = normalizeBoardPage(
+          nextActive,
+          nextActive.title,
+        )
+        const nextPages = loaded.pages.map((p) => (p.id === normalized.id ? normalized : p))
+        pagesRef.current = nextPages
+        activePageIdRef.current = normalized.id
+        historyByPageRef.current.clear()
+        historyRef.current = []
+        futureRef.current = []
+        setPages(nextPages)
+        setActivePageId(normalized.id)
+        setState(normalized.state)
+        setText(normalized.text)
+        setErrors(nextErrors)
+        setInkStrokes(normalized.inkStrokes)
+        setElements(normalized.elements)
+        setBackground(normalized.background)
+        syncHistoryMeta()
+      } else {
+        void saveBoardWorkbook({
+          version: 1,
+          activePageId: activePageIdRef.current,
+          pages: pagesRef.current,
+        })
+      }
+      hydratedRef.current = true
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [syncHistoryMeta])
+
+  const buildCurrentPagesSnapshot = useCallback((overrideActiveId?: string): BoardPage[] => {
+    const snap = latestRef.current
+    const curId = overrideActiveId ?? activePageIdRef.current
+    return pagesRef.current.map((p) =>
+      p.id === curId
+        ? {
+            ...p,
+            state: snap.state,
+            text: snap.text,
+            inkStrokes: snap.inkStrokes,
+            elements: snap.elements,
+            background: snap.background,
+            updatedAt: Date.now(),
+          }
+        : p,
+    )
+  }, [])
+
+  const applyActivePageData = useCallback(
+    (page: BoardPage, pageErrors: ParseError[] = []) => {
+      const savedHistory = historyByPageRef.current.get(page.id)
+      historyRef.current = savedHistory ? savedHistory.past : []
+      futureRef.current = savedHistory ? savedHistory.future : []
+      activePageIdRef.current = page.id
+      setActivePageId(page.id)
+      setState(page.state)
+      setText(page.text)
+      setErrors(pageErrors)
+      setInkStrokes(page.inkStrokes)
+      setElements(page.elements)
+      setBackground(page.background)
+      setSelected(null)
+      setSelectedInkIds([])
+      setSelectedElementIds([])
+      setSelectedNodeIds([])
+      setPendingCodeEditId(null)
+      syncHistoryMeta()
+    },
+    [syncHistoryMeta],
+  )
+
+  const persistWorkbookNow = useCallback((nextPages: BoardPage[], nextActiveId: string) => {
+    pagesRef.current = nextPages
+    setPages(nextPages)
+    hydratedRef.current = true
+    void saveBoardWorkbook({
+      version: 1,
+      activePageId: nextActiveId,
+      pages: nextPages,
+    })
+  }, [])
+
+  const handleSwitchPage = useCallback(
+    (targetId: string) => {
+      const curId = activePageIdRef.current
+      if (targetId === curId) {
+        setPageMenuOpen(false)
+        return
+      }
+      const nextPages = buildCurrentPagesSnapshot(curId)
+      const target = nextPages.find((p) => p.id === targetId)
+      if (!target) return
+      historyByPageRef.current.set(curId, {
+        past: historyRef.current,
+        future: futureRef.current,
+      })
+      const { page: normalized, errors: nextErrors } = normalizeBoardPage(target, target.title)
+      const updatedPages = nextPages.map((p) => (p.id === normalized.id ? normalized : p))
+      persistWorkbookNow(updatedPages, normalized.id)
+      applyActivePageData(normalized, nextErrors)
+      setBgMenuOpen(false)
+      setInsertOpen(false)
+      setPageMenuOpen(false)
+      setEditingPageId(null)
+    },
+    [applyActivePageData, buildCurrentPagesSnapshot, persistWorkbookNow],
+  )
+
+  const handleAddPage = useCallback(() => {
+    const curId = activePageIdRef.current
+    const currentPages = buildCurrentPagesSnapshot(curId)
+    historyByPageRef.current.set(curId, {
+      past: historyRef.current,
+      future: futureRef.current,
+    })
+    const newPage = createEmptyBoardPage(`Trang ${currentPages.length + 1}`, background)
+    const nextPages = [...currentPages, newPage]
+    persistWorkbookNow(nextPages, newPage.id)
+    applyActivePageData(newPage, [])
+    setBgMenuOpen(false)
+    setInsertOpen(false)
+    setEditingPageId(null)
+  }, [applyActivePageData, background, buildCurrentPagesSnapshot, persistWorkbookNow])
+
+  const handleDuplicatePage = useCallback(
+    (pageId: string) => {
+      const curId = activePageIdRef.current
+      const currentPages = buildCurrentPagesSnapshot(curId)
+      const idx = currentPages.findIndex((p) => p.id === pageId)
+      if (idx === -1) return
+      historyByPageRef.current.set(curId, {
+        past: historyRef.current,
+        future: futureRef.current,
+      })
+      const source = currentPages[idx]
+      const copy = duplicateBoardPage(source, `${source.title} (bản sao)`)
+      const nextPages = [...currentPages.slice(0, idx + 1), copy, ...currentPages.slice(idx + 1)]
+      persistWorkbookNow(nextPages, copy.id)
+      applyActivePageData(copy, [])
+      setBgMenuOpen(false)
+      setInsertOpen(false)
+      setEditingPageId(null)
+    },
+    [applyActivePageData, buildCurrentPagesSnapshot, persistWorkbookNow],
+  )
+
+  const handleCommitRenamePage = useCallback(
+    (pageId: string) => {
+      const trimmed = editingPageTitle.trim()
+      setEditingPageId(null)
+      if (!trimmed) return
+      const currentPages = buildCurrentPagesSnapshot()
+      const nextPages = currentPages.map((p) =>
+        p.id === pageId ? { ...p, title: trimmed, updatedAt: Date.now() } : p,
+      )
+      persistWorkbookNow(nextPages, activePageIdRef.current)
+    },
+    [buildCurrentPagesSnapshot, editingPageTitle, persistWorkbookNow],
+  )
+
+  const handleDeletePage = useCallback(
+    (pageId: string) => {
+      const curId = activePageIdRef.current
+      const currentPages = buildCurrentPagesSnapshot(curId)
+      if (currentPages.length <= 1) return
+      const idx = currentPages.findIndex((p) => p.id === pageId)
+      if (idx === -1) return
+      const nextPages = currentPages.filter((p) => p.id !== pageId)
+      historyByPageRef.current.delete(pageId)
+      if (pageId === curId) {
+        const fallback = nextPages[Math.min(idx, nextPages.length - 1)]
+        const { page: normalized, errors: nextErrors } = normalizeBoardPage(
+          fallback,
+          fallback.title,
+        )
+        const updatedPages = nextPages.map((p) => (p.id === normalized.id ? normalized : p))
+        persistWorkbookNow(updatedPages, normalized.id)
+        applyActivePageData(normalized, nextErrors)
+      } else {
+        persistWorkbookNow(nextPages, curId)
+      }
+      setEditingPageId(null)
+    },
+    [applyActivePageData, buildCurrentPagesSnapshot, persistWorkbookNow],
+  )
 
   const pushHistory = useCallback(() => {
+    dirtyBeforeHydrateRef.current = true
     const snap = latestRef.current
     const prev = historyRef.current[historyRef.current.length - 1]
     if (
@@ -336,13 +502,33 @@ export default function GraphEditorPage({
     syncHistoryMeta()
   }, [syncHistoryMeta])
 
-  // Persist draft in localStorage (debounced so live physics & drawing stay 60fps)
+  // Persist multi-page workbook in IndexedDB (debounced so live physics & drawing stay 60fps)
   useEffect(() => {
+    if (!hydratedRef.current) return
     const timer = window.setTimeout(() => {
-      saveGraphDraft({ state, text, inkStrokes, elements, background })
+      const nextPages = pagesRef.current.map((p) =>
+        p.id === activePageId
+          ? {
+              ...p,
+              state,
+              text,
+              inkStrokes,
+              elements,
+              background,
+              updatedAt: Date.now(),
+            }
+          : p,
+      )
+      pagesRef.current = nextPages
+      setPages(nextPages)
+      void saveBoardWorkbook({
+        version: 1,
+        activePageId,
+        pages: nextPages,
+      })
     }, 300)
     return () => window.clearTimeout(timer)
-  }, [state, text, inkStrokes, elements, background])
+  }, [activePageId, state, text, inkStrokes, elements, background])
 
   const commitGraph = useCallback(
     (nextNodes: GraphNode[], nextEdges: GraphEdge[], nextConfig: GraphConfig = state.config) => {
@@ -444,6 +630,7 @@ export default function GraphEditorPage({
       setTool('ink-select')
       setSelectedInkIds([])
       setSelectedElementIds([el.id])
+      setPendingCodeEditId(el.id)
     },
     [pushHistory, elements.length],
   )
@@ -469,8 +656,8 @@ export default function GraphEditorPage({
         y: Math.round(center.y - estH / 2 + offset),
         title: opts.title || undefined,
         items: opts.items,
-        indexBase: opts.indexBase,
-        showIndex: opts.showIndex,
+        indexBase: 1,
+        showIndex: true,
       }
       setElements((prev) => [...prev, el])
       setTool('ink-select')
@@ -492,8 +679,8 @@ export default function GraphEditorPage({
       const center = viewportCenterRef.current?.() ?? { x: 0, y: 0 }
       const offset = (elements.length % 6) * 28
       pushHistory()
-      const estW = opts.cols * 52 + (opts.showIndex ? 30 : 0)
-      const estH = opts.rows * 38 + (opts.showIndex ? 22 : 0)
+      const estW = opts.cols * 52 + 30
+      const estH = opts.rows * 38 + 22
       const el: BoardElement = {
         id: `el-grid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         kind: 'dp-grid',
@@ -503,8 +690,8 @@ export default function GraphEditorPage({
         rows: opts.rows,
         cols: opts.cols,
         cells: opts.cells,
-        indexBase: opts.indexBase,
-        showIndex: opts.showIndex,
+        indexBase: 1,
+        showIndex: true,
       }
       setElements((prev) => [...prev, el])
       setTool('ink-select')
@@ -515,7 +702,7 @@ export default function GraphEditorPage({
   )
 
   const handleAddText = useCallback(
-    (x: number, y: number, content: string) => {
+    (x: number, y: number, content: string, color?: string, size?: TextSize) => {
       pushHistory()
       const id = `el-text-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
       const el: BoardElement = {
@@ -524,11 +711,10 @@ export default function GraphEditorPage({
         x,
         y,
         content,
-        color: textColor,
-        size: textSize,
+        color: color ?? textColor,
+        size: size ?? textSize,
       }
       setElements((prev) => [...prev, el])
-      setTool('ink-select')
       setSelectedInkIds([])
       setSelectedElementIds([id])
     },
@@ -1037,6 +1223,11 @@ export default function GraphEditorPage({
         e.preventDefault()
         clearButtonFocus()
         setTool('laser')
+      } else if (key === 'c') {
+        e.preventDefault()
+        clearButtonFocus()
+        setBgMenuOpen(false)
+        setInsertOpen((o) => !o)
       } else if (key === 'v') {
         e.preventDefault()
         clearButtonFocus()
@@ -1130,11 +1321,68 @@ export default function GraphEditorPage({
 
           <span className="ge-dock-sep" />
 
+          {(() => {
+            const activeIdx = Math.max(
+              0,
+              pages.findIndex((p) => p.id === activePageId),
+            )
+            const activePage = pages[activeIdx] ?? pages[0]
+            return (
+              <div className="ge-page-switcher" role="group" aria-label="Chuyển trang bảng vẽ">
+                <button
+                  type="button"
+                  className="ge-btn ge-btn--icon ge-page-nav-btn"
+                  onClick={() => {
+                    if (activeIdx > 0) handleSwitchPage(pages[activeIdx - 1].id)
+                  }}
+                  disabled={activeIdx <= 0}
+                  title="Trang trước"
+                  aria-label="Trang trước"
+                >
+                  <ChevronLeft size={14} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className={`ge-btn ge-btn--toggle ge-page-trigger${pageMenuOpen ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setInsertOpen(false)
+                    setBgMenuOpen(false)
+                    setPageMenuOpen((o) => !o)
+                  }}
+                  title={`Quản lý trang: ${activePage?.title ?? 'Trang 1'}`}
+                  aria-label="Danh sách trang bảng vẽ"
+                  aria-expanded={pageMenuOpen}
+                >
+                  <Layers size={14} aria-hidden="true" />
+                  <span className="ge-mono ge-page-count">
+                    {activeIdx + 1}/{pages.length}
+                  </span>
+                  <ChevronDown size={12} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="ge-btn ge-btn--icon ge-page-nav-btn"
+                  onClick={() => {
+                    if (activeIdx < pages.length - 1) handleSwitchPage(pages[activeIdx + 1].id)
+                  }}
+                  disabled={activeIdx >= pages.length - 1}
+                  title="Trang sau"
+                  aria-label="Trang sau"
+                >
+                  <ChevronRight size={14} aria-hidden="true" />
+                </button>
+              </div>
+            )
+          })()}
+
+          <span className="ge-dock-sep" />
+
           <button
             type="button"
             className={`ge-btn ge-btn--toggle${bgMenuOpen ? ' is-active' : ''}`}
             onClick={() => {
               setInsertOpen(false)
+              setPageMenuOpen(false)
               setBgMenuOpen((o) => !o)
             }}
             title="Đổi nền bảng vẽ (Trơn / Lưới / Chấm bi)"
@@ -1249,7 +1497,7 @@ export default function GraphEditorPage({
               setBgMenuOpen(false)
               setInsertOpen((o) => !o)
             }}
-            title="Chèn hộp Code hoặc Mảng / Stack / Queue (Ctrl+V để dán ảnh đề bài)"
+            title="Chèn hộp Code hoặc Mảng / Stack / Queue (C) — Ctrl+V để dán ảnh đề bài"
             aria-label="Chèn khối lên bảng vẽ"
             aria-expanded={insertOpen}
           >
@@ -1405,7 +1653,7 @@ export default function GraphEditorPage({
             type="button"
             className="ge-btn ge-btn--icon"
             onClick={handleToggleFullscreen}
-            title={isFullscreen ? 'Thoát toàn màn hình (Esc)' : 'Dùng toàn màn hình'}
+            title={isFullscreen ? 'Thoát toàn màn hình (giữ Esc)' : 'Toàn màn hình'}
             aria-label={isFullscreen ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
             aria-pressed={isFullscreen}
           >
@@ -1419,6 +1667,120 @@ export default function GraphEditorPage({
       </header>
 
       <div className={`ge-workspace${graphPanelOpen ? ' is-drawer-open' : ''}`}>
+        {/* Page Manager Popover (anchored top-left under page switcher) */}
+        {pageMenuOpen && (
+          <div
+            className="ge-page-popover"
+            role="dialog"
+            aria-label="Quản lý trang bảng vẽ"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <div className="ge-page-popover-head">
+              <span>Trang bảng vẽ ({pages.length})</span>
+              <button
+                type="button"
+                className="ge-btn ge-btn--primary ge-page-add-btn"
+                onClick={handleAddPage}
+                title="Thêm trang trống mới"
+              >
+                <FilePlus2 size={13} aria-hidden="true" />
+                <span>Trang mới</span>
+              </button>
+            </div>
+            <div className="ge-page-list">
+              {pages.map((p, idx) => {
+                const isActivePage = p.id === activePageId
+                const isEditing = editingPageId === p.id
+                const bgLabel =
+                  p.background === 'grid' ? 'Lưới' : p.background === 'dots' ? 'Chấm bi' : 'Trơn'
+                return (
+                  <div
+                    key={p.id}
+                    className={`ge-page-item${isActivePage ? ' is-active' : ''}`}
+                  >
+                    <button
+                      type="button"
+                      className="ge-page-item-main"
+                      onClick={() => {
+                        if (!isEditing) handleSwitchPage(p.id)
+                      }}
+                    >
+                      <span className="ge-mono ge-page-item-idx">{idx + 1}</span>
+                      {isEditing ? (
+                        <input
+                          type="text"
+                          className="ge-page-rename-input"
+                          value={editingPageTitle}
+                          autoFocus
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => setEditingPageTitle(e.target.value)}
+                          onBlur={() => handleCommitRenamePage(p.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              handleCommitRenamePage(p.id)
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault()
+                              setEditingPageId(null)
+                            }
+                          }}
+                          aria-label="Đổi tên trang"
+                        />
+                      ) : (
+                        <span
+                          className="ge-page-item-title"
+                          onDoubleClick={(e) => {
+                            e.stopPropagation()
+                            setEditingPageId(p.id)
+                            setEditingPageTitle(p.title)
+                          }}
+                        >
+                          {p.title}
+                        </span>
+                      )}
+                      <span className="ge-page-item-bg">{bgLabel}</span>
+                    </button>
+                    <div className="ge-page-item-actions">
+                      <button
+                        type="button"
+                        className="ge-page-act-btn"
+                        onClick={() => {
+                          setEditingPageId(p.id)
+                          setEditingPageTitle(p.title)
+                        }}
+                        title="Đổi tên trang"
+                        aria-label={`Đổi tên ${p.title}`}
+                      >
+                        <Pencil size={12} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="ge-page-act-btn"
+                        onClick={() => handleDuplicatePage(p.id)}
+                        title="Nhân bản trang"
+                        aria-label={`Nhân bản ${p.title}`}
+                      >
+                        <Copy size={12} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="ge-page-act-btn ge-page-act-btn--danger"
+                        onClick={() => handleDeletePage(p.id)}
+                        disabled={pages.length <= 1}
+                        title={
+                          pages.length <= 1 ? 'Cần giữ tối thiểu 1 trang' : 'Xóa trang này'
+                        }
+                        aria-label={`Xóa ${p.title}`}
+                      >
+                        <Trash2 size={12} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        )}
         {/* Background Picker Popover (anchored top-left under Nền ▾) */}
         {bgMenuOpen && (
           <div
@@ -1549,7 +1911,14 @@ export default function GraphEditorPage({
           onPointerDown={(e) => {
             const target = e.target as HTMLElement | null
             if (!target) return
-            if (target.closest('input, textarea, select, .ge-element-editor, .ge-inline-editor')) {
+            if (pageMenuOpen) {
+              setPageMenuOpen(false)
+              setEditingPageId(null)
+            }
+            if (bgMenuOpen) {
+              setBgMenuOpen(false)
+            }
+            if (target.closest('input, textarea, select, .ge-element-editor, .ge-inline-editor, .ge-ink-bar')) {
               return
             }
             const activeEl = document.activeElement as HTMLElement | null
@@ -1570,6 +1939,10 @@ export default function GraphEditorPage({
             inkVisible={inkVisible}
             inkColor={inkColor}
             inkSize={inkSize}
+            textColor={textColor}
+            textSize={textSize}
+            onTextColorChange={setTextColor}
+            onTextSizeChange={setTextSize}
             selectedInkIds={selectedInkIds}
             elements={elements}
             selectedElementIds={selectedElementIds}
@@ -1598,6 +1971,8 @@ export default function GraphEditorPage({
             onResizeElement={handleResizeElement}
             onUpdateElement={handleUpdateElement}
             onAddText={handleAddText}
+            pendingCodeEditId={pendingCodeEditId}
+            onPendingCodeEditConsumed={() => setPendingCodeEditId(null)}
             onDuplicateElement={handleDuplicateElement}
             onDeleteElements={handleDeleteElements}
           />
@@ -1659,6 +2034,7 @@ export default function GraphEditorPage({
                       key={c.id}
                       type="button"
                       className={`ge-color-swatch${textColor === c.value ? ' is-active' : ''}`}
+                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() => setTextColor(c.value)}
                       title={`Màu chữ ${c.label}`}
                       aria-label={`Chọn màu chữ ${c.label}`}
@@ -1670,18 +2046,28 @@ export default function GraphEditorPage({
                 })}
               </div>
               <span className="ge-dock-sep" />
-              <div className="ge-segmented">
-                {(['sm', 'md', 'lg'] as const).map((sz) => (
-                  <button
-                    key={sz}
-                    type="button"
-                    className={textSize === sz ? 'is-active' : ''}
-                    onClick={() => setTextSize(sz)}
-                  >
-                    {sz.toUpperCase()}
-                  </button>
-                ))}
-              </div>
+              <label
+                className="ge-insert-dim"
+                title="Cỡ chữ (px)"
+                aria-label="Cỡ chữ (px)"
+                style={{ height: 28, padding: '0 8px' }}
+              >
+                <span>px</span>
+                <input
+                  type="number"
+                  min={8}
+                  max={144}
+                  value={textSize}
+                  onChange={(e) => {
+                    const v = Number(e.target.value)
+                    if (Number.isFinite(v) && v > 0) {
+                      setTextSize(Math.max(8, Math.min(144, Math.round(v))))
+                    }
+                  }}
+                  style={{ width: 42, fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}
+                  aria-label="Nhập cỡ chữ tùy ý"
+                />
+              </label>
             </div>
           )}
 
